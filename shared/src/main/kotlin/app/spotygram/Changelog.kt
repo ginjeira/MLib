@@ -10,6 +10,13 @@ object Changelog {
     val entries =
         listOf(
             ChangelogEntry(
+                version = "0.1.35",
+                english =
+                    "The Home, album and artist lists no longer hide their last row behind the now-playing bar. Android Auto shows artwork for albums, playlists and artists even when the cover is a local file, falling back to a track image.",
+                portuguese =
+                    "As listas de Início, álbuns e artistas deixam de esconder a última linha atrás do mini-player. O Android Auto passa a mostrar capas de álbuns, playlists e artistas mesmo quando a imagem é um ficheiro local, recorrendo à arte de uma faixa como alternativa.",
+            ),
+            ChangelogEntry(
                 version = "0.1.34",
                 english =
                     "Repairing CloudSync now really starts a new private channel and ignores the old one, so a re-created recovery key no longer gets stuck verifying packets encrypted with the previous key. A key mismatch is reported explicitly. The local library is never changed.",
