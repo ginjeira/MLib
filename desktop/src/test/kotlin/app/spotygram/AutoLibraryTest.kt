@@ -118,6 +118,45 @@ class AutoLibraryTest {
     }
 
     @Test
+    fun albumAndPlaylistArtworkFallBackToTrackArt() {
+        val artwork = "data:image/jpeg;base64,QQ=="
+        val state =
+            library(
+                tracks = listOf(track("1", artist = "Daft Punk", art = artwork)),
+                playlists = listOf(Playlist(id = 7, name = "Road trip", tracks = listOf("1"))),
+                albums =
+                    listOf(
+                        Album(
+                            id = "a",
+                            title = "Discovery",
+                            artist = "Daft Punk",
+                            year = "2001",
+                            tracks = listOf("1"),
+                            createdAt = 1,
+                            updatedAt = 2,
+                        )
+                    ),
+            )
+        val album = AutoLibrary.children(AutoLibrary.ALBUMS, state, labels).single()
+        val playlist = AutoLibrary.children(AutoLibrary.PLAYLISTS, state, labels).single()
+        assertArrayEquals(byteArrayOf('A'.code.toByte()), album.artworkData)
+        assertArrayEquals(byteArrayOf('A'.code.toByte()), playlist.artworkData)
+    }
+
+    @Test
+    fun localArtworkFilesAreEmbeddedForTheCar() {
+        val file = java.io.File.createTempFile("mlib-art", ".jpg")
+        file.writeBytes(byteArrayOf(1, 2, 3))
+        try {
+            val state = library(tracks = listOf(track("1", art = file.absolutePath)))
+            val node = AutoLibrary.children(AutoLibrary.ALL_TRACKS, state, labels).single()
+            assertArrayEquals(byteArrayOf(1, 2, 3), node.artworkData)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun playableFiltersOutUnavailableRemoteTracks() {
         val state =
             library(

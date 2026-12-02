@@ -69,7 +69,7 @@ fun HomeScreen(
     }
     LazyColumn(
         Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        contentPadding = PaddingValues(bottom = LocalDockInset.current + 24.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         if (continuing != null) {
@@ -271,7 +271,9 @@ private fun AlbumTile(
                 contentScale = ContentScale.Crop,
             )
         } else {
-            val first = album.tracks.firstNotNullOfOrNull(library.byId::get)
+            val first =
+                album.tracks.asSequence().mapNotNull(library.byId::get)
+                    .firstOrNull { it.art.isNotBlank() }
             Artwork(first, 124.dp)
         }
         Text(
@@ -360,7 +362,10 @@ fun SearchScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        LazyColumn(Modifier.fillMaxWidth()) {
+        LazyColumn(
+            Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = LocalDockInset.current + 24.dp),
+        ) {
             items(results, key = { it.id }) { track ->
                 Row(
                     Modifier.fillMaxWidth()

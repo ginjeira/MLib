@@ -117,7 +117,7 @@ fun AlbumsScreen(
                     IconButton(onClick = { selected = null }) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = tr(R.string.back))
                     }
-                    AlbumArtwork(current, tracks.firstOrNull(), 56.dp)
+                    AlbumArtwork(current, tracks.firstOrNull { it.art.isNotBlank() }, 56.dp)
                     Column(Modifier.weight(1f).padding(start = 10.dp)) {
                         Text(current.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(listOf(current.artist, current.year, current.genre).filter(String::isNotBlank).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -200,7 +200,7 @@ fun AlbumsScreen(
                 }
             }
             Text(tr(R.string.album_tracks, tracks.size), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalDockInset.current + 24.dp)) {
                 items(tracks, key = { it.id }) { track ->
                     val index = tracks.indexOfFirst { it.id == track.id }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -642,14 +642,14 @@ fun AlbumsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalDockInset.current + 24.dp)) {
                     items(albums, key = { it.id }) { album ->
                         Row(
                             Modifier.fillMaxWidth().clickable { selected = album; onOpen(album.id) }.padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            AlbumArtwork(album, library.byId[album.tracks.firstOrNull()], 52.dp)
                             val albumTracks = album.tracks.mapNotNull { library.byId[it] }
+                            AlbumArtwork(album, albumTracks.firstOrNull { it.art.isNotBlank() }, 52.dp)
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(album.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                                 Text(album.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

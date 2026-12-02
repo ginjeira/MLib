@@ -55,7 +55,7 @@ fun ArtistsScreen(
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     val profile = selected?.let { key -> entries.firstOrNull { it.key == key } }
     if (profile == null) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalDockInset.current + 24.dp)) {
             if (entries.isEmpty()) {
                 item(key = "empty") {
                     Text(

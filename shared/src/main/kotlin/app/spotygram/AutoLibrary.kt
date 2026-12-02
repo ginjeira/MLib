@@ -1,6 +1,8 @@
 package app.spotygram
 
+import java.io.File
 import java.util.Base64
+import java.util.LinkedHashMap
 
 /** One entry exposed to Android Auto; the service maps it to a Media3 MediaItem. */
 class AutoNode(
@@ -50,6 +52,16 @@ object AutoLibrary {
     const val RECENT_LIMIT = 100
     const val SEARCH_LIMIT = 100
 
+    private const val TRACK_ART_LIMIT = 512 * 1024
+    private const val COLLECTION_ART_LIMIT = 2 * 1024 * 1024
+
+    private val artworkCache =
+        object : LinkedHashMap<String, ByteArray?>(32, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, ByteArray?>
+            ): Boolean = size > 64
+        }
+
     data class Labels(
         val home: String,
         val allTracks: String,
@@ -91,14 +103,14 @@ object AutoLibrary {
                 library.tracks.playable().sortedByDescending { it.date }
                     .take(RECENT_LIMIT).map(::trackNode)
             PLAYLISTS ->
-                library.playlists.map { collection("$PLAYLIST_PREFIX${it.id}", it.name) }
+                library.playlists.map { playlistNode(it, library) }
             ARTISTS ->
                 library.tracks.playable().filter { it.artist.isNotBlank() }
                     .groupBy { it.artist }
                     .toList()
                     .sortedBy { it.first.lowercase() }
-                    .map { (artist, _) -> collection("$ARTIST_PREFIX$artist", artist) }
-            ALBUMS -> library.albums.map { albumNode(it) }
+                    .map { (artist, _) -> artistNode(artist, library) }
+            ALBUMS -> library.albums.map { albumNode(it, library) }
             else -> childrenOfFolder(parentId, library)
         }
 
@@ -118,13 +130,14 @@ object AutoLibrary {
             id.startsWith(PLAYLIST_PREFIX) -> {
                 val playlistId = id.removePrefix(PLAYLIST_PREFIX).toLongOrNull()
                 library.playlists.firstOrNull { it.id == playlistId }?.let {
-                    collection(id, it.name)
+                    playlistNode(it, library)
                 }
             }
-            id.startsWith(ARTIST_PREFIX) -> collection(id, id.removePrefix(ARTIST_PREFIX))
+            id.startsWith(ARTIST_PREFIX) ->
+                artistNode(id.removePrefix(ARTIST_PREFIX), library)
             id.startsWith(ALBUM_PREFIX) -> {
                 val albumId = id.removePrefix(ALBUM_PREFIX)
-                library.albums.firstOrNull { it.id == albumId }?.let(::albumNode)
+                library.albums.firstOrNull { it.id == albumId }?.let { albumNode(it, library) }
             }
             else -> null
         }
@@ -192,8 +205,12 @@ object AutoLibrary {
     private fun collection(id: String, title: String): AutoNode =
         AutoNode(id = id, title = title, playableCollection = true)
 
-    private fun albumNode(album: Album): AutoNode {
-        val artwork = artworkOf(album.coverUrl)
+    private fun albumNode(album: Album, library: LibraryState): AutoNode {
+        val artwork =
+            collectionArtwork(
+                album.coverUrl,
+                album.tracks.mapNotNull(library.byId::get),
+            )
         return AutoNode(
             id = "$ALBUM_PREFIX${album.id}",
             title = album.title,
@@ -204,11 +221,41 @@ object AutoLibrary {
         )
     }
 
+    private fun playlistNode(playlist: Playlist, library: LibraryState): AutoNode {
+        val artwork =
+            collectionArtwork(
+                playlist.coverUrl,
+                playlist.tracks.mapNotNull(library.byId::get),
+            )
+        return AutoNode(
+            id = "$PLAYLIST_PREFIX${playlist.id}",
+            title = playlist.name,
+            artworkUrl = artwork.first,
+            artworkData = artwork.second,
+            playableCollection = true,
+        )
+    }
+
+    private fun artistNode(artist: String, library: LibraryState): AutoNode {
+        val artwork =
+            collectionArtwork(
+                "",
+                library.tracks.filter { it.artist.equals(artist, ignoreCase = true) },
+            )
+        return AutoNode(
+            id = "$ARTIST_PREFIX$artist",
+            title = artist,
+            artworkUrl = artwork.first,
+            artworkData = artwork.second,
+            playableCollection = true,
+        )
+    }
+
     private fun trackNode(track: Track): AutoNode =
         trackNode(track, emptyMap())
 
     private fun trackNode(track: Track, albumTitles: Map<String, String>): AutoNode {
-        val artwork = artworkOf(track.art)
+        val artwork = artworkOf(track.art, TRACK_ART_LIMIT)
         return AutoNode(
             id = "$TRACK_PREFIX${track.id}",
             title = track.title,
@@ -220,12 +267,37 @@ object AutoLibrary {
         )
     }
 
-    private fun artworkOf(url: String): Pair<String, ByteArray?> =
+    private fun collectionArtwork(
+        coverUrl: String,
+        tracks: List<Track>,
+    ): Pair<String, ByteArray?> {
+        val own = artworkOf(coverUrl, COLLECTION_ART_LIMIT)
+        if (own.first.isNotBlank() || own.second != null) return own
+        val fallback = tracks.firstOrNull { it.art.isNotBlank() } ?: return "" to null
+        return artworkOf(fallback.art, COLLECTION_ART_LIMIT)
+    }
+
+    private fun artworkOf(url: String, localLimit: Int): Pair<String, ByteArray?> =
         when {
             url.startsWith("data:image/") -> "" to decodeDataUri(url)
             url.startsWith("https://") || url.startsWith("http://") -> url to null
-            else -> "" to null
+            else -> "" to localArtwork(url, localLimit)
         }
+
+    private fun localArtwork(path: String, limit: Int): ByteArray? {
+        if (path.isBlank()) return null
+        val file = File(path.removePrefix("file://"))
+        if (!file.isFile) return null
+        val length = file.length()
+        if (length <= 0 || length > limit) return null
+        val key = "${file.absolutePath}:$length:${file.lastModified()}"
+        synchronized(artworkCache) {
+            if (artworkCache.containsKey(key)) return artworkCache[key]
+        }
+        val bytes = runCatching { file.readBytes() }.getOrNull()
+        synchronized(artworkCache) { artworkCache[key] = bytes }
+        return bytes
+    }
 
     /** Decodes the payload of a base64 data URI; other data URIs are ignored. */
     fun decodeDataUri(url: String): ByteArray? {
