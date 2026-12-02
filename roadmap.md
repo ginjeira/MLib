@@ -7,13 +7,13 @@
 
 Este é o plano de execução corrente. O histórico detalhado permanece em `docs/mlib/ROADMAP.md`.
 
-## 0. Estado das versões 0.1.27 a 0.1.34
+## 0. Estado das versões 0.1.27 a 0.1.35
 
-Verificado em **26-11-2026, 15:26 UTC**.
+Verificado em **02-12-2026, 19:42 UTC**.
 
 | Item | Estado |
 |---|---|
-| Última release pública | **v0.1.34** (publicada em 26-11-2026 15:23:00) |
+| Última release pública | **v0.1.35** (publicada em 02-12-2026 19:38:26) |
 | Tag `v0.1.27` | **Criada** (`fda3eb0`); build `45039489724` |
 | Tag `v0.1.28` | **Criada** (`6ccff1b`); build `45043559683` |
 | Tag `v0.1.29` | **Criada** (`b8c5162`); build `45047965275` |
@@ -22,10 +22,17 @@ Verificado em **26-11-2026, 15:26 UTC**.
 | Tag `v0.1.32` | **Criada** (`6c2a3a0`); build `45803904113` |
 | Tag `v0.1.33` | **Criada** (`0532428`); build `45823768450` |
 | Tag `v0.1.34` | **Criada** (`17974f8`); build `45842109901` |
-| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033 e 0.1.34 / 1034 |
+| Tag `v0.1.35` | **Criada** (`b6e8e4b`); build `46946245452` |
+| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034 e 0.1.35 / 1035 |
 | Assinatura | `6e8fc1d09b55e70c6183b8cbbebad96d935f01a24558af356b697a942541e200` |
 | Publicação automática | **Desativada**; cada versão é acordada com o owner |
 | Próxima versão | **A acordar**; Wave 1 do servidor em validação; **Google TV congelada** |
+
+**Hashes publicados (0.1.35):**
+
+- `mlib-0.1.35-arm64.apk` — `2b76af72ab3c80c2cc49d897176ec95ebb90d9522f67a9bac57c6c971a1f005c`
+- `mlib-0.1.35-x86_64.apk` — `3ec08aab78c63e7cb99b739b98f30511a98e8cf33cf4586d52a212cd1e2a12b6`
+- `SHA256SUMS.txt` — `3b3de881b83596e77cdfb073221567539163dbff64bfda9a489d739158c122e5`
 
 **Hashes publicados (0.1.34):**
 
@@ -85,6 +92,7 @@ Verificado em **26-11-2026, 15:26 UTC**.
 - **0.1.32:** correção do Android Auto — escolher uma faixa inicia a reprodução em vez de limpar a fila partilhada com o telemóvel.
 - **0.1.33:** Android Auto com play e anterior/seguinte em playlists, álbuns, artistas, favoritas, offline, recentes e todas as faixas; a lista visível passa a ser a fila ao escolher uma faixa.
 - **0.1.34:** reparar o CloudSync cria mesmo um canal novo e ignora o antigo; uma chave recriada deixa de ficar presa a pacotes antigos e uma chave errada é indicada explicitamente.
+- **0.1.35:** listas de Início, álbuns e artistas deixam de ficar escondidas atrás do mini-player; capas locais e arte de faixa passam a aparecer no Android Auto para álbuns, playlists e artistas.
 
 ## 0.1 Entregue em `main` depois da tag `v0.1.26` (não publicado)
 
