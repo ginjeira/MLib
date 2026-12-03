@@ -343,7 +343,7 @@ class PlaybackService : MediaLibraryService() {
                 .setArtist(node.artist.takeIf { it.isNotBlank() })
                 .setAlbumTitle(node.album.takeIf { it.isNotBlank() })
                 .setIsBrowsable(!node.playable)
-                .setIsPlayable(node.playable || node.playableCollection)
+                .setIsPlayable(node.playable)
         when {
             node.artworkData != null -> metadata.setArtworkData(node.artworkData)
             node.artworkUrl.isNotBlank() -> metadata.setArtworkUri(Uri.parse(node.artworkUrl))
