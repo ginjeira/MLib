@@ -10,6 +10,13 @@ object Changelog {
     val entries =
         listOf(
             ChangelogEntry(
+                version = "0.1.37",
+                english =
+                    "CloudSync no longer clears album or playlist members when only their metadata changes, and a startup repair restores memberships already lost from the sync history. Playlist covers now load local artwork correctly and fall back to a genre image instead of an empty placeholder.",
+                portuguese =
+                    "O CloudSync deixa de apagar os membros de álbuns e playlists quando só os metadados mudam, e uma reparação no arranque restaura associações já perdidas a partir do histórico de sync. As capas de playlists passam a carregar arte local corretamente e usam uma imagem de género como alternativa em vez de um espaço vazio.",
+            ),
+            ChangelogEntry(
                 version = "0.1.36",
                 english =
                     "Music acquisition no longer mistakes a year in the title (such as 2024) for a track count, recognises more bot completion messages, and shows sending progress while forwarding the received tracks. Cancelling now also stops the forwarding loop.",
