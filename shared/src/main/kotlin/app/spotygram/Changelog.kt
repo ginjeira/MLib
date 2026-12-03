@@ -10,6 +10,13 @@ object Changelog {
     val entries =
         listOf(
             ChangelogEntry(
+                version = "0.1.36",
+                english =
+                    "Music acquisition no longer mistakes a year in the title (such as 2024) for a track count, recognises more bot completion messages, and shows sending progress while forwarding the received tracks. Cancelling now also stops the forwarding loop.",
+                portuguese =
+                    "A aquisição de música deixa de confundir um ano no título (como 2024) com a contagem de faixas, reconhece mais mensagens de conclusão do bot e mostra o progresso de envio enquanto encaminha as faixas recebidas. Cancelar também interrompe o encaminhamento.",
+            ),
+            ChangelogEntry(
                 version = "0.1.35",
                 english =
                     "The Home, album and artist lists no longer hide their last row behind the now-playing bar. Android Auto shows artwork for albums, playlists and artists even when the cover is a local file, falling back to a track image.",
