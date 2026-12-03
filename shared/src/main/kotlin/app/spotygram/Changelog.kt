@@ -10,6 +10,13 @@ object Changelog {
     val entries =
         listOf(
             ChangelogEntry(
+                version = "0.1.39",
+                english =
+                    "Android Auto: tapping a playlist, album, artist or other collection now opens its contents instead of starting playback. Collections remain playable through their media id, so play-all and shuffle actions keep working.",
+                portuguese =
+                    "Android Auto: tocar numa playlist, álbum, artista ou outra coleção passa a abrir o conteúdo em vez de iniciar a reprodução. As coleções continuam tocáveis pelo respetivo ID, pelo que as ações de tocar tudo/shuffle continuam a funcionar.",
+            ),
+            ChangelogEntry(
                 version = "0.1.38",
                 english =
                     "Covers loaded from http/https now work again: the Coil OkHttp network fetcher is included. Local cover files now also appear in album listings, and a failed playlist cover falls back to the track mosaic instead of staying blank.",
