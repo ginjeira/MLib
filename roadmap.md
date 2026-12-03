@@ -7,13 +7,13 @@
 
 Este é o plano de execução corrente. O histórico detalhado permanece em `docs/mlib/ROADMAP.md`.
 
-## 0. Estado das versões 0.1.27 a 0.1.36
+## 0. Estado das versões 0.1.27 a 0.1.37
 
-Verificado em **03-12-2026, 11:33 UTC**.
+Verificado em **03-12-2026, 17:07 UTC**.
 
 | Item | Estado |
 |---|---|
-| Última release pública | **v0.1.36** (publicada em 03-12-2026 11:27:26) |
+| Última release pública | **v0.1.37** (publicada em 03-12-2026 16:58:24) |
 | Tag `v0.1.27` | **Criada** (`fda3eb0`); build `45039489724` |
 | Tag `v0.1.28` | **Criada** (`6ccff1b`); build `45043559683` |
 | Tag `v0.1.29` | **Criada** (`b8c5162`); build `45047965275` |
@@ -24,10 +24,17 @@ Verificado em **03-12-2026, 11:33 UTC**.
 | Tag `v0.1.34` | **Criada** (`17974f8`); build `45842109901` |
 | Tag `v0.1.35` | **Criada** (`b6e8e4b`); build `46946245452` |
 | Tag `v0.1.36` | **Criada** (`a03646e`); build `47089454311` |
-| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035 e 0.1.36 / 1036 |
+| Tag `v0.1.37` | **Criada** (`dd5f04c`); build `47149533451` |
+| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035, 0.1.36 / 1036 e 0.1.37 / 1037 |
 | Assinatura | `6e8fc1d09b55e70c6183b8cbbebad96d935f01a24558af356b697a942541e200` |
 | Publicação automática | **Desativada**; cada versão é acordada com o owner |
 | Próxima versão | **A acordar**; Wave 1 do servidor em validação; **Google TV congelada** |
+
+**Hashes publicados (0.1.37):**
+
+- `mlib-0.1.37-arm64.apk` — `359bd06b92ec11ce29e131c6ad3378c1977029ab535707bc454ae9426a193725`
+- `mlib-0.1.37-x86_64.apk` — `4847062fbb343d5fd046cd6098211e80a2e56401a677e9a7dedfd1e482c1a890`
+- `SHA256SUMS.txt` — `2a25cdc41dd721110a042aa049529e136f96f17a38a0cfe72cfce9b4d9a89bb3`
 
 **Hashes publicados (0.1.36):**
 
@@ -101,6 +108,7 @@ Verificado em **03-12-2026, 11:33 UTC**.
 - **0.1.34:** reparar o CloudSync cria mesmo um canal novo e ignora o antigo; uma chave recriada deixa de ficar presa a pacotes antigos e uma chave errada é indicada explicitamente.
 - **0.1.35:** listas de Início, álbuns e artistas deixam de ficar escondidas atrás do mini-player; capas locais e arte de faixa passam a aparecer no Android Auto para álbuns, playlists e artistas.
 - **0.1.36:** a aquisição deixa de confundir anos no título com contagem de faixas, reconhece mais mensagens de conclusão do bot e mostra o progresso de envio durante o encaminhamento.
+- **0.1.37:** o CloudSync preserva e repara os membros de álbuns/playlists em atualizações só de metadados; capas locais de playlists carregam corretamente e há uma imagem de género como fallback.
 
 ## 0.1 Entregue em `main` depois da tag `v0.1.26` (não publicado)
 
