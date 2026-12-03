@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.AsyncImage
+import coil3.compose.SubcomposeAsyncImage
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -60,29 +61,38 @@ private fun PlaylistCover(playlist: Playlist, library: LibraryState) {
                 else -> null
             }
         if (coverModel != null) {
-            AsyncImage(
+            SubcomposeAsyncImage(
                 model = coverModel,
                 contentDescription = playlist.name,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
+                loading = { PlaylistCoverFallback(playlist, tracks) },
+                error = { PlaylistCoverFallback(playlist, tracks) },
             )
-        } else if (tracks.none { it.art.isNotBlank() })
-            AsyncImage(
-                model = MusicAcquisitionRules.genreCoverPreset(playlist.name),
-                contentDescription = playlist.name,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-            )
-        else if (tracks.size == 1) Artwork(tracks.first(), 56.dp)
-        else
-            Column {
-                repeat(2) { row ->
-                    Row {
-                        repeat(2) { column -> Artwork(tracks.getOrNull(row * 2 + column), 28.dp) }
-                    }
+        } else {
+            PlaylistCoverFallback(playlist, tracks)
+        }
+    }
+}
+
+@Composable
+private fun PlaylistCoverFallback(playlist: Playlist, tracks: List<Track>) {
+    if (tracks.none { it.art.isNotBlank() })
+        AsyncImage(
+            model = MusicAcquisitionRules.genreCoverPreset(playlist.name),
+            contentDescription = playlist.name,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+        )
+    else if (tracks.size == 1) Artwork(tracks.first(), 56.dp)
+    else
+        Column {
+            repeat(2) { row ->
+                Row {
+                    repeat(2) { column -> Artwork(tracks.getOrNull(row * 2 + column), 28.dp) }
                 }
             }
-    }
+        }
 }
 
 @OptIn(ExperimentalFoundationApi::class, dev.chrisbanes.haze.ExperimentalHazeApi::class)

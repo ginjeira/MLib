@@ -13,6 +13,7 @@ subprojects {
         listOf(
             "org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose:2.10.0",
             "io.coil-kt.coil3:coil-compose:3.3.0",
+            "io.coil-kt.coil3:coil-network-okhttp:3.3.0",
             "dev.chrisbanes.haze:haze:2.0.1",
             "dev.chrisbanes.haze:haze-glass:2.0.1",
             "com.google.zxing:core:3.5.4",
