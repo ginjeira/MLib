@@ -529,10 +529,8 @@ class LibrarySync(
             var repaired = 0
             db.transaction {
                 val tracks =
-                    db.rawQuery(
-                        "SELECT id FROM tracks WHERE account=?",
-                        arrayOf(user.toString()),
-                    ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+                    db.rawQuery("SELECT id FROM tracks", emptyArray<String>())
+                        .use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
                 fun storedOrder(key: String): List<String>? {
                     val raw =
                         db.rawQuery(
