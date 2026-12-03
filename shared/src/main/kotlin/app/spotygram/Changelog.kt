@@ -10,6 +10,13 @@ object Changelog {
     val entries =
         listOf(
             ChangelogEntry(
+                version = "0.1.38",
+                english =
+                    "Covers loaded from http/https now work again: the Coil OkHttp network fetcher is included. If a playlist cover fails to load, it falls back to the track mosaic instead of staying blank.",
+                portuguese =
+                    "As capas carregadas por http/https voltam a funcionar: o fetcher de rede OkHttp do Coil passa a estar incluído. Se uma capa de playlist falhar, aparece o mosaico das faixas em vez de ficar vazia.",
+            ),
+            ChangelogEntry(
                 version = "0.1.37",
                 english =
                     "CloudSync no longer clears album or playlist members when only their metadata changes, and a startup repair restores memberships already lost from the sync history. Playlist covers now load local artwork correctly and fall back to a genre image instead of an empty placeholder.",
