@@ -24,9 +24,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.AsyncImage
+import coil3.compose.SubcomposeAsyncImage
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.io.File
 import kotlinx.coroutines.launch
 
 @Composable
@@ -673,15 +675,23 @@ fun AlbumsScreen(
 
 @Composable
 private fun AlbumArtwork(album: Album, fallback: Track?, size: androidx.compose.ui.unit.Dp) {
-    val url = album.coverUrl.takeIf {
-        it.startsWith("https://") || it.startsWith("http://") || it.startsWith("data:image/")
-    }
-    if (url != null) {
-        AsyncImage(
-            model = url,
+    val cover = album.coverUrl
+    val model: Any? =
+        when {
+            cover.startsWith("https://") ||
+                cover.startsWith("http://") ||
+                cover.startsWith("data:image/") -> cover
+            cover.isNotBlank() && File(cover).isFile -> File(cover)
+            else -> null
+        }
+    if (model != null) {
+        SubcomposeAsyncImage(
+            model = model,
             contentDescription = album.title,
             modifier = Modifier.size(size).clip(RoundedCornerShape(size * 0.23f)),
             contentScale = ContentScale.Crop,
+            loading = { Artwork(fallback, size) },
+            error = { Artwork(fallback, size) },
         )
     } else {
         Artwork(fallback, size)

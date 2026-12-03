@@ -35,6 +35,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.compose.SubcomposeAsyncImage
+import java.io.File
 
 /** Home shelves: continue listening, recent, favourites, playlists and albums. */
 @Composable
@@ -263,17 +265,27 @@ private fun AlbumTile(
         Modifier.width(124.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
     ) {
         val cover = album.coverUrl
-        if (cover.startsWith("https://") || cover.startsWith("http://") || cover.startsWith("data:image/")) {
-            AsyncImage(
-                model = cover,
+        val first =
+            album.tracks.asSequence().mapNotNull(library.byId::get)
+                .firstOrNull { it.art.isNotBlank() }
+        val model: Any? =
+            when {
+                cover.startsWith("https://") ||
+                    cover.startsWith("http://") ||
+                    cover.startsWith("data:image/") -> cover
+                cover.isNotBlank() && File(cover).isFile -> File(cover)
+                else -> null
+            }
+        if (model != null) {
+            SubcomposeAsyncImage(
+                model = model,
                 contentDescription = null,
                 modifier = Modifier.size(124.dp).clip(RoundedCornerShape(14.dp)),
                 contentScale = ContentScale.Crop,
+                loading = { Artwork(first, 124.dp) },
+                error = { Artwork(first, 124.dp) },
             )
         } else {
-            val first =
-                album.tracks.asSequence().mapNotNull(library.byId::get)
-                    .firstOrNull { it.art.isNotBlank() }
             Artwork(first, 124.dp)
         }
         Text(
