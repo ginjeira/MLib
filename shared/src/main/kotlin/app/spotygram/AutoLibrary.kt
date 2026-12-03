@@ -227,11 +227,17 @@ object AutoLibrary {
                 playlist.coverUrl,
                 playlist.tracks.mapNotNull(library.byId::get),
             )
+        val fallback =
+            if (artwork.first.isBlank() && artwork.second == null) {
+                MusicAcquisitionRules.genreCoverPreset(playlist.name) to null
+            } else {
+                artwork
+            }
         return AutoNode(
             id = "$PLAYLIST_PREFIX${playlist.id}",
             title = playlist.name,
-            artworkUrl = artwork.first,
-            artworkData = artwork.second,
+            artworkUrl = fallback.first,
+            artworkData = fallback.second,
             playableCollection = true,
         )
     }

@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -49,15 +50,29 @@ private fun PlaylistCover(playlist: Playlist, library: LibraryState) {
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        if (playlist.coverUrl.isNotBlank()) {
+        val cover = playlist.coverUrl
+        val coverModel: Any? =
+            when {
+                cover.startsWith("http://") ||
+                    cover.startsWith("https://") ||
+                    cover.startsWith("data:") -> cover
+                cover.isNotBlank() && File(cover).isFile -> File(cover)
+                else -> null
+            }
+        if (coverModel != null) {
             AsyncImage(
-                model = playlist.coverUrl,
+                model = coverModel,
                 contentDescription = playlist.name,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
         } else if (tracks.none { it.art.isNotBlank() })
-            Icon(Icons.Rounded.PlaylistPlay, null, tint = MaterialTheme.colorScheme.primary)
+            AsyncImage(
+                model = MusicAcquisitionRules.genreCoverPreset(playlist.name),
+                contentDescription = playlist.name,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
         else if (tracks.size == 1) Artwork(tracks.first(), 56.dp)
         else
             Column {
