@@ -276,24 +276,34 @@ internal enum class AcquisitionCompletionReason {
 
 internal object AcquisitionCompletionRules {
     private val completionSignals = listOf(
-        "download complete", "completed", "concluído",
+        "download complete", "downloaded", "completed", "concluído", "concluída", "concluida",
+        "finalizado", "finalizada", "terminou", "terminado", "terminada",
         "todas as faixas", "process complete", "done!", "pronto!",
     )
+    private val doneWord = Regex("(?<![\\p{L}\\p{N}])done(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
     private val finishWord = Regex("(?<![\\p{L}\\p{N}])finished(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+    private val markedCount =
+        Regex("\\((\\d+)\\s*(?:🎵|🎶|faixas?|tracks?|m[uú]sicas?)\\)", RegexOption.IGNORE_CASE)
+    private val bareCount = Regex("\\((\\d+)\\)")
 
-    fun expectedTrackCount(title: String, contentType: AcquisitionContentType): Int =
-        Regex("\\((\\d+)\\s*(?:🎵|faixas?|tracks?|m[uú]sicas?)?\\)", RegexOption.IGNORE_CASE)
-            .find(title)?.groupValues?.get(1)?.toIntOrNull()
-            ?: if (contentType == AcquisitionContentType.PLAYLIST ||
-                contentType == AcquisitionContentType.ALBUM
-            ) 0 else 1
+    fun expectedTrackCount(title: String, contentType: AcquisitionContentType): Int {
+        markedCount.find(title)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+        val bare =
+            bareCount.findAll(title)
+                .mapNotNull { it.groupValues[1].toIntOrNull() }
+                .firstOrNull { it !in 1900..2100 }
+        return bare ?: if (contentType == AcquisitionContentType.PLAYLIST ||
+            contentType == AcquisitionContentType.ALBUM
+        ) 0 else 1
+    }
 
     fun isMultiTrack(contentType: AcquisitionContentType, expectedCount: Int): Boolean =
         contentType == AcquisitionContentType.PLAYLIST ||
             contentType == AcquisitionContentType.ALBUM || expectedCount > 1
 
     fun isCompletionSignal(text: String): Boolean =
-        finishWord.containsMatchIn(text) ||
+        doneWord.containsMatchIn(text) ||
+            finishWord.containsMatchIn(text) ||
             completionSignals.any { text.contains(it, ignoreCase = true) }
 
     fun isAfterMessageCursor(candidateId: Long, cursorId: Long): Boolean =

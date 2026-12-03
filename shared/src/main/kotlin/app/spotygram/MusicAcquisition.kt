@@ -1265,7 +1265,11 @@ class MusicAcquisition(private val app: SpotygramApp) {
         // while newly arrived tracks are still forwarded to the target.
         // Never reuse a track whose Telegram message is known to be gone: doing so
         // would put an already-deleted record back into a new playlist.
-        for (sourceMessage in audioMessages) {
+        for ((position, sourceMessage) in audioMessages.withIndex()) {
+            checkAcquisitionNotCancelled()
+            state.value = state.value.copy(
+                progress = tr(R.string.acq_forwarding, position + 1, audioMessages.size),
+            )
             try {
                 val candidate = parseAcquiredTrack(sourceMessage, destinationTitle)
                 if (candidate == null) {
@@ -1390,7 +1394,8 @@ class MusicAcquisition(private val app: SpotygramApp) {
                 val id = message.optLong("id")
                 if (id <= lastObservedMessageId) continue
                 lastObservedMessageId = maxOf(lastObservedMessageId, id)
-                if (isAudioMessage(message) && collected.putIfAbsent(id, message) == null) {
+                val audio = isAudioMessage(message)
+                if (audio && collected.putIfAbsent(id, message) == null) {
                     lastAudioReceivedAt = System.currentTimeMillis()
                     state.value = state.value.copy(
                         progress =
@@ -1401,7 +1406,7 @@ class MusicAcquisition(private val app: SpotygramApp) {
                             },
                     )
                 }
-                if (isCompletionMessage(message)) hasCompletionSignal = true
+                if (!audio && isCompletionMessage(message)) hasCompletionSignal = true
             }
 
             val now = System.currentTimeMillis()

@@ -569,6 +569,7 @@
     <string name="acq_delivery_unconfirmed">Telegram did not confirm delivery of an audio message.</string>
     <string name="acq_new_delivery_unconfirmed">Telegram did not confirm delivery of new or reusable audio for this option.</string>
     <string name="acq_receiving">Receiving audio: %1$d</string>
+    <string name="acq_forwarding">Sending audio: %1$d/%2$d</string>
     <string name="acq_receiving_count">Receiving audio: %1$d/%2$d</string>
     <string name="acq_receiving_some">Receiving audio: %1$d</string>
     <string name="acq_flood_wait">Telegram temporarily limited requests. Waiting %1$ds…</string>

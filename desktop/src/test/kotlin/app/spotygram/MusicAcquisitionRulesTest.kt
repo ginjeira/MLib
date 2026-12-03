@@ -396,9 +396,44 @@ class MusicAcquisitionRulesTest {
     }
 
     @Test
+    fun yearInTitleIsNotMistakenForATrackCount() {
+        assertEquals(
+            0,
+            AcquisitionCompletionRules.expectedTrackCount(
+                "Best of 2024 (2024)", AcquisitionContentType.PLAYLIST,
+            ),
+        )
+        assertEquals(
+            12,
+            AcquisitionCompletionRules.expectedTrackCount(
+                "Best of 2024 (2024) (12 🎵)", AcquisitionContentType.PLAYLIST,
+            ),
+        )
+        assertEquals(
+            12,
+            AcquisitionCompletionRules.expectedTrackCount(
+                "Best of 2024 (12 tracks)", AcquisitionContentType.ALBUM,
+            ),
+        )
+        assertEquals(
+            50,
+            AcquisitionCompletionRules.expectedTrackCount(
+                "Hits (50)", AcquisitionContentType.PLAYLIST,
+            ),
+        )
+        assertEquals(
+            1,
+            AcquisitionCompletionRules.expectedTrackCount(
+                "Daft Punk (2024)", AcquisitionContentType.ARTIST,
+            ),
+        )
+    }
+
+    @Test
     fun completionSignalsMatchMCatTextAndRequireReceivedAudio() {
-        listOf("Finished.", "Download complete", "COMPLETED",
-            "Todas as faixas concluído", "Process complete", "Done!", "Pronto!").forEach {
+        listOf("Finished.", "Download complete", "Downloaded", "COMPLETED",
+            "Done", "Finalizado", "Terminou", "Todas as faixas concluído",
+            "Process complete", "Done!", "Pronto!").forEach {
             assertTrue("signal: $it", AcquisitionCompletionRules.isCompletionSignal(it))
         }
         assertFalse(AcquisitionCompletionRules.isCompletionSignal("finish"))

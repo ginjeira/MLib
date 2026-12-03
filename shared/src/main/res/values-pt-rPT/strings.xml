@@ -574,6 +574,7 @@
     <string name="acq_delivery_unconfirmed">O Telegram não confirmou a entrega de uma mensagem de áudio.</string>
     <string name="acq_new_delivery_unconfirmed">O Telegram não confirmou a entrega de áudio novo ou reutilizável para esta opção.</string>
     <string name="acq_receiving">A receber áudio: %1$d</string>
+    <string name="acq_forwarding">A enviar áudio: %1$d/%2$d</string>
     <string name="acq_receiving_count">A receber áudio: %1$d/%2$d</string>
     <string name="acq_receiving_some">A receber áudio: %1$d</string>
     <string name="acq_flood_wait">O Telegram limitou temporariamente os pedidos. A aguardar %1$ds…</string>
