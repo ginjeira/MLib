@@ -255,6 +255,45 @@ class LibraryMigrationTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun repairEmptyCollectionsRebuildsAlbumAndPlaylistFromSyncOrder() = runBlocking {
+        val root = Files.createTempDirectory("mlib-repair-collections").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(123)
+            val track =
+                Track(
+                    "1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1,
+                    fileKey = "same-recording",
+                )
+            library.source(ChatChoice(1, "Source"), true)
+            library.upsert(listOf(track))
+            library.createOrUpdateAlbum("Album", "Artist", listOf(track.id))
+            library.createPlaylist("List", listOf(track.id))
+        } finally {
+            library.close()
+        }
+        DesktopDatabase(File(root, "library.db")).use { db ->
+            db.execSQL("DELETE FROM album_tracks")
+            db.execSQL("DELETE FROM playlist_tracks")
+        }
+        val reopened = library(root)
+        try {
+            reopened.reload()
+            assertEquals(123L, reopened.sync.account)
+            assertEquals(0, reopened.state.value.albums.single().tracks.size)
+            assertEquals(0, reopened.state.value.playlists.single().tracks.size)
+            assertEquals(2, reopened.sync.repairEmptyCollections())
+            reopened.reload()
+            assertEquals(listOf("1:10"), reopened.state.value.albums.single().tracks)
+            assertEquals(listOf("1:10"), reopened.state.value.playlists.single().tracks)
+        } finally {
+            reopened.close()
+            root.deleteRecursively()
+        }
+    }
 }
 
 private class MigrationPlatform(override val filesDir: File) : Platform {

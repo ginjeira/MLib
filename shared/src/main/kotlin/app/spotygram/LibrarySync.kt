@@ -513,7 +513,101 @@ class LibrarySync(
                 account = previousAccount
                 throw error
             }
+            repairEmptyCollections()
             reload()
+        }
+
+    /**
+     * Older metadata-only sync packets could clear album/playlist membership. Rebuild
+     * the missing rows from the order records that are still present in sync_values.
+     */
+    suspend fun repairEmptyCollections(): Int =
+        withContext(Dispatchers.IO) {
+            val db = database()
+            val user = account
+            if (user == 0L) return@withContext 0
+            var repaired = 0
+            db.transaction {
+                val tracks =
+                    db.rawQuery(
+                        "SELECT id FROM tracks WHERE account=?",
+                        arrayOf(user.toString()),
+                    ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+                fun storedOrder(key: String): List<String>? {
+                    val raw =
+                        db.rawQuery(
+                            "SELECT value FROM sync_values WHERE account=? AND key=?",
+                            arrayOf(user.toString(), key),
+                        ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                            ?: return null
+                    val array = JSONObject(raw).opt("v") as? JSONArray ?: return null
+                    return List(array.length()) { array.getString(it) }
+                }
+                fun storedMembers(prefix: String): List<String> =
+                    db.rawQuery(
+                        "SELECT key,value FROM sync_values WHERE account=? AND key LIKE ?",
+                        arrayOf(user.toString(), "$prefix%"),
+                    ).use { c ->
+                        buildList {
+                            while (c.moveToNext()) {
+                                if (JSONObject(c.getString(1)).optBoolean("v")) {
+                                    add(c.getString(0).removePrefix(prefix))
+                                }
+                            }
+                        }
+                    }
+                val albumIds =
+                    db.rawQuery(
+                        "SELECT a.id FROM albums a WHERE a.account=? AND NOT EXISTS(SELECT 1 FROM album_tracks t WHERE t.album_id=a.id)",
+                        arrayOf(user.toString()),
+                    ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+                for (uid in albumIds) {
+                    val source =
+                        storedOrder("album/$uid/order") ?: storedMembers("album/$uid/member/")
+                    val ordered = source.distinct().filter { it in tracks }
+                    if (ordered.isEmpty()) continue
+                    db.execSQL("DELETE FROM album_tracks WHERE album_id=?", arrayOf(uid))
+                    db.compileStatement(
+                            "INSERT INTO album_tracks(album_id,track,position) VALUES(?,?,?)"
+                        )
+                        .use { s ->
+                            ordered.forEachIndexed { index, track ->
+                                s.bindString(1, uid)
+                                s.bindString(2, track)
+                                s.bindLong(3, index.toLong())
+                                s.executeInsert()
+                            }
+                        }
+                    repaired++
+                }
+                val playlistIds =
+                    db.rawQuery(
+                        "SELECT p.id,p.sync_id FROM playlists p WHERE p.account=? AND p.sync_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM playlist_tracks t WHERE t.playlist=p.id)",
+                        arrayOf(user.toString()),
+                    ).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getLong(0) to c.getString(1)) }
+                    }
+                for ((id, uid) in playlistIds) {
+                    val source =
+                        storedOrder("playlist/$uid/order") ?: storedMembers("playlist/$uid/member/")
+                    val ordered = source.distinct().filter { it in tracks }
+                    if (ordered.isEmpty()) continue
+                    db.execSQL("DELETE FROM playlist_tracks WHERE playlist=?", arrayOf(id.toString()))
+                    db.compileStatement(
+                            "INSERT INTO playlist_tracks(playlist,track,position) VALUES(?,?,?)"
+                        )
+                        .use { s ->
+                            ordered.forEachIndexed { index, track ->
+                                s.bindLong(1, id)
+                                s.bindString(2, track)
+                                s.bindLong(3, index.toLong())
+                                s.executeInsert()
+                            }
+                        }
+                    repaired++
+                }
+            }
+            repaired
         }
 
     suspend fun detach() =
@@ -717,24 +811,49 @@ class LibrarySync(
                 }
                 continue
             }
-            val metadata = value("album/$uid/metadata") as? JSONObject ?: continue
-            db.execSQL(
-                "INSERT OR IGNORE INTO albums(id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at,account) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                arrayOf<Any>(uid, metadata.getString("title"), metadata.getString("artist"), metadata.optString("year"), metadata.optString("cover"), metadata.optString("genre"), if (metadata.optBoolean("auto")) 1 else 0, metadata.getLong("created"), metadata.getLong("updated"), account),
-            )
-            db.execSQL(
-                "UPDATE albums SET title=?,artist=?,year=?,cover_url=?,genre=?,auto_detected=?,updated_at=? WHERE id=? AND account=?",
-                arrayOf<Any>(metadata.getString("title"), metadata.getString("artist"), metadata.optString("year"), metadata.optString("cover"), metadata.optString("genre"), if (metadata.optBoolean("auto")) 1 else 0, metadata.getLong("updated"), uid, account),
-            )
+            val metadata = value("album/$uid/metadata") as? JSONObject
+            if (metadata == null && id.isEmpty()) continue
+            if (metadata != null) {
+                db.execSQL(
+                    "INSERT OR IGNORE INTO albums(id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at,account) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    arrayOf<Any>(uid, metadata.getString("title"), metadata.getString("artist"), metadata.optString("year"), metadata.optString("cover"), metadata.optString("genre"), if (metadata.optBoolean("auto")) 1 else 0, metadata.getLong("created"), metadata.getLong("updated"), account),
+                )
+                db.execSQL(
+                    "UPDATE albums SET title=?,artist=?,year=?,cover_url=?,genre=?,auto_detected=?,updated_at=? WHERE id=? AND account=?",
+                    arrayOf<Any>(metadata.getString("title"), metadata.getString("artist"), metadata.optString("year"), metadata.optString("cover"), metadata.optString("genre"), if (metadata.optBoolean("auto")) 1 else 0, metadata.getLong("updated"), uid, account),
+                )
+            }
             val prefix = "album/$uid/member/"
-            val members = albumRows[uid].orEmpty().filter {
-                it.key.startsWith(prefix) && it.key.removePrefix(prefix) !in deletedTracks && JSONObject(it.value).get("v") == true
-            }.sortedWith(compareBy<Record> { it.clock }.thenBy { it.writer }.thenBy { it.key })
-                .map { it.key.removePrefix(prefix) }
+            val memberRows = albumRows[uid].orEmpty().filter { it.key.startsWith(prefix) }
             val order = value("album/$uid/order") as? JSONArray
-            val desired = if (order == null) emptyList() else List(order.length()) { order.getString(it) }.distinct().filter { it in members }
-            val desiredSet = desired.toSet()
-            val ordered = desired + members.filter { it !in desiredSet }
+            if (order == null && memberRows.isEmpty()) continue
+            val additions =
+                memberRows.filter {
+                    it.key.removePrefix(prefix) !in deletedTracks &&
+                        JSONObject(it.value).optBoolean("v")
+                }.map { it.key.removePrefix(prefix) }
+            val removals =
+                memberRows.filter { !JSONObject(it.value).optBoolean("v") }
+                    .map { it.key.removePrefix(prefix) }
+            val existing =
+                if (order == null) {
+                    db.rawQuery(
+                        "SELECT track FROM album_tracks WHERE album_id=? ORDER BY position",
+                        arrayOf(uid),
+                    ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+                } else {
+                    emptyList()
+                }
+            val ordered =
+                if (order != null) {
+                    List(order.length()) { order.getString(it) }.distinct()
+                        .filter { it !in deletedTracks }
+                } else {
+                    val current =
+                        existing.filter { it !in removals && it !in deletedTracks }.toMutableList()
+                    additions.forEach { if (it !in current) current += it }
+                    current
+                }
             db.execSQL("DELETE FROM album_tracks WHERE album_id=?", arrayOf(uid))
             db.compileStatement("INSERT INTO album_tracks(album_id,track,position) VALUES(?,?,?)").use { statement ->
                 ordered.forEachIndexed { index, track ->
@@ -758,45 +877,61 @@ class LibrarySync(
                 }
                 continue
             }
-            val name = value("playlist/$uid/name") as? String ?: continue
+            val name = value("playlist/$uid/name") as? String
+            if (name == null && id == 0L) continue
             val local =
                 if (id != 0L) id
-                else
+                else {
+                    val playlistName = name ?: continue
                     db.insertOrThrow(
                         "playlists",
                         null,
                         Values().apply {
-                            put("name", name)
+                            put("name", playlistName)
                             put("sync_id", uid)
                             put("account", account)
                         },
                     )
-            db.execSQL("UPDATE playlists SET name=? WHERE id=?", arrayOf<Any>(name, local))
+                }
+            if (name != null) {
+                db.execSQL("UPDATE playlists SET name=? WHERE id=?", arrayOf<Any>(name, local))
+            }
             val metadata = value("playlist/$uid/metadata") as? JSONObject
             if (metadata != null) db.execSQL(
                 "UPDATE playlists SET description=?,cover_url=? WHERE id=?",
                 arrayOf<Any>(metadata.optString("description"), metadata.optString("cover"), local),
             )
             val prefix = "playlist/$uid/member/"
-            val members =
-                playlistRows[uid]
-                    .orEmpty()
-                    .filter {
-                        it.key.startsWith(prefix) &&
-                            it.key.removePrefix(prefix) !in deletedTracks &&
-                            JSONObject(it.value).get("v") == true
-                    }
-                    .sortedWith(
-                        compareBy<Record> { it.clock }.thenBy { it.writer }.thenBy { it.key }
-                    )
-                    .map { it.key.removePrefix(prefix) }
-            val set = members.toSet()
+            val memberRows = playlistRows[uid].orEmpty().filter { it.key.startsWith(prefix) }
             val order = value("playlist/$uid/order") as? JSONArray
-            val desired =
-                if (order == null) emptyList()
-                else List(order.length()) { order.getString(it) }.distinct().filter { it in set }
-            val desiredSet = desired.toSet()
-            val ordered = desired + members.filter { it !in desiredSet }
+            if (order == null && memberRows.isEmpty()) continue
+            val additions =
+                memberRows.filter {
+                    it.key.removePrefix(prefix) !in deletedTracks &&
+                        JSONObject(it.value).optBoolean("v")
+                }.map { it.key.removePrefix(prefix) }
+            val removals =
+                memberRows.filter { !JSONObject(it.value).optBoolean("v") }
+                    .map { it.key.removePrefix(prefix) }
+            val existing =
+                if (order == null) {
+                    db.rawQuery(
+                        "SELECT track FROM playlist_tracks WHERE playlist=? ORDER BY position",
+                        arrayOf(local.toString()),
+                    ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+                } else {
+                    emptyList()
+                }
+            val ordered =
+                if (order != null) {
+                    List(order.length()) { order.getString(it) }.distinct()
+                        .filter { it !in deletedTracks }
+                } else {
+                    val current =
+                        existing.filter { it !in removals && it !in deletedTracks }.toMutableList()
+                    additions.forEach { if (it !in current) current += it }
+                    current
+                }
             db.execSQL("DELETE FROM playlist_tracks WHERE playlist=?", arrayOf(local))
             db.compileStatement(
                     "INSERT INTO playlist_tracks(playlist,track,position) VALUES(?,?,?)"
