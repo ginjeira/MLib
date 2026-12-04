@@ -33,6 +33,23 @@ internal fun AcquisitionSheet(
     val auth by app.telegram.auth.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
+    fun runSearch(block: suspend () -> Unit) {
+        app.action {
+            try {
+                withContext(Dispatchers.IO) { block() }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Search errors are already exposed through AcquisitionState.error.
+            }
+        }
+    }
+
+    fun runAcquisition(block: suspend () -> Unit) {
+        // Runs on the application scope so closing the sheet does not cancel it.
+        app.action { withContext(Dispatchers.IO) { block() } }
+    }
+
     var query by rememberSaveable { mutableStateOf("") }
     var contentType by remember { mutableStateOf(AcquisitionContentType.TRACK) }
     var provider by remember { mutableStateOf(AcquisitionProvider.DEEZER) }
@@ -84,9 +101,7 @@ internal fun AcquisitionSheet(
                 state.search?.query != initialQuery &&
                 !state.searching
         ) {
-            withContext(Dispatchers.IO) {
-                runCatching { acquisition.search(query, contentType, provider) }
-            }
+            runSearch { acquisition.search(query, contentType, provider) }
         }
     }
     LaunchedEffect(state.search?.id) {
@@ -131,7 +146,7 @@ internal fun AcquisitionSheet(
                         color = MaterialTheme.colorScheme.onErrorContainer,
                     )
                     Button(
-                        onClick = { scope.launch { withContext(Dispatchers.IO) { runCatching { acquisition.resumePending() } } } },
+                        onClick = { runAcquisition { acquisition.resumePending() } },
                         enabled = auth.type == "authorizationStateReady" && !state.searching && !state.acquiring,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -228,9 +243,7 @@ internal fun AcquisitionSheet(
         Button(
             onClick = {
                 selected.clear()
-                scope.launch {
-                    withContext(Dispatchers.IO) { runCatching { acquisition.search(query, contentType, provider) } }
-                }
+                runSearch { acquisition.search(query, contentType, provider) }
             },
             enabled = auth.type == "authorizationStateReady" &&
                 query.trim().length >= 2 && !state.searching && !state.acquiring && !hasPendingJob,
@@ -249,18 +262,42 @@ internal fun AcquisitionSheet(
         }
 
         if (state.searching || state.acquiring) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (state.progress.isNotBlank()) {
-                Text(state.progress, style = MaterialTheme.typography.bodySmall)
-            }
-            if (state.acquiring) {
-                OutlinedButton(onClick = { acquisition.cancelAcquisition() }) {
-                    Text(tr(R.string.cancel))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor =
+                        if (state.acquiring) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                ),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        tr(
+                            if (state.acquiring) R.string.acquisition_in_progress
+                            else R.string.acquisition_searching
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    if (state.progress.isNotBlank())
+                        Text(state.progress, style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (state.acquiring) {
+                        OutlinedButton(
+                            onClick = { acquisition.cancelAcquisition() },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(tr(R.string.cancel))
+                        }
+                    }
                 }
             }
         }
 
-        state.search?.let { search ->
+        if (!state.acquiring) {
+            state.search?.let { search ->
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -339,6 +376,7 @@ internal fun AcquisitionSheet(
                 }
             }
         }
+        }
 
         state.outcome?.let { outcome ->
             HorizontalDivider()
@@ -390,13 +428,7 @@ internal fun AcquisitionSheet(
                                 contentType = job.contentType
                                 provider = job.provider
                                 destinationId = job.destinationChatId
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            acquisition.search(query, contentType, provider)
-                                        }
-                                    }
-                                }
+                                runSearch { acquisition.search(query, contentType, provider) }
                             }) { Text(tr(R.string.acquisition_retry_job)) }
                         }
                         job.items.forEach { item ->
@@ -580,15 +612,10 @@ internal fun AcquisitionSheet(
                 TextButton(onClick = {
                     confirmAcquire = false
                     val chosen = selected.toList()
-                    scope.launch {
-                        runCatching {
-                            withContext(Dispatchers.IO) {
-                                acquisition.acquire(
-                                    state.search?.id ?: return@withContext,
-                                    chosen,
-                                    destinationId,
-                                )
-                            }
+                    val currentSearchId = state.search?.id
+                    if (currentSearchId != null) {
+                        runAcquisition {
+                            acquisition.acquire(currentSearchId, chosen, destinationId)
                         }
                     }
                 }) { Text(tr(R.string.acquisition_confirm_action)) }

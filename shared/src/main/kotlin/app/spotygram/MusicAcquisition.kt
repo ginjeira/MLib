@@ -312,8 +312,11 @@ class MusicAcquisition(private val app: SpotygramApp) {
                     search = null,
                 )
             return@withLock null
+        } catch (error: CancellationException) {
+            // Coroutine cancellation must not leave the sheet stuck as "searching".
+            state.value = state.value.copy(searching = false, progress = "")
+            throw error
         } catch (error: Throwable) {
-            if (error is CancellationException) throw error
             state.value = state.value.copy(
                 searching = false,
                 progress = "",
@@ -731,8 +734,12 @@ class MusicAcquisition(private val app: SpotygramApp) {
                 )
             app.notices.emit(tr(R.string.acq_cancelled))
             AcquisitionOutcome(imported = 0, reused = 0, failed = 0, note = tr(R.string.acq_cancelled))
+        } catch (error: CancellationException) {
+            // Keep the pending journal so the acquisition can be resumed, but never
+            // leave the UI or the state flow stuck in "acquiring".
+            state.value = state.value.copy(acquiring = false, progress = "")
+            throw error
         } catch (error: Throwable) {
-            if (error is CancellationException) throw error
             state.value = state.value.copy(acquiring = false, progress = "", error = friendly(error))
             throw error
         } finally {
@@ -1002,8 +1009,15 @@ class MusicAcquisition(private val app: SpotygramApp) {
                 matches.single().number
             }
             return acquire(refreshedSearch.id, selectedNumbers, pending.destinationChatId)
+        } catch (error: CancellationException) {
+            state.value = state.value.copy(
+                acquiring = false,
+                searching = false,
+                progress = "",
+                pendingJob = pending,
+            )
+            throw error
         } catch (error: Throwable) {
-            if (error is CancellationException) throw error
             state.value = state.value.copy(
                 acquiring = false,
                 searching = false,

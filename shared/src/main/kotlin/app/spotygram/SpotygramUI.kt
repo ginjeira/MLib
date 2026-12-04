@@ -131,7 +131,12 @@ fun SpotygramUI(
     // Resizing must not replace an open popup's scene with a sheet during measurement.
     val trackPopup = if (sheet.isNotEmpty()) remember { widePanel } else widePanel
     val settingsPage = sheet in setOf("settings", "sharingSettings", "cache")
+    fun notifyBackgroundAcquisition() {
+        if (sheet == "acquisition" && app.acquisition.state.value.acquiring)
+            app.notices.tryEmit(tr(R.string.acquisition_background_running))
+    }
     fun closeSheet() {
+        notifyBackgroundAcquisition()
         if (trackPopup && (settingsPage || sheet in setOf("track", "share", "speed"))) sheet = ""
         else {
             val closingSheet = sheet
@@ -1273,7 +1278,10 @@ fun SpotygramUI(
                             (settingsPage || sheet in listOf("track", "share", "speed")))
                 ) {
                     ModalBottomSheet(
-                        onDismissRequest = { sheet = "" },
+                        onDismissRequest = {
+                            notifyBackgroundAcquisition()
+                            sheet = ""
+                        },
                         sheetState = modalState,
                         containerColor = Color.Transparent,
                         dragHandle = null,
