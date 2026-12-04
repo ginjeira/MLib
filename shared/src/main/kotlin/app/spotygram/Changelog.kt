@@ -10,6 +10,11 @@ object Changelog {
     val entries =
         listOf(
             ChangelogEntry(
+                version = "0.1.41",
+                english = "Music acquisition now keeps running when the acquisition sheet is closed or loses focus, instead of getting stuck mid-process. A prominent progress card replaces the selection area while acquiring, and closing the sheet shows a notice that the work continues in the background.",
+                portuguese = "A obtenção de música continua a correr quando o painel é fechado ou perde o foco, em vez de ficar presa a meio do processo. Um cartão de progresso destacado substitui a zona de escolha durante a obtenção, e ao fechar o painel aparece um aviso de que o trabalho continua em segundo plano.",
+            ),
+            ChangelogEntry(
                 version = "0.1.40",
                 english = "Every library tab can now be sorted. Tap the sort button to order songs, favourites, playlists, albums, artists and sources by field and direction; the choice is remembered per tab. Custom playlist and artist order is preserved, and sorting never changes the saved order.",
                 portuguese = "Todos os separadores da biblioteca podem agora ser ordenados. Toca no botão de ordenação para ordenar músicas, favoritas, playlists, álbuns, artistas e origens por campo e direção; a escolha fica memorizada por separador. A ordem personalizada das playlists e dos artistas é preservada e a ordenação nunca altera a ordem guardada.",
