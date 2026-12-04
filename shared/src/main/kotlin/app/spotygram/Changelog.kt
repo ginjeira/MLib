@@ -10,6 +10,11 @@ object Changelog {
     val entries =
         listOf(
             ChangelogEntry(
+                version = "0.1.40",
+                english = "Every library tab can now be sorted. Tap the sort button to order songs, favourites, playlists, albums, artists and sources by field and direction; the choice is remembered per tab. Custom playlist and artist order is preserved, and sorting never changes the saved order.",
+                portuguese = "Todos os separadores da biblioteca podem agora ser ordenados. Toca no botão de ordenação para ordenar músicas, favoritas, playlists, álbuns, artistas e origens por campo e direção; a escolha fica memorizada por separador. A ordem personalizada das playlists e dos artistas é preservada e a ordenação nunca altera a ordem guardada.",
+            ),
+            ChangelogEntry(
                 version = "0.1.39",
                 english =
                     "Android Auto: tapping a playlist, album, artist or other collection now opens its contents instead of starting playback. Collections remain playable through their media id, so play-all and shuffle actions keep working.",
