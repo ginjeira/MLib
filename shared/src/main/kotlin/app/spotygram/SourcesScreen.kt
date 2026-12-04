@@ -54,7 +54,20 @@ fun SourcesScreen(
     onRefresh: () -> Unit,
 ) {
     var removing by remember { mutableStateOf<Source?>(null) }
+    val default = SortSpec(SortField.TITLE, SortDirection.ASC)
+    var encoded by rememberSaveable {
+        mutableStateOf(SortPrefs.read(app.prefs, "sources", default).encode())
+    }
+    val spec = remember(encoded) { SortSpec.decode(encoded) ?: default }
+    fun applySort(next: SortSpec) {
+        encoded = next.encode()
+        SortPrefs.write(app.prefs, "sources", next)
+    }
     val counts = library.sourceCounts
+    val sortedSources =
+        remember(library.sources, counts, spec) {
+            LibrarySort.sources(library.sources, spec, counts)
+        }
     val selfId by app.profiles.selfId.collectAsStateWithLifecycle()
     val loading by app.profiles.loading.collectAsStateWithLifecycle()
     val errors by app.profiles.errors.collectAsStateWithLifecycle()
@@ -62,6 +75,17 @@ fun SourcesScreen(
     val selectedProfiles =
         remember(library.profiles, selfId) {
             library.profiles.filter { it.selected && it.id != selfId }
+        }
+    val sortedProfiles =
+        remember(selectedProfiles, spec) {
+            val sources =
+                LibrarySort.sources(
+                    selectedProfiles.map { it.source() },
+                    spec,
+                    selectedProfiles.associate { it.id to it.count },
+                )
+            val byId = selectedProfiles.associateBy { it.id }
+            sources.mapNotNull { byId[it.id] }
         }
     val inlineActions =
         LocalConfiguration.current.screenWidthDp >= 600 &&
@@ -87,6 +111,16 @@ fun SourcesScreen(
                 tr(R.string.sources),
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.headlineSmall,
+            )
+            LibrarySortButton(
+                spec = spec,
+                default = default,
+                options =
+                    listOf(
+                        SortOption(SortField.TITLE, R.string.title),
+                        SortOption(SortField.TRACK_COUNT, R.string.sort_track_count),
+                    ),
+                onSelect = ::applySort,
             )
             if (connected && inlineActions) SourceToolbar(busy, onAdd, onRefresh)
         }
@@ -148,10 +182,10 @@ fun SourcesScreen(
                     item { SourceGroupTitle(tr(R.string.profiles)) }
                     val group =
                         SourceGroup(
-                            selectedProfiles.first().source().key,
-                            selectedProfiles.last().source().key,
+                            sortedProfiles.first().source().key,
+                            sortedProfiles.last().source().key,
                         )
-                    items(selectedProfiles, key = { it.source().key }, contentType = { group }) {
+                    items(sortedProfiles, key = { it.source().key }, contentType = { group }) {
                         profile ->
                         SourceRow(
                             profile.title,
@@ -159,7 +193,7 @@ fun SourcesScreen(
                             else "") + tr(R.string.in_library),
                             avatar = { ProfileAvatar(profile, 44.dp) },
                             onClick = { onProfile(profile) },
-                            divider = profile.id != selectedProfiles.first().id,
+                            divider = profile.id != sortedProfiles.first().id,
                             trailing = {
                                 SourceMenu(profile.source()) { removing = profile.source() }
                             },
@@ -168,8 +202,8 @@ fun SourcesScreen(
                 }
                 if (library.sources.isNotEmpty()) item { SourceGroupTitle(tr(R.string.chats)) }
                 if (library.sources.isNotEmpty()) {
-                    val group = SourceGroup(library.sources.first().key, library.sources.last().key)
-                    items(library.sources, key = { it.key }, contentType = { group }) { source ->
+                    val group = SourceGroup(sortedSources.first().key, sortedSources.last().key)
+                    items(sortedSources, key = { it.key }, contentType = { group }) { source ->
                         SourceRow(
                             source.displayTitle,
                             trackCount(counts[source.id] ?: 0) +
@@ -178,7 +212,7 @@ fun SourcesScreen(
                                 else tr(R.string.history_incomplete_suffix),
                             avatar = { SourceAvatar(source, library) },
                             onClick = { onOpen(source.id) },
-                            divider = source.id != library.sources.first().id,
+                            divider = source.id != sortedSources.first().id,
                             trailing = { SourceMenu(source) { removing = source } },
                         )
                     }

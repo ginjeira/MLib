@@ -53,20 +53,51 @@ fun ArtistsScreen(
 ) {
     val entries = remember(library.tracks, library.albums) { ArtistCatalog.entries(library) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val prefs = LocalApp.current.prefs
+    val defaultSort = SortSpec(SortField.TITLE, SortDirection.ASC)
+    var sortEncoded by rememberSaveable {
+        mutableStateOf(SortPrefs.read(prefs, "artists", defaultSort).encode())
+    }
+    val sortSpec = remember(sortEncoded) { SortSpec.decode(sortEncoded) ?: defaultSort }
+    val sortOptions = remember {
+        listOf(
+            SortOption(SortField.TITLE, R.string.title),
+            SortOption(SortField.ALBUM_COUNT, R.string.sort_album_count),
+            SortOption(SortField.TRACK_COUNT, R.string.sort_track_count),
+        )
+    }
+    fun applySort(next: SortSpec) {
+        sortEncoded = next.encode()
+        SortPrefs.write(prefs, "artists", next)
+    }
     val profile = selected?.let { key -> entries.firstOrNull { it.key == key } }
     if (profile == null) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalDockInset.current + 24.dp)) {
-            if (entries.isEmpty()) {
-                item(key = "empty") {
-                    Text(
-                        tr(R.string.home_empty_title),
-                        Modifier.padding(24.dp),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                }
+        val sorted = remember(entries, sortSpec) { LibrarySort.artists(entries, sortSpec) }
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    tr(R.string.artists),
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                LibrarySortButton(sortSpec, defaultSort, sortOptions, ::applySort)
             }
-            items(entries, key = { "artist:${it.key}" }) { entry ->
-                ArtistRow(entry, playingId) { selected = entry.key }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalDockInset.current + 24.dp)) {
+                if (sorted.isEmpty()) {
+                    item(key = "empty") {
+                        Text(
+                            tr(R.string.home_empty_title),
+                            Modifier.padding(24.dp),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                }
+                items(sorted, key = { "artist:${it.key}" }) { entry ->
+                    ArtistRow(entry, playingId) { selected = entry.key }
+                }
             }
         }
         return

@@ -704,4 +704,15 @@
     <string name="artist_download_confirm">Descarregar %1$d faixas para este dispositivo?</string>
     <string name="acq_cancelled">Obtenção cancelada.</string>
     <string name="acquisition_status_cancelled">Cancelada</string>
+    <string name="sort_by">Ordenar por</string>
+    <string name="sort_ascending">Ascendente</string>
+    <string name="sort_descending">Descendente</string>
+    <string name="sort_date_added">Data adicionada</string>
+    <string name="sort_duration">Duração</string>
+    <string name="sort_album">Álbum</string>
+    <string name="sort_track_count">Nº de faixas</string>
+    <string name="sort_album_count">Nº de álbuns</string>
+    <string name="sort_custom_order">Ordem personalizada</string>
+    <string name="sort_default_order">Ordem predefinida</string>
+    <string name="sort_source">Origem</string>
 </resources>

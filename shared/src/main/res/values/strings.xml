@@ -699,4 +699,15 @@
     <string name="artist_download_confirm">Download %1$d tracks to this device?</string>
     <string name="acq_cancelled">Acquisition cancelled.</string>
     <string name="acquisition_status_cancelled">Cancelled</string>
+    <string name="sort_by">Sort by</string>
+    <string name="sort_ascending">Ascending</string>
+    <string name="sort_descending">Descending</string>
+    <string name="sort_date_added">Date added</string>
+    <string name="sort_duration">Duration</string>
+    <string name="sort_album">Album</string>
+    <string name="sort_track_count">Track count</string>
+    <string name="sort_album_count">Album count</string>
+    <string name="sort_custom_order">Custom order</string>
+    <string name="sort_default_order">Default order</string>
+    <string name="sort_source">Source</string>
 </resources>

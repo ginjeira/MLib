@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +56,26 @@ fun AlbumsScreen(
     onPrepareCover: suspend (ByteArray) -> String?,
 ) {
     var query by remember { mutableStateOf("") }
+    val prefs = LocalApp.current.prefs
+    val defaultSort = SortSpec(SortField.ARTIST, SortDirection.ASC)
+    var sortEncoded by rememberSaveable {
+        mutableStateOf(SortPrefs.read(prefs, "albums", defaultSort).encode())
+    }
+    val sortSpec = remember(sortEncoded) { SortSpec.decode(sortEncoded) ?: defaultSort }
+    val sortOptions = remember {
+        listOf(
+            SortOption(SortField.TITLE, R.string.title),
+            SortOption(SortField.ARTIST, R.string.artist),
+            SortOption(SortField.YEAR, R.string.year),
+            SortOption(SortField.DATE_ADDED, R.string.sort_date_added, SortDirection.DESC),
+            SortOption(SortField.TRACK_COUNT, R.string.sort_track_count),
+            SortOption(SortField.GENRE, R.string.genre),
+        )
+    }
+    fun applySort(next: SortSpec) {
+        sortEncoded = next.encode()
+        SortPrefs.write(prefs, "albums", next)
+    }
     var selected by remember { mutableStateOf<Album?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmDeduplicate by remember { mutableStateOf(false) }
@@ -543,10 +564,11 @@ fun AlbumsScreen(
             )
         }
     } else {
-        val albums = remember(library.albums, query) {
-            library.albums.filter {
+        val albums = remember(library.albums, library.albumCounts, query, sortSpec) {
+            val filtered = library.albums.filter {
                 query.isBlank() || it.title.contains(query, true) || it.artist.contains(query, true)
             }
+            LibrarySort.albums(filtered, sortSpec, library.albumCounts)
         }
         Column(Modifier.fillMaxSize()) {
             Column(
@@ -558,6 +580,7 @@ fun AlbumsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(tr(R.string.albums), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                    LibrarySortButton(sortSpec, defaultSort, sortOptions, ::applySort)
                     Text(albums.size.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Row(

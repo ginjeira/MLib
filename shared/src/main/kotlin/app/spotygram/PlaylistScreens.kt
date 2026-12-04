@@ -106,9 +106,21 @@ fun PlaylistsScreen(
     download: DownloadState,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    val prefs = LocalApp.current.prefs
+    val default = SortSpec(SortField.TITLE, SortDirection.ASC)
+    var encoded by rememberSaveable {
+        mutableStateOf(SortPrefs.read(prefs, "playlists", default).encode())
+    }
+    val spec = remember(encoded) { SortSpec.decode(encoded) ?: default }
+    fun applySort(next: SortSpec) {
+        encoded = next.encode()
+        SortPrefs.write(prefs, "playlists", next)
+    }
     val playlists =
-        remember(library.playlists, query) {
-            library.playlists.filter { it.name.contains(query.trim(), ignoreCase = true) }
+        remember(library.playlists, library.playlistCounts, query, spec) {
+            val filtered =
+                library.playlists.filter { it.name.contains(query.trim(), ignoreCase = true) }
+            LibrarySort.playlists(filtered, spec, library.playlistCounts)
         }
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -119,6 +131,16 @@ fun PlaylistsScreen(
                 tr(R.string.playlists),
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.headlineSmall,
+            )
+            LibrarySortButton(
+                spec = spec,
+                default = default,
+                options =
+                    listOf(
+                        SortOption(SortField.TITLE, R.string.title),
+                        SortOption(SortField.TRACK_COUNT, R.string.sort_track_count),
+                    ),
+                onSelect = ::applySort,
             )
             CompositionLocalProvider(LocalGlassSourceSelection provides GlassEnvironmentSources) {
                 GlassIconButton(onClick = onCreate, tint = spectrumAccent(2)) {

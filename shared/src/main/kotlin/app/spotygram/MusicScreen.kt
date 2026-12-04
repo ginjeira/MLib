@@ -99,7 +99,57 @@ fun MusicScreen(
     onChooseSource: () -> Unit = {},
 ) {
     var query by rememberSaveable { mutableStateOf("") }
-    var sort by rememberSaveable { mutableStateOf(false) }
+    val prefs = LocalApp.current.prefs
+    val sortBase =
+        when {
+            playlist != null -> "playlist:${playlist.id}"
+            profile != null -> "profile:${profile.id}"
+            source != null -> "source:${source.key}"
+            favorites -> "favorites"
+            else -> "tracks"
+        }
+    val sortDefault =
+        when {
+            playlist != null || profile != null -> SortSpec(SortField.CUSTOM, SortDirection.ASC)
+            else -> SortSpec(SortField.DATE_ADDED, SortDirection.DESC)
+        }
+    var encoded by rememberSaveable(sortBase) {
+        mutableStateOf(SortPrefs.read(prefs, sortBase, sortDefault).encode())
+    }
+    val spec = remember(encoded) { SortSpec.decode(encoded) ?: sortDefault }
+    fun applySort(next: SortSpec) {
+        encoded = next.encode()
+        SortPrefs.write(prefs, sortBase, next)
+    }
+    val sortOptions =
+        remember(playlist != null, profile != null) {
+            if (playlist != null)
+                listOf(
+                    SortOption(SortField.CUSTOM, R.string.sort_custom_order),
+                    SortOption(SortField.DATE_ADDED, R.string.sort_date_added, SortDirection.DESC),
+                    SortOption(SortField.TITLE, R.string.title),
+                    SortOption(SortField.ARTIST, R.string.artist),
+                    SortOption(SortField.DURATION, R.string.sort_duration),
+                    SortOption(SortField.SOURCE, R.string.sort_source),
+                )
+            else if (profile != null)
+                listOf(
+                    SortOption(SortField.CUSTOM, R.string.sort_default_order),
+                    SortOption(SortField.DATE_ADDED, R.string.sort_date_added, SortDirection.DESC),
+                    SortOption(SortField.TITLE, R.string.title),
+                    SortOption(SortField.ARTIST, R.string.artist),
+                    SortOption(SortField.DURATION, R.string.sort_duration),
+                    SortOption(SortField.SOURCE, R.string.sort_source),
+                )
+            else
+                listOf(
+                    SortOption(SortField.DATE_ADDED, R.string.sort_date_added, SortDirection.DESC),
+                    SortOption(SortField.TITLE, R.string.title),
+                    SortOption(SortField.ARTIST, R.string.artist),
+                    SortOption(SortField.DURATION, R.string.sort_duration),
+                    SortOption(SortField.SOURCE, R.string.sort_source),
+                )
+        }
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var lastReset by rememberSaveable { mutableIntStateOf(selectionReset) }
@@ -158,7 +208,7 @@ fun MusicScreen(
             source,
             playlist,
             query,
-            sort,
+            spec,
             hideDuplicates,
             profileFavorites,
         ) {
@@ -188,11 +238,12 @@ fun MusicScreen(
                         else if (profile != null && profileFavorites)
                             local.map(library.duplicates::display)
                         else local
-                    val ordered =
-                        if (sort)
-                            result.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
-                        else if (positions != null) result.sortedBy { positions[it.id] }
+                    val customOrdered =
+                        if (positions != null) result.sortedBy { positions[it.id] }
                         else if (profile != null) result.sortedBy { it.profilePosition } else result
+                    val ordered =
+                        if (spec.field == SortField.CUSTOM) customOrdered
+                        else LibrarySort.tracks(result, spec)
                     MusicView(
                         ordered,
                         ordered.map { it.id },
@@ -262,6 +313,13 @@ fun MusicScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 8.dp),
+                        )
+                    if (tracks.isNotEmpty())
+                        LibrarySortButton(
+                            spec,
+                            sortDefault,
+                            sortOptions,
+                            ::applySort,
                         )
                     if (playlist != null)
                         IconButton(onClick = onPlaylistMenu) {
@@ -399,10 +457,8 @@ fun MusicScreen(
                         library,
                         source,
                         offline,
-                        sort,
                         onSource,
                         onOffline,
-                        { sort = !sort },
                         onChooseSource,
                         onChats,
                     )
@@ -652,10 +708,8 @@ private fun MusicFilters(
     library: LibraryState,
     source: Source?,
     offline: Boolean,
-    sort: Boolean,
     onSource: (String?) -> Unit,
     onOffline: (Boolean) -> Unit,
-    onSort: () -> Unit,
     onChooseSource: () -> Unit,
     onManageSources: () -> Unit,
 ) {
@@ -742,15 +796,6 @@ private fun MusicFilters(
             tint = if (offline) spectrumAccent(0) else Color.Transparent,
         ) {
             Icon(Icons.Rounded.DownloadForOffline, tr(R.string.on_device))
-        }
-        IconButton(onClick = onSort) {
-            Icon(
-                Icons.Rounded.SortByAlpha,
-                if (sort) tr(R.string.newest_first) else tr(R.string.alphabetical),
-                tint =
-                    if (sort) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
