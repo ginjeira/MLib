@@ -10,6 +10,11 @@ object Changelog {
     val entries =
         listOf(
             ChangelogEntry(
+                version = "0.1.42",
+                english = "Playlists can now be sorted by creation date and last update, and the playlist list can be put in a custom order with drag-and-drop reordering. Track lists can also be sorted by album. Playlist dates are stored with a new database migration.",
+                portuguese = "As playlists podem agora ser ordenadas por data de criação e última alteração, e a lista de playlists pode ser colocada numa ordem personalizada com reordenação por arrastar. As listas de faixas também podem ser ordenadas por álbum. As datas das playlists ficam guardadas numa nova migração de base de dados.",
+            ),
+            ChangelogEntry(
                 version = "0.1.41",
                 english = "Music acquisition now keeps running when the acquisition sheet is closed or loses focus, instead of getting stuck mid-process. A prominent progress card replaces the selection area while acquiring, and closing the sheet shows a notice that the work continues in the background.",
                 portuguese = "A obtenção de música continua a correr quando o painel é fechado ou perde o foco, em vez de ficar presa a meio do processo. Um cartão de progresso destacado substitui a zona de escolha durante a obtenção, e ao fechar o painel aparece um aviso de que o trabalho continua em segundo plano.",
