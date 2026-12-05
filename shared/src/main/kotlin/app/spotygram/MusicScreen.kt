@@ -117,6 +117,14 @@ fun MusicScreen(
         mutableStateOf(SortPrefs.read(prefs, sortBase, sortDefault).encode())
     }
     val spec = remember(encoded) { SortSpec.decode(encoded) ?: sortDefault }
+    val albumTitles =
+        remember(library.albums) {
+            buildMap<String, String> {
+                library.albums.forEach { album ->
+                    album.tracks.forEach { id -> putIfAbsent(id, album.title) }
+                }
+            }
+        }
     fun applySort(next: SortSpec) {
         encoded = next.encode()
         SortPrefs.write(prefs, sortBase, next)
@@ -129,6 +137,7 @@ fun MusicScreen(
                     SortOption(SortField.DATE_ADDED, R.string.sort_date_added, SortDirection.DESC),
                     SortOption(SortField.TITLE, R.string.title),
                     SortOption(SortField.ARTIST, R.string.artist),
+                    SortOption(SortField.ALBUM, R.string.sort_album),
                     SortOption(SortField.DURATION, R.string.sort_duration),
                     SortOption(SortField.SOURCE, R.string.sort_source),
                 )
@@ -138,6 +147,7 @@ fun MusicScreen(
                     SortOption(SortField.DATE_ADDED, R.string.sort_date_added, SortDirection.DESC),
                     SortOption(SortField.TITLE, R.string.title),
                     SortOption(SortField.ARTIST, R.string.artist),
+                    SortOption(SortField.ALBUM, R.string.sort_album),
                     SortOption(SortField.DURATION, R.string.sort_duration),
                     SortOption(SortField.SOURCE, R.string.sort_source),
                 )
@@ -146,6 +156,7 @@ fun MusicScreen(
                     SortOption(SortField.DATE_ADDED, R.string.sort_date_added, SortDirection.DESC),
                     SortOption(SortField.TITLE, R.string.title),
                     SortOption(SortField.ARTIST, R.string.artist),
+                    SortOption(SortField.ALBUM, R.string.sort_album),
                     SortOption(SortField.DURATION, R.string.sort_duration),
                     SortOption(SortField.SOURCE, R.string.sort_source),
                 )
@@ -211,6 +222,7 @@ fun MusicScreen(
             spec,
             hideDuplicates,
             profileFavorites,
+            albumTitles,
         ) {
             value =
                 withContext(Dispatchers.Default) {
@@ -243,7 +255,7 @@ fun MusicScreen(
                         else if (profile != null) result.sortedBy { it.profilePosition } else result
                     val ordered =
                         if (spec.field == SortField.CUSTOM) customOrdered
-                        else LibrarySort.tracks(result, spec)
+                        else LibrarySort.tracks(result, spec) { albumTitles[it.id] }
                     MusicView(
                         ordered,
                         ordered.map { it.id },

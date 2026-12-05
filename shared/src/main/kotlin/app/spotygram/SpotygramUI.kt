@@ -1016,6 +1016,7 @@ fun SpotygramUI(
                                                     },
                                                     onDownloadToDevice = ::downloadToDevice,
                                                     download = download,
+                                                    onReorder = { sheet = "playlists_order" },
                                                 )
                                             tab == 3 ->
                                                 AlbumsScreen(
@@ -1393,6 +1394,12 @@ fun SpotygramUI(
                                                 onDone = { sheet = "" },
                                             )
                                         }
+                                    "playlists_order" ->
+                                        PlaylistCatalogOrderSheet(
+                                            app,
+                                            library,
+                                            onDone = { sheet = "" },
+                                        )
                                     "playlist" ->
                                         managedPlaylist?.let { p ->
                                             Column(

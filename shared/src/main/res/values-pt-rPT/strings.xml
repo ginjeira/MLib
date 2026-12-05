@@ -710,6 +710,8 @@
     <string name="sort_ascending">Ascendente</string>
     <string name="sort_descending">Descendente</string>
     <string name="sort_date_added">Data adicionada</string>
+    <string name="sort_date_created">Data de criação</string>
+    <string name="sort_last_updated">Última alteração</string>
     <string name="sort_duration">Duração</string>
     <string name="sort_album">Álbum</string>
     <string name="sort_track_count">Nº de faixas</string>
@@ -717,4 +719,10 @@
     <string name="sort_custom_order">Ordem personalizada</string>
     <string name="sort_default_order">Ordem predefinida</string>
     <string name="sort_source">Origem</string>
+    <string name="playlist_order">Ordem das playlists</string>
+    <string name="reorder_playlists_help">Arrasta as playlists ou usa as setas para alterar a ordem.</string>
+    <string name="move_playlist_up">Mover %1$s para cima</string>
+    <string name="move_playlist_down">Mover %1$s para baixo</string>
+    <string name="drag_playlist">Arrastar %1$s</string>
+    <string name="reorder_playlists">Reordenar playlists</string>
 </resources>

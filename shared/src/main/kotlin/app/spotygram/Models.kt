@@ -115,6 +115,8 @@ data class Playlist(
     val tracks: List<String>,
     val description: String = "",
     val coverUrl: String = "",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
 )
 
 data class AlbumEnrichment(

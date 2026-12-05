@@ -15,7 +15,7 @@ class Library(private val platform: Platform) : AutoCloseable {
     val sync: LibrarySync = LibrarySync(platform, { writableDatabase }, { reload() })
     private val publishing = Mutex()
     private val storage = lazy {
-        platform.openDatabase("library.db", 11, ::onCreate, ::onUpgrade, ::onOpen)
+        platform.openDatabase("library.db", 13, ::onCreate, ::onUpgrade, ::onOpen)
     }
     private val database
         get() = storage.value
@@ -39,7 +39,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         db.execSQL(
             "CREATE TABLE sources(id INTEGER PRIMARY KEY,title TEXT,cursor INTEGER DEFAULT 0,complete INTEGER DEFAULT 0,document_cursor INTEGER DEFAULT 0,documents_complete INTEGER DEFAULT 0,newest INTEGER DEFAULT 0,document_newest INTEGER DEFAULT 0)"
         )
-        db.execSQL("CREATE TABLE playlists(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT,description TEXT NOT NULL DEFAULT '',cover_url TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE playlists(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT,description TEXT NOT NULL DEFAULT '',cover_url TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0,position INTEGER NOT NULL DEFAULT 0)")
         db.execSQL(
             "CREATE TABLE playlist_tracks(playlist INTEGER,track TEXT,position INTEGER,PRIMARY KEY(playlist,track))"
         )
@@ -92,6 +92,33 @@ class Library(private val platform: Platform) : AutoCloseable {
         if (oldVersion < 6) sync.install(db)
         if (oldVersion < 7) sync.migrate(db)
         if (oldVersion < 11) sync.migratePlaylistMetadata(db)
+        if (oldVersion < 12) {
+            fun hasPlaylistColumn(name: String): Boolean =
+                db.rawQuery("PRAGMA table_info(playlists)", null).use { cursor ->
+                    var found = false
+                    while (cursor.moveToNext()) if (cursor.getString(1) == name) found = true
+                    found
+                }
+            if (!hasPlaylistColumn("created_at"))
+                db.execSQL("ALTER TABLE playlists ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0")
+            if (!hasPlaylistColumn("updated_at"))
+                db.execSQL("ALTER TABLE playlists ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0")
+            val now = System.currentTimeMillis()
+            db.execSQL(
+                "UPDATE playlists SET created_at=?, updated_at=? WHERE created_at=0",
+                arrayOf<Any>(now, now),
+            )
+        }
+        if (oldVersion < 13) {
+            fun hasPlaylistColumn(name: String): Boolean =
+                db.rawQuery("PRAGMA table_info(playlists)", null).use { cursor ->
+                    var found = false
+                    while (cursor.moveToNext()) if (cursor.getString(1) == name) found = true
+                    found
+                }
+            if (!hasPlaylistColumn("position"))
+                db.execSQL("ALTER TABLE playlists ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     private fun createAlbumStorage(db: SqlDatabase) {
@@ -276,13 +303,21 @@ class Library(private val platform: Platform) : AutoCloseable {
                         .add(c.getString(1))
                 }
             db.rawQuery(
-                    "SELECT id,name,description,cover_url FROM playlists WHERE account=? ORDER BY name",
+                    "SELECT id,name,description,cover_url,created_at,updated_at FROM playlists WHERE account=? ORDER BY position, name",
                     arrayOf(sync.account.toString()),
                 )
                 .use { c ->
                     while (c.moveToNext()) {
                         lists +=
-                            Playlist(c.getLong(0), c.getString(1), members[c.getLong(0)].orEmpty(), c.getString(2), c.getString(3))
+                            Playlist(
+                                c.getLong(0),
+                                c.getString(1),
+                                members[c.getLong(0)].orEmpty(),
+                                c.getString(2),
+                                c.getString(3),
+                                c.getLong(4),
+                                c.getLong(5),
+                            )
                     }
                 }
             val albums = mutableListOf<Album>()
@@ -697,7 +732,13 @@ class Library(private val platform: Platform) : AutoCloseable {
     ): Long =
         withContext(Dispatchers.IO) {
             require(name.isNotBlank()) { tr(R.string.playlist_name_required) }
+            val now = System.currentTimeMillis()
             val id = writableDatabase.transaction {
+                val position =
+                    rawQuery(
+                        "SELECT COALESCE(MAX(position),-1)+1 FROM playlists WHERE account=?",
+                        arrayOf(sync.account.toString()),
+                    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
                 val created =
                     insertOrThrow(
                         "playlists",
@@ -706,6 +747,9 @@ class Library(private val platform: Platform) : AutoCloseable {
                             put("name", name.trim().take(80))
                             put("description", description.trim().take(512))
                             put("cover_url", coverUrl.trim().take(400_000))
+                            put("created_at", now)
+                            put("updated_at", now)
+                            put("position", position)
                             put("account", sync.account)
                         },
                     )
@@ -996,6 +1040,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         withContext(Dispatchers.IO) {
             writableDatabase.transaction {
                 addTracks(this, playlist, tracks)
+                execSQL("UPDATE playlists SET updated_at=? WHERE id=?", arrayOf<Any>(System.currentTimeMillis(), playlist))
                 val uid = sync.playlistId(this, playlist)
                 val ids = sync.playlistTracks(this, playlist)
                 val members = ids.toSet()
@@ -1337,6 +1382,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                         arrayOf(playlist.toString(), track),
                     )
                 }
+                execSQL("UPDATE playlists SET updated_at=? WHERE id=?", arrayOf<Any>(System.currentTimeMillis(), playlist))
                 sync.edit(this, tracks.associate { "playlist/$uid/member/$it" to false })
             }
             reload()
@@ -1349,7 +1395,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                 val uid = sync.playlistId(this, id)
                 update(
                     "playlists",
-                    Values().apply { put("name", name.trim().take(80)) },
+                    Values().apply { put("name", name.trim().take(80)); put("updated_at", System.currentTimeMillis()) },
                     "id=?",
                     arrayOf(id.toString()),
                 )
@@ -1372,6 +1418,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                 Values().apply {
                     put("description", description.trim())
                     put("cover_url", coverUrl.trim())
+                    put("updated_at", System.currentTimeMillis())
                 },
                 "id=? AND account=?",
                 arrayOf(id.toString(), sync.account.toString()),
@@ -1414,10 +1461,27 @@ class Library(private val platform: Platform) : AutoCloseable {
                             statement.executeUpdateDelete()
                         }
                     }
+                execSQL("UPDATE playlists SET updated_at=? WHERE id=?", arrayOf<Any>(System.currentTimeMillis(), id))
                 sync.edit(
                     this,
                     mapOf("playlist/${sync.playlistId(this, id)}/order" to JSONArray(merged)),
                 )
+            }
+            reload()
+        }
+
+    suspend fun reorderPlaylists(ids: List<Long>) =
+        withContext(Dispatchers.IO) {
+            writableDatabase.transaction {
+                compileStatement("UPDATE playlists SET position=? WHERE id=? AND account=?")
+                    .use { statement ->
+                        ids.forEachIndexed { index, id ->
+                            statement.bindLong(1, index.toLong())
+                            statement.bindLong(2, id)
+                            statement.bindLong(3, sync.account)
+                            statement.executeUpdateDelete()
+                        }
+                    }
             }
             reload()
         }

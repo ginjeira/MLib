@@ -881,6 +881,11 @@ class LibrarySync(
                 if (id != 0L) id
                 else {
                     val playlistName = name ?: continue
+                    val position =
+                        db.rawQuery(
+                            "SELECT COALESCE(MAX(position),-1)+1 FROM playlists WHERE account=?",
+                            arrayOf(account.toString()),
+                        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
                     db.insertOrThrow(
                         "playlists",
                         null,
@@ -888,16 +893,19 @@ class LibrarySync(
                             put("name", playlistName)
                             put("sync_id", uid)
                             put("account", account)
+                            put("created_at", System.currentTimeMillis())
+                            put("updated_at", System.currentTimeMillis())
+                            put("position", position)
                         },
                     )
                 }
             if (name != null) {
-                db.execSQL("UPDATE playlists SET name=? WHERE id=?", arrayOf<Any>(name, local))
+                db.execSQL("UPDATE playlists SET name=?,updated_at=? WHERE id=?", arrayOf<Any>(name, System.currentTimeMillis(), local))
             }
             val metadata = value("playlist/$uid/metadata") as? JSONObject
             if (metadata != null) db.execSQL(
-                "UPDATE playlists SET description=?,cover_url=? WHERE id=?",
-                arrayOf<Any>(metadata.optString("description"), metadata.optString("cover"), local),
+                "UPDATE playlists SET description=?,cover_url=?,updated_at=? WHERE id=?",
+                arrayOf<Any>(metadata.optString("description"), metadata.optString("cover"), System.currentTimeMillis(), local),
             )
             val prefix = "playlist/$uid/member/"
             val memberRows = playlistRows[uid].orEmpty().filter { it.key.startsWith(prefix) }

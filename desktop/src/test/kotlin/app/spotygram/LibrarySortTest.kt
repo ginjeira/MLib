@@ -42,8 +42,13 @@ class LibrarySortTest {
         updatedAt = createdAt,
     )
 
-    private fun playlist(id: Long, name: String, tracks: List<String> = emptyList()) =
-        Playlist(id = id, name = name, tracks = tracks)
+    private fun playlist(
+        id: Long,
+        name: String,
+        tracks: List<String> = emptyList(),
+        createdAt: Long = 0L,
+        updatedAt: Long = 0L,
+    ) = Playlist(id = id, name = name, tracks = tracks, createdAt = createdAt, updatedAt = updatedAt)
 
     private fun artist(
         key: String,
@@ -249,6 +254,59 @@ class LibrarySortTest {
             playlistIds(
                 LibrarySort.playlists(items, SortSpec(SortField.TRACK_COUNT, SortDirection.DESC), counts)
             ),
+        )
+    }
+
+    @Test
+    fun playlistsSortByCreationDateAscAndDesc() {
+        val items =
+            listOf(
+                playlist(3000, "High", createdAt = 3000),
+                playlist(1000, "Low", createdAt = 1000),
+                playlist(2000, "Mid", createdAt = 2000),
+            )
+
+        assertEquals(
+            listOf(1000L, 2000L, 3000L),
+            playlistIds(LibrarySort.playlists(items, SortSpec(SortField.DATE_ADDED, SortDirection.ASC))),
+        )
+        assertEquals(
+            listOf(3000L, 2000L, 1000L),
+            playlistIds(LibrarySort.playlists(items, SortSpec(SortField.DATE_ADDED, SortDirection.DESC))),
+        )
+    }
+
+    @Test
+    fun playlistsSortByLastUpdateAscAndDesc() {
+        val items =
+            listOf(
+                playlist(2000, "Mid", updatedAt = 2000),
+                playlist(3000, "High", updatedAt = 3000),
+                playlist(1000, "Low", updatedAt = 1000),
+            )
+
+        assertEquals(
+            listOf(1000L, 2000L, 3000L),
+            playlistIds(LibrarySort.playlists(items, SortSpec(SortField.DATE_UPDATED, SortDirection.ASC))),
+        )
+        assertEquals(
+            listOf(3000L, 2000L, 1000L),
+            playlistIds(LibrarySort.playlists(items, SortSpec(SortField.DATE_UPDATED, SortDirection.DESC))),
+        )
+    }
+
+    @Test
+    fun tracksSortByAlbumAndMissingAlbumLast() {
+        val items = listOf(track("a"), track("b"), track("c"))
+        val albums = mapOf("a" to "Beta", "b" to "Alpha", "c" to null)
+
+        assertEquals(
+            listOf("b", "a", "c"),
+            ids(LibrarySort.tracks(items, SortSpec(SortField.ALBUM, SortDirection.ASC)) { albums[it.id] }),
+        )
+        assertEquals(
+            listOf("a", "b", "c"),
+            ids(LibrarySort.tracks(items, SortSpec(SortField.ALBUM, SortDirection.DESC)) { albums[it.id] }),
         )
     }
 

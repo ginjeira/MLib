@@ -39,6 +39,8 @@ class LibraryMigrationTest {
     fun playlistDescriptionAndCoverPersistAndSynchronize() = runBlocking {
         val root = Files.createTempDirectory("mlib-playlist-metadata").toFile()
         val library = library(root)
+        var createdAt = 0L
+        var updatedAt = 0L
         try {
             library.reload()
             val id = library.createPlaylist(
@@ -50,6 +52,10 @@ class LibraryMigrationTest {
             assertEquals(id, playlist.id)
             assertEquals("Playlist obtida via MCat (DEEZER) para GinjMusic", playlist.description)
             assertEquals("https://example.invalid/hair-metal.jpg", playlist.coverUrl)
+            assertTrue(playlist.createdAt > 0L)
+            assertTrue(playlist.updatedAt > 0L)
+            createdAt = playlist.createdAt
+            updatedAt = playlist.updatedAt
             assertTrue(library.sync.records().any { it.key.endsWith("/metadata") && it.value.contains("hair-metal.jpg") })
         } finally {
             library.close()
@@ -61,6 +67,41 @@ class LibraryMigrationTest {
                 val playlist = reopened.state.value.playlists.single()
                 assertEquals("Playlist obtida via MCat (DEEZER) para GinjMusic", playlist.description)
                 assertEquals("https://example.invalid/hair-metal.jpg", playlist.coverUrl)
+                assertEquals(createdAt, playlist.createdAt)
+                assertEquals(updatedAt, playlist.updatedAt)
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun createPlaylistStampsDatesAndRenameKeepsCreation() = runBlocking {
+        val root = Files.createTempDirectory("mlib-playlist-dates").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            val id = library.createPlaylist("Dates")
+            val created = library.state.value.playlists.single()
+            assertTrue(created.createdAt > 0L)
+            assertTrue(created.updatedAt > 0L)
+            Thread.sleep(10)
+            library.renamePlaylist(id, "Dates renamed")
+            val renamed = library.state.value.playlists.single()
+            assertEquals(created.createdAt, renamed.createdAt)
+            assertTrue(renamed.updatedAt >= created.updatedAt)
+        } finally {
+            library.close()
+        }
+        try {
+            val reopened = library(root)
+            try {
+                reopened.reload()
+                val persisted = reopened.state.value.playlists.single()
+                assertTrue(persisted.createdAt > 0L)
+                assertTrue(persisted.updatedAt > 0L)
             } finally {
                 reopened.close()
             }
@@ -291,6 +332,42 @@ class LibraryMigrationTest {
             assertEquals(listOf("1:10"), reopened.state.value.playlists.single().tracks)
         } finally {
             reopened.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reorderPlaylistsPersistsCustomOrder() = runBlocking {
+        val root = Files.createTempDirectory("mlib-playlist-order").toFile()
+        var first = 0L
+        var second = 0L
+        var third = 0L
+        val library = library(root)
+        try {
+            library.reload()
+            first = library.createPlaylist("Alpha")
+            second = library.createPlaylist("Bravo")
+            third = library.createPlaylist("Charlie")
+            library.reorderPlaylists(listOf(third, first, second))
+            assertEquals(
+                listOf(third, first, second),
+                library.state.value.playlists.map { it.id },
+            )
+        } finally {
+            library.close()
+        }
+        try {
+            val reopened = library(root)
+            try {
+                reopened.reload()
+                assertEquals(
+                    listOf(third, first, second),
+                    reopened.state.value.playlists.map { it.id },
+                )
+            } finally {
+                reopened.close()
+            }
+        } finally {
             root.deleteRecursively()
         }
     }

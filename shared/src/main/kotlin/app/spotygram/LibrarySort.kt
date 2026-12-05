@@ -9,6 +9,7 @@ enum class SortField {
     ARTIST,
     ALBUM,
     DATE_ADDED,
+    DATE_UPDATED,
     DURATION,
     YEAR,
     TRACK_COUNT,
@@ -43,7 +44,11 @@ data class SortSpec(val field: SortField, val direction: SortDirection = SortDir
 }
 
 object LibrarySort {
-    fun tracks(items: List<Track>, spec: SortSpec): List<Track> {
+    fun tracks(
+        items: List<Track>,
+        spec: SortSpec,
+        albumOf: (Track) -> String? = { null },
+    ): List<Track> {
         val collator = collator()
         val tie = Comparator<Track> { left, right ->
             val title = compareText(left.title, right.title, collator)
@@ -53,6 +58,7 @@ object LibrarySort {
             SortField.CUSTOM -> items.toList()
             SortField.TITLE -> order(items, textOrder(collator, spec.direction) { it.title }, tie)
             SortField.ARTIST -> order(items, textOrder(collator, spec.direction) { it.artist }, tie)
+            SortField.ALBUM -> order(items, textOrder(collator, spec.direction) { albumOf(it).orEmpty() }, tie)
             SortField.DATE_ADDED -> order(items, numberOrder(spec.direction) { it.date }, tie)
             SortField.DURATION -> order(items, numberOrder(spec.direction) { it.duration.toLong() }, tie)
             SortField.SOURCE -> order(items, textOrder(collator, spec.direction) { it.source }, tie)
@@ -92,6 +98,8 @@ object LibrarySort {
             SortField.CUSTOM -> items.toList()
             SortField.TITLE, SortField.ALBUM -> order(items, textOrder(collator, spec.direction) { it.name }, tie)
             SortField.TRACK_COUNT -> order(items, numberOrder(spec.direction) { (counts[it.id] ?: it.tracks.size).toLong() }, tie)
+            SortField.DATE_ADDED -> order(items, numberOrder(spec.direction) { it.createdAt }, tie)
+            SortField.DATE_UPDATED -> order(items, numberOrder(spec.direction) { it.updatedAt }, tie)
             else -> items.toList()
         }
     }

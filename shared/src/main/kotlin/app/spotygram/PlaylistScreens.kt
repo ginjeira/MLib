@@ -104,6 +104,7 @@ fun PlaylistsScreen(
     onMore: (Playlist) -> Unit,
     onDownloadToDevice: (List<String>) -> Unit,
     download: DownloadState,
+    onReorder: () -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val prefs = LocalApp.current.prefs
@@ -137,11 +138,19 @@ fun PlaylistsScreen(
                 default = default,
                 options =
                     listOf(
+                        SortOption(SortField.CUSTOM, R.string.sort_custom_order),
                         SortOption(SortField.TITLE, R.string.title),
+                        SortOption(SortField.DATE_ADDED, R.string.sort_date_created, SortDirection.DESC),
+                        SortOption(SortField.DATE_UPDATED, R.string.sort_last_updated, SortDirection.DESC),
                         SortOption(SortField.TRACK_COUNT, R.string.sort_track_count),
                     ),
                 onSelect = ::applySort,
             )
+            if (spec.field == SortField.CUSTOM && library.playlists.size > 1) {
+                GlassIconButton(onClick = onReorder) {
+                    Icon(Icons.Rounded.DragHandle, tr(R.string.reorder_playlists))
+                }
+            }
             CompositionLocalProvider(LocalGlassSourceSelection provides GlassEnvironmentSources) {
                 GlassIconButton(onClick = onCreate, tint = spectrumAccent(2)) {
                     Icon(
@@ -795,6 +804,187 @@ fun PlaylistOrderSheet(
                             Modifier.size(48.dp)
                                 .semantics {
                                     contentDescription = tr(R.string.drag_track, track.title)
+                                }
+                                .pointerInput(id, saving) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            if (!saving) {
+                                                beforeDrag = order
+                                                dragged = id
+                                                scroll.layoutInfo.visibleItemsInfo
+                                                    .firstOrNull { it.key == id }
+                                                    ?.let { fingerY = it.offset + it.size / 2f }
+                                                haptic.performHapticFeedback(
+                                                    HapticFeedbackType.LongPress
+                                                )
+                                            }
+                                        },
+                                        onDrag = { change, amount ->
+                                            if (dragged == id) {
+                                                change.consume()
+                                                fingerY += amount.y
+                                                moveToFinger()
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            if (dragged == id) {
+                                                dragged = null
+                                                if (order != beforeDrag) save()
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            if (dragged == id) {
+                                                order = beforeDrag
+                                                dragged = null
+                                            }
+                                        },
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.DragHandle, null)
+                        }
+                    }
+                }
+            }
+        }
+        TextButton(
+            onClick = onDone,
+            enabled = !saving && dragged == null,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        ) {
+            Text(if (saving) tr(R.string.saving) else tr(R.string.done))
+        }
+    }
+}
+
+@Composable
+fun PlaylistCatalogOrderSheet(
+    app: SpotygramApp,
+    library: LibraryState,
+    onDone: () -> Unit,
+) {
+    var order by remember { mutableStateOf(library.playlists.map { it.id }) }
+    var dragged by remember { mutableStateOf<Long?>(null) }
+    var beforeDrag by remember { mutableStateOf(emptyList<Long>()) }
+    var fingerY by remember { mutableFloatStateOf(0f) }
+    var saving by remember { mutableStateOf(false) }
+    val scroll = rememberLazyListState()
+    val haptic = LocalHapticFeedback.current
+    val edge = with(LocalDensity.current) { 48.dp.toPx() }
+    fun save() {
+        val ids = order.toList()
+        saving = true
+        app.action {
+            try {
+                app.library.reorderPlaylists(ids)
+            } finally {
+                saving = false
+            }
+        }
+    }
+    fun move(from: Int, to: Int) {
+        if (from !in order.indices || to !in order.indices || from == to) return
+        order = order.toMutableList().apply { add(to, removeAt(from)) }
+    }
+    fun moveToFinger() {
+        val id = dragged ?: return
+        val target =
+            scroll.layoutInfo.visibleItemsInfo.firstOrNull {
+                fingerY >= it.offset && fingerY < it.offset + it.size
+            } ?: return
+        move(order.indexOf(id), order.indexOf(target.key as Long))
+    }
+    LaunchedEffect(dragged) {
+        while (dragged != null) {
+            val layout = scroll.layoutInfo
+            val delta =
+                when {
+                    fingerY < layout.viewportStartOffset + edge -> -edge / 5
+                    fingerY > layout.viewportEndOffset - edge -> edge / 5
+                    else -> 0f
+                }
+            if (delta != 0f) {
+                scroll.scrollBy(delta)
+                moveToFinger()
+            }
+            delay(16)
+        }
+    }
+    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp)) {
+        Text(tr(R.string.playlist_order), style = MaterialTheme.typography.headlineSmall)
+        Text(
+            tr(R.string.reorder_playlists_help),
+            Modifier.padding(vertical = 12.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        LazyColumn(
+            state = scroll,
+            modifier = Modifier.weight(1f, fill = false).heightIn(max = 440.dp),
+        ) {
+            items(order, key = { it }) { id ->
+                library.playlists.firstOrNull { it.id == id }?.let { playlist ->
+                    val index = order.indexOf(id)
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .zIndex(if (dragged == id) 1f else 0f)
+                            .graphicsLayer {
+                                translationY =
+                                    if (dragged == id)
+                                        scroll.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.key == id }
+                                            ?.let { fingerY - it.offset - it.size / 2 } ?: 0f
+                                    else 0f
+                            }
+                            .background(
+                                if (dragged == id) MaterialTheme.colorScheme.surfaceVariant
+                                else MaterialTheme.colorScheme.surface
+                            )
+                            .heightIn(min = 64.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                            Text(
+                                playlist.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                trackCount(playlist.tracks.size),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(
+                            enabled = !saving && dragged == null && index > 0,
+                            onClick = {
+                                move(index, index - 1)
+                                save()
+                            },
+                        ) {
+                            Icon(
+                                Icons.Rounded.ArrowUpward,
+                                tr(R.string.move_playlist_up, playlist.name),
+                            )
+                        }
+                        IconButton(
+                            enabled = !saving && dragged == null && index < order.lastIndex,
+                            onClick = {
+                                move(index, index + 1)
+                                save()
+                            },
+                        ) {
+                            Icon(
+                                Icons.Rounded.ArrowDownward,
+                                tr(R.string.move_playlist_down, playlist.name),
+                            )
+                        }
+                        Box(
+                            Modifier.size(48.dp)
+                                .semantics {
+                                    contentDescription = tr(R.string.drag_playlist, playlist.name)
                                 }
                                 .pointerInput(id, saving) {
                                     detectDragGesturesAfterLongPress(
