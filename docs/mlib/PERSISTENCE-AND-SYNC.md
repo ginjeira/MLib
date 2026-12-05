@@ -10,8 +10,9 @@ The synchronisation channel is not a music source, an MCat destination, or the S
 
 ## Local persistence
 
-- The library is stored in the local SQLite database named `library.db`, currently schema version 11.
+- The library is stored in the local SQLite database named `library.db`, currently schema version 13.
 - Tracks, sources, profiles, playlists and playlist membership are represented in the catalogue.
+- Playlists carry `created_at`, `updated_at` and a local `position` used for custom ordering. Playlist timestamps and display order are local-first; the custom order is not part of CloudSync.
 - Playback progress has a local `playback_progress` table.
 - Android and desktop maintain independent databases.
 - TDLib file identifiers are cleared when a client lifetime changes; durable Telegram message/document references remain in the catalogue.
@@ -108,3 +109,7 @@ Do not declare multi-device support complete until CI passes, the encrypted prot
 **Schema SQLite actual no baseline auditado: 11.** A implementação em `shared/src/main/kotlin/app/spotygram/Library.kt` abre `library.db` com versão 11 e contém migrações até essa versão, incluindo metadata de playlists. A referência a schema version 8 no texto histórico acima está desactualizada e não deve ser usada para descrever o HEAD `7231aa08022863a5a3f22138ff881fcf4045c340`.
 
 Esta correcção não altera o protocolo CloudSync. A migração, preservação de dados e aceitação de dois dispositivos continuam sujeitas aos testes da matriz T18/T19 do relatório `PORTABILITY-GAPS-REPORT.md`.
+
+## Correcção de baseline documental — 05-12-2026
+
+**Schema SQLite atual: 13.** `Library.kt` abre `library.db` com versão 13. As migrações 12 e 13 acrescentam, respetivamente, `created_at`/`updated_at` e `position` à tabela `playlists`, de forma idempotente. A ordem personalizada de playlists é local e não é sincronizada pelo CloudSync. As datas de criação/alteração são gravadas localmente e atualizadas ao renomear, alterar metadados, reordenar faixas, adicionar e remover. O protocolo CloudSync mantém-se inalterado.

@@ -234,7 +234,14 @@ A tua biblioteca
 #### Biblioteca
 
 - Chips de tipo e filtros (offline, favoritos, duplicados, incompletos).
-- Grid/list toggle; ordenação; seleção múltipla.
+- Grid/list toggle; seleção múltipla.
+- **Ordenação (implementada):** todos os separadores são ordenáveis por campo + direção:
+  - Faixas, Favoritos e detalhes (playlist/fonte/perfil): data adicionada, título, artista, álbum, duração e origem; ordem personalizada no detalhe de playlist/perfil.
+  - Playlists: nome, data de criação, última alteração, nº de faixas e ordem personalizada.
+  - Álbuns: título, artista, ano, data adicionada, nº de faixas e género.
+  - Artistas: nome, nº de álbuns e nº de faixas.
+  - Origens: título e nº de faixas.
+- A escolha é persistida por separador; a ordenação é uma vista e nunca reescreve a ordem guardada de playlists/álbuns. As datas de playlist e a ordem personalizada exigem a migração de BD v13.
 - Cartões de álbum com anel de completude.
 - Playlists com colagem 2x2; artistas com foto; fontes com estado.
 

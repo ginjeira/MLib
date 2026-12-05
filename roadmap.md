@@ -7,13 +7,13 @@
 
 Este é o plano de execução corrente. O histórico detalhado permanece em `docs/mlib/ROADMAP.md`.
 
-## 0. Estado das versões 0.1.27 a 0.1.39
+## 0. Estado das versões 0.1.27 a 0.1.42
 
-Verificado em **03-12-2026, 22:44 UTC**.
+Verificado em **05-12-2026, 22:30 UTC**.
 
 | Item | Estado |
 |---|---|
-| Última release pública | **v0.1.39** (publicada em 03-12-2026 22:34:16) |
+| Última release pública | **v0.1.42** (publicada em 05-12-2026 20:13:09) |
 | Tag `v0.1.27` | **Criada** (`fda3eb0`); build `45039489724` |
 | Tag `v0.1.28` | **Criada** (`6ccff1b`); build `45043559683` |
 | Tag `v0.1.29` | **Criada** (`b8c5162`); build `45047965275` |
@@ -27,10 +27,31 @@ Verificado em **03-12-2026, 22:44 UTC**.
 | Tag `v0.1.37` | **Criada** (`dd5f04c`); build `47149533451` |
 | Tag `v0.1.38` | **Criada** (`3970657`); build `47204461568` |
 | Tag `v0.1.39` | **Criada** (`661fa71`); build `47212268243` |
-| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035, 0.1.36 / 1036, 0.1.37 / 1037, 0.1.38 / 1038 e 0.1.39 / 1039 |
+| Tag `v0.1.40` | **Criada** (`41b950c`); build `47379064887` |
+| Tag `v0.1.41` | **Criada** (`a7d3b85`); build `47387165799` (attempt 2 após HTTP 429 do Maven Central) |
+| Tag `v0.1.42` | **Criada** (`836c79a`); build `47559324488` |
+| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035, 0.1.36 / 1036, 0.1.37 / 1037, 0.1.38 / 1038, 0.1.39 / 1039, 0.1.40 / 1040, 0.1.41 / 1041 e 0.1.42 / 1042 |
 | Assinatura | `6e8fc1d09b55e70c6183b8cbbebad96d935f01a24558af356b697a942541e200` |
 | Publicação automática | **Desativada**; cada versão é acordada com o owner |
 | Próxima versão | **A acordar**; Wave 1 do servidor em validação; **Google TV congelada** |
+
+**Hashes publicados (0.1.42):**
+
+- `mlib-0.1.42-arm64.apk` — `aafd2ce0fa179391ef219c37e02e9d083bbd2e409f29fae40fe5f4842dc3f1a7`
+- `mlib-0.1.42-x86_64.apk` — `0aafbbc84aa5b578a3f71bc51687422a808032af33c6d8555055611a89924f2b`
+- `SHA256SUMS.txt` — `e3d9adea0fd7a80ab737a21fc31ac9fbf604919db1cfbace41e4785cb48a9f0c`
+
+**Hashes publicados (0.1.41):**
+
+- `mlib-0.1.41-arm64.apk` — `e8a07c0df9b2a0281fd04eeb2ef577353f38cad26c7b4dd5d277987c4cf70cea`
+- `mlib-0.1.41-x86_64.apk` — `efcad5899af1e7845c7f0e37373654fabbc1fe0ca307cfa4f5d39df69cf9fbcb`
+- `SHA256SUMS.txt` — `84a494e3ca9f762128ee7e1ec4d07a8704810a116e3a3fa5245809d3fcbb8167`
+
+**Hashes publicados (0.1.40):**
+
+- `mlib-0.1.40-arm64.apk` — `3ebbb1503afc180cbd235dbb53a3a684b9b72bae023af5d64144d9eed903fe6a`
+- `mlib-0.1.40-x86_64.apk` — `cb37408a341eb7b76f1973bcb4dc7f4e8d9e0c10a260cca36f9e559344ab8c1e`
+- `SHA256SUMS.txt` — `424ba7162ec0cad6b2ea635fbaecf3717b1eedead4401c66adfbc9540e521fce`
 
 **Hashes publicados (0.1.39):**
 
@@ -125,6 +146,9 @@ Verificado em **03-12-2026, 22:44 UTC**.
 - **0.1.37:** o CloudSync preserva e repara os membros de álbuns/playlists em atualizações só de metadados; capas locais de playlists carregam corretamente e há uma imagem de género como fallback.
 - **0.1.38:** capas http/https voltam a carregar com o fetcher de rede do Coil; capas locais aparecem nas listagens de álbuns e há fallback para mosaico/arte de faixa quando uma capa falha.
 - **0.1.39:** no Android Auto, tocar numa playlist, álbum ou artista abre o conteúdo em vez de iniciar reprodução; as coleções continuam tocáveis pelo respetivo ID.
+- **0.1.40:** ordenação em todos os separadores da Biblioteca — Faixas, Favoritos, Playlists, Álbuns, Artistas e Origens — com campo + direção, comparação sensível ao locale, valores em falta no fim e escolha persistida por separador; menu de ordenação reutilizável.
+- **0.1.41:** a obtenção de música continua em segundo plano quando o painel é fechado ou perde o foco; o progresso passa a ocupar o lugar da zona de escolha e há aviso de continuidade; o estado deixa de ficar preso em cancelamento.
+- **0.1.42:** playlists ordenáveis por data de criação/última alteração, faixas ordenáveis por álbum e ordem personalizada de playlists com arrastar; BD v13 com `created_at`/`updated_at`/`position`.
 
 ## 0.1 Entregue em `main` depois da tag `v0.1.26` (não publicado)
 

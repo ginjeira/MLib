@@ -119,3 +119,10 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 **Rationale:** MCat and MCat Player are functional references, not runtime services required by MLib.  
 **Implementation constraints:** Serialize bot operations; correlate messages using a pre-selection message cursor; preserve partial successes; deduplicate conservatively; never delete existing media automatically. GinjMusic is the currently confirmed destination.  
 **Validation:** Source implementation is in progress. CI, live bot interaction, destination forwarding, duplicate retry, playlist acquisition and playback must pass before the feature is considered validated.
+
+## D-020 — Library sorting and custom playlist order
+
+**Status:** Accepted  
+**Decision:** Every library surface sorts by an explicit field and direction using a shared pure comparator module. The choice is persisted per surface in app preferences. Playlist track order and custom playlist order remain stored data; sorting is a view and must never mutate that order.  
+**Rationale:** Users expect Spotify-like ordering in every tab without risking destructive reorders or silent data changes. Locale-aware comparison and missing values last keep ordering predictable in PT/EN.  
+**Implementation constraints:** Sorting runs locally and is not part of CloudSync. Playlist `created_at`/`updated_at`/`position` are local columns (schema v13). The custom playlist order is local per account and is not synced.
