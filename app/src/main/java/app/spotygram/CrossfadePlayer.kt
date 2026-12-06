@@ -370,10 +370,7 @@ class CrossfadePlayer(
         return Futures.immediateVoidFuture()
     }
 
-    override fun handleSetVolume(
-        volume: Float,
-        volumeOperationType: Int,
-    ): ListenableFuture<*> {
+    override fun handleSetVolume(volume: Float): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
         userVolume = volume.coerceIn(0f, 1f)
         applyVolumes()
