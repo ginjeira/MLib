@@ -1,0 +1,722 @@
+package app.spotygram
+
+import android.os.Handler
+import android.os.SystemClock
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingSimpleBasePlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.SimpleBasePlayer
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import kotlin.math.abs
+
+/**
+ * Composite player that owns two ExoPlayers so consecutive tracks can overlap.
+ *
+ * The active engine holds `previous + current`; the inactive engine preloads `next` (never the
+ * active engine, which would auto-advance and double-play during the overlap). The logical
+ * timeline exposed to MediaSession is synthesized as `previous, current, next`, and the logical
+ * current item stays on the outgoing track until the handoff.
+ *
+ * If the incoming engine is not ready, [beginCrossfade] returns false after appending `next` to
+ * the active engine so the queue's existing single-engine fade/auto-advance still works.
+ */
+@UnstableApi
+class CrossfadePlayer(
+    private val engineA: ExoPlayer,
+    private val engineB: ExoPlayer,
+) : ForwardingSimpleBasePlayer(engineA) {
+    private val effectsA = AudioEffects(engineA)
+    private val effectsB = AudioEffects(engineB)
+    private val handler = Handler(engineA.applicationLooper)
+    private val machine = TrueCrossfadeMachine()
+
+    private var logicalItems: List<MediaItem> = emptyList()
+    private var currentIndex = 0
+    private var logicalRepeatMode = Player.REPEAT_MODE_OFF
+    private var logicalShuffle = false
+    private var logicalPlayWhenReady = false
+    private var userVolume = runCatching { engineA.volume }.getOrDefault(1f).coerceIn(0f, 1f)
+    private var audioAttributes: AudioAttributes = engineA.audioAttributes
+    private var active: ExoPlayer = engineA
+    private var outgoingEngine: ExoPlayer? = null
+    private var incomingEngine: ExoPlayer? = null
+    private var currentGains = CrossfadeGains.IDLE
+    private var pendingDiscontinuity: Pair<Int, Long>? = null
+    private var fallbackArmed = false
+    private var released = false
+    private var handoffListener: ((MediaItem?) -> Unit)? = null
+
+    private val ticker =
+        object : Runnable {
+            override fun run() = tick()
+        }
+
+    init {
+        applyEngineRepeat()
+        applyVolumes()
+    }
+
+    fun setHandoffListener(listener: (MediaItem?) -> Unit) {
+        handoffListener = listener
+    }
+
+    fun setEqualizer(preset: String) {
+        effectsA.setEqualizer(preset)
+        effectsB.setEqualizer(preset)
+    }
+
+    fun setNormalization(enabled: Boolean, preampDb: Float) {
+        effectsA.setNormalization(enabled, preampDb)
+        effectsB.setNormalization(enabled, preampDb)
+    }
+
+    /** Applies to the audible engine; the preloaded next track keeps its own gain. */
+    fun setTrackReplayGain(gainDb: Float?, peak: Float?) {
+        if (active === engineA) effectsA.setTrackReplayGain(gainDb, peak)
+        else effectsB.setTrackReplayGain(gainDb, peak)
+    }
+
+    fun setNextTrackReplayGain(gainDb: Float?, peak: Float?) {
+        if (active === engineA) effectsB.setTrackReplayGain(gainDb, peak)
+        else effectsA.setTrackReplayGain(gainDb, peak)
+    }
+
+    fun beginCrossfade(fadeMs: Long): Boolean {
+        if (released || machine.phase == CrossfadePhase.CROSSFADING) return false
+        val next = logicalItems.getOrNull(currentIndex + 1)
+        if (next == null) {
+            machine.reset()
+            return false
+        }
+        val outgoing = active
+        val incoming = other(outgoing)
+        val ready =
+            incoming.playbackState == Player.STATE_READY &&
+                incoming.currentMediaItem?.mediaId == next.mediaId
+        val fade =
+            trueCrossfadeFadeMs(
+                outgoing.duration,
+                outgoing.currentPosition,
+                fadeMs,
+                outgoing.playbackParameters.speed,
+            )
+        if (logicalRepeatMode == Player.REPEAT_MODE_ONE || !ready || fade <= 0L) {
+            if (logicalRepeatMode != Player.REPEAT_MODE_ONE) armFallback(next)
+            machine.reset()
+            invalidateState()
+            return false
+        }
+        if (!machine.begin(nowMs(), fade, logicalRepeatMode, true, ready)) {
+            armFallback(next)
+            invalidateState()
+            return false
+        }
+        outgoingEngine = outgoing
+        incomingEngine = incoming
+        currentGains = CrossfadeGains(1f, 0f)
+        applyVolumes()
+        incoming.playWhenReady = true
+        incoming.play()
+        handler.postDelayed(ticker, CROSSFADE_STEP_MS)
+        return true
+    }
+
+    fun cancelCrossfade() {
+        handler.removeCallbacks(ticker)
+        val incoming = incomingEngine
+        val wasCrossfading = machine.phase == CrossfadePhase.CROSSFADING
+        machine.cancel()
+        outgoingEngine = null
+        incomingEngine = null
+        currentGains = CrossfadeGains.IDLE
+        if (wasCrossfading && incoming != null && incoming !== active) {
+            runCatching {
+                incoming.pause()
+                incoming.playWhenReady = false
+                incoming.seekTo(0)
+            }
+        }
+        applyVolumes()
+        invalidateState()
+    }
+
+    override fun getState(): SimpleBasePlayer.State {
+        val base = super.getState()
+        val builder = base.buildUpon()
+        builder.setAvailableCommands(availableCommands(base))
+        builder.setVolume(userVolume)
+        builder.setRepeatMode(logicalRepeatMode)
+        builder.setShuffleModeEnabled(logicalShuffle)
+        if (logicalItems.isEmpty()) {
+            return builder
+                .setPlaylist(emptyList())
+                .setPlaybackState(Player.STATE_IDLE)
+                .build()
+        }
+        syncFallbackIndex()
+        builder.setPlaylist(logicalItems.mapIndexed { index, item -> mediaItemData(item, index) })
+        builder.setCurrentMediaItemIndex(currentIndex.coerceIn(logicalItems.indices))
+        builder.setContentPositionMs(
+            object : SimpleBasePlayer.PositionSupplier {
+                override fun get(): Long = active.currentPosition
+            }
+        )
+        val discontinuity = pendingDiscontinuity
+        if (discontinuity != null) {
+            pendingDiscontinuity = null
+            builder.setPositionDiscontinuity(discontinuity.first, discontinuity.second)
+        }
+        return builder.build()
+    }
+
+    override fun handleSetMediaItems(
+        mediaItems: List<MediaItem>,
+        startIndex: Int,
+        startPositionMs: Long,
+    ): ListenableFuture<*> {
+        if (released) return Futures.immediateVoidFuture()
+        if (mediaItems.isEmpty()) {
+            clearEverything()
+            return Futures.immediateVoidFuture()
+        }
+        val index = if (startIndex in mediaItems.indices) startIndex else 0
+        val nextCurrent = mediaItems[index]
+        val previousCurrent = logicalItems.getOrNull(currentIndex)
+        logicalItems = mediaItems
+        currentIndex = index
+        if (
+            previousCurrent?.mediaId == nextCurrent.mediaId &&
+                active.currentMediaItem?.mediaId == nextCurrent.mediaId
+        ) {
+            rebuildActive()
+            if (
+                startPositionMs != C.TIME_UNSET &&
+                    abs(active.currentPosition - startPositionMs) > 250
+            ) {
+                active.seekTo(startPositionMs)
+                pendingDiscontinuity = Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
+            }
+            preloadNext()
+            invalidateState()
+        } else {
+            loadCurrent(startPositionMs)
+        }
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleAddMediaItems(
+        index: Int,
+        mediaItems: List<MediaItem>,
+    ): ListenableFuture<*> {
+        if (released || mediaItems.isEmpty()) return Futures.immediateVoidFuture()
+        val insert = index.coerceIn(0, logicalItems.size)
+        val beforeCurrent = insert <= currentIndex
+        logicalItems =
+            logicalItems.toMutableList().apply { addAll(insert, mediaItems) }
+        if (beforeCurrent) currentIndex += mediaItems.size
+        fallbackArmed = false
+        cancelCrossfade()
+        refreshAfterPlaylistEdit()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleRemoveMediaItems(fromIndex: Int, toIndex: Int): ListenableFuture<*> {
+        if (released || logicalItems.isEmpty()) return Futures.immediateVoidFuture()
+        val from = fromIndex.coerceIn(0, logicalItems.size)
+        val to = toIndex.coerceIn(from, logicalItems.size)
+        if (from == to) return Futures.immediateVoidFuture()
+        val removesCurrent = currentIndex in from until to
+        val removedBefore = (from until to).count { it < currentIndex }
+        logicalItems =
+            logicalItems.toMutableList().apply { subList(from, to).clear() }
+        fallbackArmed = false
+        cancelCrossfade()
+        if (logicalItems.isEmpty()) {
+            clearEverything()
+            return Futures.immediateVoidFuture()
+        }
+        if (removesCurrent) {
+            currentIndex = from.coerceAtMost(logicalItems.lastIndex)
+            loadCurrent(C.TIME_UNSET)
+        } else {
+            currentIndex -= removedBefore
+            refreshAfterPlaylistEdit()
+        }
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleMoveMediaItems(
+        fromIndex: Int,
+        toIndex: Int,
+        newIndex: Int,
+    ): ListenableFuture<*> {
+        if (released || logicalItems.isEmpty()) return Futures.immediateVoidFuture()
+        val from = fromIndex.coerceIn(0, logicalItems.size)
+        val to = toIndex.coerceIn(from, logicalItems.size)
+        val target = newIndex.coerceIn(0, logicalItems.size - (to - from))
+        if (from == to) return Futures.immediateVoidFuture()
+        val currentItem = logicalItems.getOrNull(currentIndex)
+        val mutable = logicalItems.toMutableList()
+        val moved = mutable.subList(from, to).toList()
+        mutable.subList(from, to).clear()
+        mutable.addAll(target, moved)
+        logicalItems = mutable
+        currentIndex =
+            currentItem?.let { item ->
+                logicalItems.indexOfFirst { it.mediaId == item.mediaId }.coerceAtLeast(0)
+            } ?: 0
+        fallbackArmed = false
+        cancelCrossfade()
+        refreshAfterPlaylistEdit()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleReplaceMediaItems(
+        fromIndex: Int,
+        toIndex: Int,
+        mediaItems: List<MediaItem>,
+    ): ListenableFuture<*> {
+        if (released) return Futures.immediateVoidFuture()
+        val from = fromIndex.coerceIn(0, logicalItems.size)
+        val to = toIndex.coerceIn(from, logicalItems.size)
+        val currentItem = logicalItems.getOrNull(currentIndex)
+        val mutable = logicalItems.toMutableList()
+        mutable.subList(from, to).clear()
+        mutable.addAll(from, mediaItems)
+        logicalItems = mutable
+        fallbackArmed = false
+        cancelCrossfade()
+        if (logicalItems.isEmpty()) {
+            clearEverything()
+            return Futures.immediateVoidFuture()
+        }
+        val retained =
+            currentItem?.let { item ->
+                logicalItems.indexOfFirst { it.mediaId == item.mediaId }
+            } ?: -1
+        currentIndex =
+            if (retained >= 0) retained else from.coerceAtMost(logicalItems.lastIndex)
+        if (active.currentMediaItem?.mediaId == logicalItems[currentIndex].mediaId) {
+            refreshAfterPlaylistEdit()
+        } else {
+            loadCurrent(C.TIME_UNSET)
+        }
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        if (released) return Futures.immediateVoidFuture()
+        logicalPlayWhenReady = playWhenReady
+        if (!playWhenReady) {
+            cancelCrossfade()
+            active.pause()
+        } else {
+            active.play()
+        }
+        invalidateState()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handlePrepare(): ListenableFuture<*> {
+        if (released) return Futures.immediateVoidFuture()
+        active.prepare()
+        preloadNext()
+        invalidateState()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleStop(): ListenableFuture<*> {
+        if (released) return Futures.immediateVoidFuture()
+        cancelCrossfade()
+        runCatching {
+            active.stop()
+            other(active).stop()
+            other(active).playWhenReady = false
+        }
+        applyVolumes()
+        invalidateState()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSeek(
+        mediaItemIndex: Int,
+        positionMs: Long,
+        seekCommand: Int,
+    ): ListenableFuture<*> {
+        if (released || logicalItems.isEmpty()) return Futures.immediateVoidFuture()
+        cancelCrossfade()
+        val target =
+            if (mediaItemIndex in logicalItems.indices) mediaItemIndex else currentIndex
+        if (target == currentIndex && active.currentMediaItem?.mediaId ==
+            logicalItems[target].mediaId
+        ) {
+            if (positionMs == C.TIME_UNSET) active.seekToDefaultPosition()
+            else active.seekTo(positionMs)
+            pendingDiscontinuity = Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
+            invalidateState()
+        } else {
+            currentIndex = target
+            loadCurrent(positionMs)
+            pendingDiscontinuity = Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
+            invalidateState()
+        }
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSetVolume(
+        volume: Float,
+        volumeOperationType: Int,
+    ): ListenableFuture<*> {
+        if (released) return Futures.immediateVoidFuture()
+        userVolume = volume.coerceIn(0f, 1f)
+        applyVolumes()
+        invalidateState()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
+        if (released) return Futures.immediateVoidFuture()
+        logicalRepeatMode = repeatMode
+        if (repeatMode == Player.REPEAT_MODE_ONE) cancelCrossfade()
+        applyEngineRepeat()
+        invalidateState()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSetShuffleModeEnabled(
+        shuffleModeEnabled: Boolean,
+    ): ListenableFuture<*> {
+        if (released) return Futures.immediateVoidFuture()
+        logicalShuffle = shuffleModeEnabled
+        invalidateState()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSetPlaybackParameters(
+        playbackParameters: PlaybackParameters,
+    ): ListenableFuture<*> {
+        if (released) return Futures.immediateVoidFuture()
+        engineA.playbackParameters = playbackParameters
+        engineB.playbackParameters = playbackParameters
+        invalidateState()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSetAudioAttributes(
+        audioAttributes: AudioAttributes,
+        handleAudioFocus: Boolean,
+    ): ListenableFuture<*> {
+        if (released) return Futures.immediateVoidFuture()
+        this.audioAttributes = audioAttributes
+        active.setAudioAttributes(audioAttributes, handleAudioFocus)
+        other(active).setAudioAttributes(audioAttributes, false)
+        invalidateState()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSetTrackSelectionParameters(
+        trackSelectionParameters: TrackSelectionParameters,
+    ): ListenableFuture<*> {
+        if (released) return Futures.immediateVoidFuture()
+        active.trackSelectionParameters = trackSelectionParameters
+        invalidateState()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleRelease(): ListenableFuture<*> {
+        if (released) return Futures.immediateVoidFuture()
+        released = true
+        handler.removeCallbacks(ticker)
+        machine.reset()
+        outgoingEngine = null
+        incomingEngine = null
+        effectsA.release()
+        effectsB.release()
+        runCatching {
+            engineA.release()
+            engineB.release()
+        }
+        return Futures.immediateVoidFuture()
+    }
+
+    private fun tick() {
+        if (released) return
+        val result = machine.tick(nowMs())
+        currentGains = result.gains
+        applyVolumes()
+        when (result.phase) {
+            CrossfadePhase.CROSSFADING -> handler.postDelayed(ticker, CROSSFADE_STEP_MS)
+            CrossfadePhase.HANDOFF -> finishHandoff()
+            else -> {}
+        }
+    }
+
+    private fun finishHandoff() {
+        val outgoing = outgoingEngine ?: active
+        val incoming = incomingEngine ?: other(active)
+        if (incoming.currentMediaItem == null) {
+            cancelCrossfade()
+            return
+        }
+        runCatching {
+            outgoing.pause()
+            outgoing.playWhenReady = false
+        }
+        currentIndex = (currentIndex + 1).coerceAtMost(logicalItems.lastIndex)
+        pendingDiscontinuity =
+            Player.DISCONTINUITY_REASON_AUTO_TRANSITION to incoming.currentPosition
+        // Notify the queue before setPlayer() can emit the media-item transition, so the
+        // queue suppresses its fade-in for this handoff.
+        handoffListener?.invoke(logicalItems.getOrNull(currentIndex))
+        transferFocus(incoming)
+        outgoingEngine = null
+        incomingEngine = null
+        currentGains = CrossfadeGains.IDLE
+        machine.completeHandoff()
+        fallbackArmed = false
+        active = incoming
+        applyEngineRepeat()
+        setPlayer(incoming)
+        active.playWhenReady = logicalPlayWhenReady
+        applyVolumes()
+        invalidateState()
+    }
+
+    /** Appends next to the active engine only when overlap is impossible. */
+    private fun armFallback(next: MediaItem) {
+        if (fallbackArmed) return
+        if (active.currentMediaItem?.mediaId != logicalItems.getOrNull(currentIndex)?.mediaId) return
+        if (active.mediaItemCount == 0) return
+        if (active.mediaItemCount > 1 &&
+            active.currentMediaItemIndex < active.mediaItemCount - 1
+        ) return
+        active.addMediaItem(next)
+        fallbackArmed = true
+    }
+
+    private fun loadCurrent(positionMs: Long) {
+        val item = logicalItems.getOrNull(currentIndex) ?: return
+        cancelCrossfade()
+        val target =
+            when {
+                // The very first item must stay on engine A, the engine that owns focus.
+                active.currentMediaItem == null && active.mediaItemCount == 0 -> active
+                active.currentMediaItem?.mediaId == item.mediaId -> active
+                else -> other(active)
+            }
+        val previous = logicalItems.getOrNull(currentIndex - 1)
+        val playlist = listOfNotNull(previous, item)
+        val targetIndex = if (previous == null) 0 else 1
+        val start = if (positionMs == C.TIME_UNSET) 0L else positionMs.coerceAtLeast(0L)
+        runCatching {
+            target.setMediaItems(playlist, targetIndex, start)
+            target.prepare()
+            target.playWhenReady = logicalPlayWhenReady
+        }
+        if (target !== active) transferFocus(target)
+        active = target
+        setPlayer(target)
+        applyEngineRepeat()
+        applyVolumes()
+        preloadNext()
+        invalidateState()
+    }
+
+    /** Keeps the current item playing while previous/next around it change. */
+    private fun refreshAfterPlaylistEdit() {
+        val item = logicalItems.getOrNull(currentIndex) ?: return
+        if (active.currentMediaItem?.mediaId != item.mediaId) {
+            loadCurrent(C.TIME_UNSET)
+            return
+        }
+        rebuildActive()
+        preloadNext()
+        applyVolumes()
+        invalidateState()
+    }
+
+    private fun rebuildActive() {
+        val current = active.currentMediaItem ?: return
+        if (fallbackArmed && active.mediaItemCount > 1) return
+        val previous = logicalItems.getOrNull(currentIndex - 1)
+        val currentAt = active.currentMediaItemIndex
+        if (currentAt < 0) return
+        if (active.mediaItemCount > currentAt + 1) {
+            active.removeMediaItems(currentAt + 1, active.mediaItemCount)
+        }
+        val before = active.currentMediaItemIndex
+        if (before > 0) active.removeMediaItems(0, before)
+        if (previous != null) active.addMediaItem(0, previous)
+        if (active.currentMediaItem?.mediaId != current.mediaId) {
+            loadCurrent(C.TIME_UNSET)
+        }
+    }
+
+    private fun preloadNext() {
+        val next = logicalItems.getOrNull(currentIndex + 1)
+        val target = other(active)
+        if (next == null) {
+            runCatching {
+                if (target.mediaItemCount > 0) target.clearMediaItems()
+                target.playWhenReady = false
+            }
+            machine.reset()
+            applyVolumes()
+            return
+        }
+        val already = target.currentMediaItem?.mediaId == next.mediaId && target.mediaItemCount == 1
+        if (!already) {
+            runCatching {
+                target.setMediaItems(listOf(next), 0, 0)
+                target.prepare()
+                target.playWhenReady = false
+            }
+        } else if (target.playbackState == Player.STATE_IDLE) {
+            runCatching { target.prepare() }
+        }
+        target.playWhenReady = false
+        machine.markPrerolled()
+        applyVolumes()
+    }
+
+    private fun clearEverything() {
+        cancelCrossfade()
+        machine.reset()
+        logicalItems = emptyList()
+        currentIndex = 0
+        fallbackArmed = false
+        runCatching {
+            engineA.clearMediaItems()
+            engineB.clearMediaItems()
+            engineA.stop()
+            engineB.stop()
+            engineA.playWhenReady = false
+            engineB.playWhenReady = false
+        }
+        applyVolumes()
+        invalidateState()
+    }
+
+    private fun mediaItemData(item: MediaItem, index: Int): SimpleBasePlayer.MediaItemData {
+        val current = index == currentIndex
+        val durationMs = if (current) active.duration else C.TIME_UNSET
+        val durationUs = if (durationMs > 0L) durationMs * 1000L else C.TIME_UNSET
+        val builder =
+            SimpleBasePlayer.MediaItemData.Builder(uid(item, index))
+                .setMediaItem(item)
+                .setDurationUs(durationUs)
+                .setIsSeekable(true)
+        if (current) {
+            runCatching {
+                builder.setTracks(active.currentTracks)
+                builder.setMediaMetadata(active.mediaMetadata)
+            }
+        }
+        return builder.build()
+    }
+
+    private fun uid(item: MediaItem, index: Int): String = "${item.mediaId}:$index"
+
+    private fun availableCommands(base: SimpleBasePlayer.State): Player.Commands {
+        val builder = base.availableCommands.buildUpon()
+        EXTRA_COMMANDS.forEach { builder.add(it) }
+        return builder.build()
+    }
+
+    private fun applyEngineRepeat() {
+        val activeMode =
+            if (logicalRepeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE
+            else Player.REPEAT_MODE_OFF
+        runCatching {
+            engineA.repeatMode =
+                if (engineA === active) activeMode else Player.REPEAT_MODE_OFF
+            engineB.repeatMode =
+                if (engineB === active) activeMode else Player.REPEAT_MODE_OFF
+        }
+    }
+
+    private fun applyVolumes() {
+        val a = (userVolume * gainOf(engineA)).coerceIn(0f, 1f)
+        val b = (userVolume * gainOf(engineB)).coerceIn(0f, 1f)
+        runCatching { engineA.volume = a }
+        runCatching { engineB.volume = b }
+    }
+
+    private fun gainOf(engine: ExoPlayer): Float {
+        val outgoing = outgoingEngine
+        val incoming = incomingEngine
+        if (outgoing != null && incoming != null) {
+            return when (engine) {
+                outgoing -> currentGains.outgoing
+                incoming -> currentGains.incoming
+                else -> 0f
+            }
+        }
+        return if (engine === active) 1f else 0f
+    }
+
+    /** Detects an auto-advance that happened after [armFallback] and moves the logical item. */
+    private fun syncFallbackIndex() {
+        if (!fallbackArmed) return
+        val playing = active.currentMediaItem?.mediaId ?: return
+        val index = logicalItems.indexOfFirst { it.mediaId == playing }
+        if (index > currentIndex && index in logicalItems.indices) {
+            currentIndex = index
+            fallbackArmed = false
+            pendingDiscontinuity =
+                Player.DISCONTINUITY_REASON_AUTO_TRANSITION to active.currentPosition
+        }
+    }
+
+    /** Audio focus belongs to the audible engine only, including after a handoff. */
+    private fun transferFocus(target: ExoPlayer) {
+        if (target === active) return
+        runCatching {
+            other(target).setAudioAttributes(audioAttributes, false)
+            target.setAudioAttributes(audioAttributes, true)
+        }
+    }
+
+    private fun other(engine: ExoPlayer): ExoPlayer = if (engine === engineA) engineB else engineA
+
+    private fun nowMs(): Long = SystemClock.elapsedRealtime()
+
+    private companion object {
+        private val EXTRA_COMMANDS =
+            intArrayOf(
+                Player.COMMAND_PLAY_PAUSE,
+                Player.COMMAND_PREPARE,
+                Player.COMMAND_STOP,
+                Player.COMMAND_RELEASE,
+                Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
+                Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_NEXT,
+                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_PREVIOUS,
+                Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_MEDIA_ITEM,
+                Player.COMMAND_SET_SPEED_AND_PITCH,
+                Player.COMMAND_SET_REPEAT_MODE,
+                Player.COMMAND_SET_SHUFFLE_MODE,
+                Player.COMMAND_GET_TIMELINE,
+                Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+                Player.COMMAND_GET_METADATA,
+                Player.COMMAND_GET_TRACKS,
+                Player.COMMAND_GET_VOLUME,
+                Player.COMMAND_SET_VOLUME,
+                Player.COMMAND_GET_AUDIO_ATTRIBUTES,
+                Player.COMMAND_SET_AUDIO_ATTRIBUTES,
+                Player.COMMAND_CHANGE_MEDIA_ITEMS,
+                Player.COMMAND_SET_MEDIA_ITEM,
+                Player.COMMAND_SET_PLAYLIST_METADATA,
+                Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS,
+            )
+    }
+}

@@ -651,7 +651,9 @@
     <string name="crossfade">Crossfade</string>
     <string name="crossfade_off">Desligado</string>
     <string name="crossfade_seconds">%1$d s</string>
-    <string name="crossfade_help">Faz fade-out da faixa atual e fade-in da faixa automática seguinte. É uma transição com fade, não um crossfade sobreposto; a sobreposição real exige a evolução para dois motores.</string>
+    <string name="crossfade_help">Faz fade-out da faixa atual e fade-in da faixa automática seguinte. Ativa o Crossfade verdadeiro abaixo para sobrepor faixas com dois motores.</string>
+    <string name="true_crossfade">Crossfade verdadeiro (beta)</string>
+    <string name="true_crossfade_help">Sobreponhe o fim de uma faixa com o início da seguinte. Requer reiniciar o serviço para aplicar. Recorre ao fade simples se um segundo motor não estiver disponível.</string>
     <string name="chat_picker_no_destinations">Não foram encontrados grupos ou canais com permissão de escrita na tua conta Telegram.</string>
     <string name="archive_channel_ready">Canal de arquivo pronto</string>
     <string name="archive_channel_ready_help">%1$s está disponível como fonte e destino de aquisição.</string>

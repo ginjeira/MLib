@@ -52,6 +52,13 @@ interface Player {
     fun setFade(factor: Float) {}
     /** Stores the local fade-transition duration in seconds; engines may ignore it. */
     fun setCrossfade(seconds: Int) {}
+    /** True only for the dual-engine Android composite. Other engines keep the simple fade. */
+    val supportsTrueCrossfade: Boolean get() = false
+    /** Starts an overlapping fade; returns false when the caller must use the simple fade. */
+    fun beginCrossfade(fadeMs: Long): Boolean = false
+    fun cancelCrossfade() {}
+    /** ReplayGain for the preloaded next track when a true crossfade is prepared. */
+    fun setNextTrackReplayGain(gainDb: Float?, peak: Float?) {}
     fun isCommandAvailable(command: Int): Boolean
     fun setMediaItems(items: List<MediaItem>, index: Int, position: Long)
     fun clearMediaItems()
@@ -73,6 +80,8 @@ interface Player {
         fun onPositionDiscontinuity(oldPosition: PositionInfo, newPosition: PositionInfo, reason: Int) {}
         fun onEvents(player: Player, events: Events) {}
         fun onPlayerError(error: PlaybackException) {}
+        /** The composite handed playback from the outgoing to the incoming engine. */
+        fun onCrossfadeHandoff(item: MediaItem?) {}
     }
 
     companion object {
