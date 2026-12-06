@@ -159,8 +159,24 @@ jobs:
       - name: Run shared sync protocol unit tests
         # Gradle 9.3.1 has no `--locked` flag; the committed desktop lockfile is
         # used when present (drift is checked in the server job) and strict
-        # verification rejects unverified jars.
-        run: ./gradlew :desktop:test --dependency-verification=strict --no-daemon --console=plain
+        # verification rejects unverified jars. Desktop-only mode keeps :app out
+        # of configuration. Plugin marker downloads from Maven Central/the plugin
+        # portal occasionally fail transiently, so retry a bounded number of
+        # times; every attempt still runs the full test task and strict checks.
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew -PdesktopOnly=true :desktop:test \
+                --dependency-verification=strict --no-daemon --console=plain; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "::warning::desktop test attempt $attempt failed (transient dependency resolution?); retrying"
+            sleep $((attempt * 10))
+          done
       - name: Install Linux packaging prerequisites
         run: |
           sudo apt-get update
