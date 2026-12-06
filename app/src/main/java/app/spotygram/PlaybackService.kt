@@ -86,20 +86,18 @@ class PlaybackService : MediaLibraryService() {
             setSmallIcon(R.drawable.ic_notification)
         })
 
-        val player = ExoPlayer.Builder(this)
-            .setLoadControl(DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15000, 30000, 1000, 2000).build())
-            .setMediaSourceFactory(DefaultMediaSourceFactory { TelegramDataSource(app) })
-            .setAudioAttributes(
-                androidx.media3.common.AudioAttributes.Builder()
-                    .setUsage(androidx.media3.common.C.USAGE_MEDIA)
-                    .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .build(),
-                true,
-            )
-            .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK)
-            .build()
+        // The true-crossfade composite owns both engines. Only the active engine (A for the
+        // first track) handles audio focus; the preloaded engine never requests focus or ducks
+        // the audible track. When the local flag is off the service keeps the 0.1.46 path.
+        val player: Player =
+            if (app.trueCrossfade.value) {
+                CrossfadePlayer(
+                    buildEngine(handleAudioFocus = true),
+                    buildEngine(handleAudioFocus = false),
+                )
+            } else {
+                buildEngine(handleAudioFocus = true)
+            }
 
         val callback = object : MediaLibrarySession.Callback {
             override fun onConnect(
@@ -302,6 +300,23 @@ class PlaybackService : MediaLibraryService() {
             }
         }
     }
+
+    /** Shared engine builder so both true-crossfade engines use the same sources/buffering. */
+    private fun buildEngine(handleAudioFocus: Boolean): ExoPlayer =
+        ExoPlayer.Builder(this)
+            .setLoadControl(DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15000, 30000, 1000, 2000).build())
+            .setMediaSourceFactory(DefaultMediaSourceFactory { TelegramDataSource(app) })
+            .setAudioAttributes(
+                androidx.media3.common.AudioAttributes.Builder()
+                    .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                    .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                handleAudioFocus,
+            )
+            .setHandleAudioBecomingNoisy(handleAudioFocus)
+            .setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK)
+            .build()
 
     private fun emptySetMediaItems() =
         Futures.immediateFuture(

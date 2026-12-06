@@ -646,7 +646,9 @@
     <string name="crossfade">Crossfade</string>
     <string name="crossfade_off">Off</string>
     <string name="crossfade_seconds">%1$d s</string>
-    <string name="crossfade_help">Fades the current track out and the next automatic track in. This is a fade transition, not an overlapping crossfade; true overlap needs the dual-engine follow-up.</string>
+    <string name="crossfade_help">Fades the current track out and the next automatic track in. Enable True crossfade below to overlap tracks with two engines.</string>
+    <string name="true_crossfade">True crossfade (beta)</string>
+    <string name="true_crossfade_help">Overlaps the end of one track with the start of the next. Requires a service restart to take effect. Falls back to the simple fade if a second engine is not available.</string>
     <string name="chat_picker_no_destinations">No writable groups or channels were found in your Telegram account.</string>
     <string name="archive_channel_ready">Archive channel ready</string>
     <string name="archive_channel_ready_help">%1$s is available as a source and acquisition destination.</string>

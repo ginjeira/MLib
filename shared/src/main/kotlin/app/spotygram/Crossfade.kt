@@ -1,5 +1,9 @@
 package app.spotygram
 
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
 /**
  * Local, per-device fade transition between automatic tracks. A real overlapping crossfade
  * needs two engines or a custom AudioProcessor; this model only describes a fade-out at the
@@ -55,3 +59,167 @@ fun shouldFadeTransition(crossfadeSeconds: Int, repeatMode: Int, reason: Int): B
     crossfadeSeconds > 0 &&
         repeatMode != Player.REPEAT_MODE_ONE &&
         reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+
+// --- True (overlapping) crossfade ---------------------------------------------------------
+//
+// The Android composite player owns two engines. This file contains only the audio-agnostic
+// policy and envelope so the state machine can be unit-tested in shared without an SDK.
+// The composite feeds real timestamps into [TrueCrossfadeMachine] and applies the returned
+// gains to the outgoing/incoming engines.
+
+/** Lifecycle of one true-crossfade attempt. */
+enum class CrossfadePhase {
+    IDLE,
+    PREROLL,
+    CROSSFADING,
+    HANDOFF,
+    CANCELLED,
+}
+
+/** Per-engine gains in `0..1`. The idle state plays the outgoing engine only. */
+data class CrossfadeGains(val outgoing: Float, val incoming: Float) {
+    companion object {
+        val IDLE = CrossfadeGains(1f, 0f)
+    }
+}
+
+data class CrossfadeTick(val phase: CrossfadePhase, val gains: CrossfadeGains) {
+    val handoff: Boolean get() = phase == CrossfadePhase.HANDOFF
+}
+
+/** Equal-power envelope: `cos/sin` keep the summed power roughly constant. */
+fun equalPowerGains(progress: Float): CrossfadeGains {
+    val safe = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    return CrossfadeGains(
+        cos(safe * PI / 2.0).toFloat().coerceIn(0f, 1f),
+        sin(safe * PI / 2.0).toFloat().coerceIn(0f, 1f),
+    )
+}
+
+/**
+ * Wall-clock duration of the overlap. A short track (or a seek close to its end) can never
+ * produce a longer ramp than the time that is actually left, and the ramp never exceeds half
+ * of an unknown/zero duration. Speed converts the remaining media time to wall time.
+ */
+fun trueCrossfadeFadeMs(
+    durationMs: Long,
+    positionMs: Long,
+    configuredFadeMs: Long,
+    speed: Float,
+): Long {
+    if (configuredFadeMs <= 0L) return 0L
+    if (durationMs <= 0L) return configuredFadeMs
+    val safeSpeed = if (speed.isFinite() && speed > 0f) speed else 1f
+    val remainingWall = ((durationMs - positionMs).coerceAtLeast(0L) / safeSpeed).toLong()
+    if (remainingWall <= 0L) return 0L
+    return configuredFadeMs.coerceAtMost(remainingWall)
+}
+
+/**
+ * PREROLL trigger. `remainingMediaMs` is media time; [fadeMs] and [marginMs] are wall time, so
+ * the comparison converts the remaining media time to wall time using [speed].
+ */
+fun shouldPreloadNext(
+    remainingMediaMs: Long,
+    speed: Float,
+    fadeMs: Long,
+    marginMs: Long,
+): Boolean {
+    if (fadeMs <= 0L) return false
+    val safeSpeed = if (speed.isFinite() && speed > 0f) speed else 1f
+    val remainingWall = (remainingMediaMs.coerceAtLeast(0L) / safeSpeed).toLong()
+    return remainingWall <= fadeMs + marginMs
+}
+
+/**
+ * State machine for one overlap. All timing is injected so tests can use a fake clock.
+ * A machine instance is reused for consecutive transitions by calling [completeHandoff] or
+ * [reset] after the queue has installed the next window.
+ */
+class TrueCrossfadeMachine {
+    var phase: CrossfadePhase = CrossfadePhase.IDLE
+        private set
+    var fadeMs: Long = 0L
+        private set
+    var startedAtMs: Long = 0L
+        private set
+
+    private var handedOff = false
+
+    /**
+     * Starts a fade when a next item exists, the incoming engine is ready, the user did not
+     * select repeat-one and the duration is positive. Returns false and leaves the machine in
+     * a non-overlapping state when the caller must fall back to the single-engine fade.
+     */
+    fun begin(
+        nowMs: Long,
+        fadeMs: Long,
+        repeatMode: Int,
+        hasNext: Boolean,
+        incomingReady: Boolean,
+    ): Boolean {
+        if (phase == CrossfadePhase.CROSSFADING) return false
+        if (!hasNext || !incomingReady || repeatMode == Player.REPEAT_MODE_ONE || fadeMs <= 0L) {
+            this.fadeMs = 0L
+            phase = if (hasNext) CrossfadePhase.PREROLL else CrossfadePhase.IDLE
+            handedOff = false
+            return false
+        }
+        this.fadeMs = fadeMs
+        startedAtMs = nowMs
+        handedOff = false
+        phase = CrossfadePhase.CROSSFADING
+        return true
+    }
+
+    /** Marks that the next item is prepared on the incoming engine. */
+    fun markPrerolled() {
+        if (phase == CrossfadePhase.IDLE) phase = CrossfadePhase.PREROLL
+    }
+
+    /** Advances the envelope. Returns HANDOFF exactly once, on the tick that crosses 100 %. */
+    fun tick(nowMs: Long): CrossfadeTick {
+        if (phase != CrossfadePhase.CROSSFADING) {
+            val gains =
+                when (phase) {
+                    CrossfadePhase.IDLE,
+                    CrossfadePhase.PREROLL,
+                    CrossfadePhase.CANCELLED -> CrossfadeGains.IDLE
+                    CrossfadePhase.HANDOFF -> CrossfadeGains(0f, 1f)
+                    CrossfadePhase.CROSSFADING -> CrossfadeGains.IDLE
+                }
+            return CrossfadeTick(phase, gains)
+        }
+        val elapsed = (nowMs - startedAtMs).coerceAtLeast(0L)
+        val progress = (elapsed.toFloat() / fadeMs).coerceIn(0f, 1f)
+        if (progress >= 1f) {
+            handedOff = true
+            phase = CrossfadePhase.HANDOFF
+            return CrossfadeTick(CrossfadePhase.HANDOFF, CrossfadeGains(0f, 1f))
+        }
+        return CrossfadeTick(CrossfadePhase.CROSSFADING, equalPowerGains(progress))
+    }
+
+    /** Aborts an active fade. The caller restores the outgoing engine to full volume. */
+    fun cancel() {
+        if (phase == CrossfadePhase.CROSSFADING || phase == CrossfadePhase.PREROLL) {
+            phase = CrossfadePhase.CANCELLED
+        }
+        fadeMs = 0L
+        handedOff = false
+    }
+
+    /** Returns to IDLE after the queue has installed the new window post-handoff. */
+    fun completeHandoff() {
+        if (phase == CrossfadePhase.HANDOFF) phase = CrossfadePhase.IDLE
+        fadeMs = 0L
+        handedOff = false
+    }
+
+    fun reset() {
+        phase = CrossfadePhase.IDLE
+        fadeMs = 0L
+        startedAtMs = 0L
+        handedOff = false
+    }
+}

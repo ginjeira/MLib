@@ -99,6 +99,7 @@ fun SettingsSheet(
     val normalizeVolume by app.normalizeVolume.collectAsStateWithLifecycle()
     val normalizePreampDb by app.normalizePreampDb.collectAsStateWithLifecycle()
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
+    val trueCrossfade by app.trueCrossfade.collectAsStateWithLifecycle()
     var editingResume by rememberSaveable { mutableStateOf(false) }
     var editingSyncKey by rememberSaveable { mutableStateOf(false) }
     var repairSync by rememberSaveable { mutableStateOf(false) }
@@ -200,6 +201,26 @@ fun SettingsSheet(
                     modifier = Modifier.clickable { crossfadeDialog = true },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
+                Row(
+                    Modifier.fillMaxWidth()
+                        .toggleable(
+                            value = trueCrossfade,
+                            role = Role.Switch,
+                            onValueChange = app::changeTrueCrossfade,
+                        )
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(tr(R.string.true_crossfade))
+                        Text(
+                            tr(R.string.true_crossfade_help),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    GlassSwitch(checked = trueCrossfade, onCheckedChange = null)
+                }
             }
             item(key = "health") {
                 val unavailable =

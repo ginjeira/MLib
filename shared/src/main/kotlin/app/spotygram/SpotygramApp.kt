@@ -62,6 +62,10 @@ class SpotygramApp(val platform: Platform) {
     val crossfadeSeconds by lazy {
         MutableStateFlow(allowedCrossfadeSeconds(prefs.getInt("crossfade_seconds", 0)))
     }
+    /** Local Android beta flag; read once when the playback service starts. */
+    val trueCrossfade by lazy {
+        MutableStateFlow(prefs.getBoolean("true_crossfade", false))
+    }
 
     private val scanning = Mutex()
     private val updating = Mutex()
@@ -150,6 +154,7 @@ class SpotygramApp(val platform: Platform) {
             prefs.getFloat("normalize_preamp_db", 0f).coerceIn(-12f, 12f)
         crossfadeSeconds.value =
             allowedCrossfadeSeconds(prefs.getInt("crossfade_seconds", 0))
+        trueCrossfade.value = prefs.getBoolean("true_crossfade", false)
         libraryReady = scope.async {
             try {
                 library.verifyFiles()
@@ -303,6 +308,11 @@ class SpotygramApp(val platform: Platform) {
         prefs.edit().putInt("crossfade_seconds", seconds).apply()
         crossfadeSeconds.value = seconds
         player?.setCrossfade(seconds)
+    }
+
+    fun changeTrueCrossfade(value: Boolean) {
+        prefs.edit().putBoolean("true_crossfade", value).apply()
+        trueCrossfade.value = value
     }
 
     fun changeSetting(key: String, value: Any) = changeSettings(mapOf(key to value))

@@ -66,7 +66,9 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private var equalizerJob: Job? = null
     private var normalizationJob: Job? = null
     private var replayGainJob: Job? = null
+    private var nextReplayGainJob: Job? = null
     private var crossfadeJob: Job? = null
+    private var pendingCrossfadeHandoff = false
     private var fadeJob: Job? = null
     private var fadeSchedule: Job? = null
     private var fadeOutKey: String? = null
@@ -212,6 +214,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 }
 
                 override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                    val crossfadeHandoff = pendingCrossfadeHandoff
+                    pendingCrossfadeHandoff = false
                     applyReplayGain(item?.mediaId)
                     observedDuration = 0
                     fadeOutKey = null
@@ -232,7 +236,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             (cursor + exo.currentMediaItemIndex - anchor).coerceIn(path.indices)
                         // MediaSession must finish observing this transition before timeline edits.
                         anchor = exo.currentMediaItemIndex
-                        val resume = item?.mediaId?.let(::resumePosition) ?: 0
+                        // A true-crossfade handoff already starts the next track at its natural
+                        // position; seeking to a resume bookmark would click and undo the ramp.
+                        val resume =
+                            if (crossfadeHandoff) 0
+                            else item?.mediaId?.let(::resumePosition) ?: 0
                         if (resume > 0) {
                             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                                 pendingResumeSeekId = item?.mediaId
@@ -243,8 +251,13 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         handler.removeCallbacks(slide)
                         handler.post(slide)
                     }
-                    if (shouldFadeTransition(crossfadeSeconds, mode.repeat, reason)) startFadeIn()
-                    else if (
+                    if (crossfadeHandoff) {
+                        // The composite already ramped the incoming engine to full volume.
+                        fadeSchedule?.cancel()
+                        fadeSchedule = null
+                    } else if (shouldFadeTransition(crossfadeSeconds, mode.repeat, reason)) {
+                        startFadeIn()
+                    } else if (
                         reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
                             reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT ||
                             (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
@@ -254,6 +267,15 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         cancelFade()
                     // PLAYLIST_CHANGED is queue maintenance (window/preserve) and must not
                     // interrupt an automatic fade; explicit edits cancel it before editing.
+                }
+
+                override fun onCrossfadeHandoff(item: MediaItem?) {
+                    pendingCrossfadeHandoff = true
+                    fadeSchedule?.cancel()
+                    fadeSchedule = null
+                    fadeJob?.cancel()
+                    fadeJob = null
+                    fadeOutKey = null
                 }
 
                 override fun onPositionDiscontinuity(
@@ -467,6 +489,21 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         } finally {
             editing = false
         }
+        preloadNextReplayGain(next)
+    }
+
+    /** Gives the preloaded engine its own ReplayGain so the overlap does not jump in level. */
+    private fun preloadNextReplayGain(item: MediaItem?) {
+        nextReplayGainJob?.cancel()
+        if (item == null) {
+            exo.setNextTrackReplayGain(null, null)
+            return
+        }
+        nextReplayGainJob =
+            scope.launch {
+                val info = withContext(Dispatchers.IO) { loadReplayGain(item.mediaId) }
+                exo.setNextTrackReplayGain(info?.gainDb, info?.peak)
+            }
     }
 
     private fun normalizedRepeat(order: PlaybackOrder, repeat: Int) =
@@ -507,6 +544,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         fadeJob?.cancel()
         fadeJob = null
         fadeOutKey = null
+        exo.cancelCrossfade()
         exo.setFade(1f)
     }
 
@@ -572,6 +610,13 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 delay(delayMs)
                 fadeSchedule = null
                 if (!exo.isPlaying || exo.currentMediaItem?.mediaId != id) return@launch
+                if (
+                    exo.supportsTrueCrossfade &&
+                        app.trueCrossfade.value &&
+                        exo.beginCrossfade(fadeMs)
+                )
+                    return@launch
+                // No second engine ready: keep the 0.1.46 fade-out/fade-in fallback.
                 startFadeOut()
             }
     }
@@ -958,6 +1003,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         equalizerJob?.cancel()
         normalizationJob?.cancel()
         replayGainJob?.cancel()
+        nextReplayGainJob?.cancel()
         crossfadeJob?.cancel()
         cancelFade()
         synchronized(replayGainCache) { replayGainCache.clear() }
