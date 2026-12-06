@@ -2,7 +2,7 @@
 
 > **Plano de execução corrente:** [`roadmap.md`](../../roadmap.md), dividido em waves. Este documento mantém o histórico detalhado e a rastreabilidade das fases anteriores.
 >
-> **HISTÓRICO / HISTORICAL (05-12-2026).** As referências abaixo, incluindo o schema **11** da Wave 0, registam o estado dessa fase. O MLib atual usa SQLite schema **13**, CloudSync wire format **6** (`mlib-sync/6`), versão **0.1.44** e aplicação instalada `pt.ginjeira.mlib` (debug `.dev`). Ver [README](../../README.md) e [PERSISTENCE-AND-SYNC](PERSISTENCE-AND-SYNC.md).
+> **HISTÓRICO / HISTORICAL (05-12-2026).** As referências abaixo, incluindo o schema **11** da Wave 0, registam o estado dessa fase. O MLib atual usa SQLite schema **13**, CloudSync wire format **6** (`mlib-sync/6`), versão **0.1.45** e aplicação instalada `pt.ginjeira.mlib` (debug `.dev`). Ver [README](../../README.md) e [PERSISTENCE-AND-SYNC](PERSISTENCE-AND-SYNC.md).
 
 **Status:** planned sequence. A phase is complete only when its acceptance criteria have evidence.
 

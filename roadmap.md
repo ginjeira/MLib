@@ -7,14 +7,14 @@
 
 Este é o plano de execução corrente. O histórico detalhado permanece em `docs/mlib/ROADMAP.md`.
 
-## 0. Estado das versões 0.1.27 a 0.1.44
+## 0. Estado das versões 0.1.27 a 0.1.45
 
 Verificado em **05-12-2026, 22:30 UTC**.
 
 | Item | Estado |
 |---|---|
 | Última release pública | **v0.1.42** (publicada em 05-12-2026 20:13:09) |
-| Versão corrente (local, não publicada) | **v0.1.44** (patch consolidado pós-0.1.43; tag local, sem push/publicação) |
+| Versão corrente (local, não publicada) | **v0.1.45** (patch UI pós-0.1.44; tag local, sem push/publicação) |
 | Versão anterior consolidada | **v0.1.43** (RC0–RC6 consolidadas; tag local) |
 | Tag `v0.1.27` | **Criada** (`fda3eb0`); build `45039489724` |
 | Tag `v0.1.28` | **Criada** (`6ccff1b`); build `45043559683` |
@@ -32,7 +32,7 @@ Verificado em **05-12-2026, 22:30 UTC**.
 | Tag `v0.1.40` | **Criada** (`41b950c`); build `47379064887` |
 | Tag `v0.1.41` | **Criada** (`a7d3b85`); build `47387165799` (attempt 2 após HTTP 429 do Maven Central) |
 | Tag `v0.1.42` | **Criada** (`836c79a`); build `47559324488` |
-| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035, 0.1.36 / 1036, 0.1.37 / 1037, 0.1.38 / 1038, 0.1.39 / 1039, 0.1.40 / 1040, 0.1.41 / 1041, 0.1.42 / 1042, 0.1.43 / 1043 e 0.1.44 / 1044 |
+| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035, 0.1.36 / 1036, 0.1.37 / 1037, 0.1.38 / 1038, 0.1.39 / 1039, 0.1.40 / 1040, 0.1.41 / 1041, 0.1.42 / 1042, 0.1.43 / 1043, 0.1.44 / 1044 e 0.1.45 / 1045 |
 | Assinatura | `6e8fc1d09b55e70c6183b8cbbebad96d935f01a24558af356b697a942541e200` |
 | Publicação automática | **Desativada**; cada versão é acordada com o owner |
 | Próxima versão | **A acordar**; Wave 1 do servidor em validação; **Google TV congelada** |
@@ -153,6 +153,7 @@ Verificado em **05-12-2026, 22:30 UTC**.
 - **0.1.42:** playlists ordenáveis por data de criação/última alteração, faixas ordenáveis por álbum e ordem personalizada de playlists com arrastar; BD v13 com `created_at`/`updated_at`/`position`.
 - **0.1.43:** consolidação RC0–RC6 — servidor seguro por omissão com pools/timeouts limitados, convergência do CloudSync, aquisição recuperável, endurecimento Android, integridade de CI/release e supply chain (lockfiles + verificação de dependências), com testes de servidor/desktop alargados. Versão local; publicação depende de build Android em CI com SDK.
 - **0.1.44:** patch consolidado pós-0.1.43 — Início respeita ocultar duplicados (sem duplicados em "Adicionadas recentemente"), mosaicos de playlists mostram capa/arte da primeira faixa sem repetir o nome, correções de build/lint Android (`ClipData`, `MEDIA_PLAY_FROM_SEARCH`, `SessionError`, `collectAsStateWithLifecycle`) e correção do checksum das dependências do desktop. Baseline CI verde (Android assembleDebug+lint, testes de servidor, imagem desktop).
+- **0.1.45:** patch de UI pós-0.1.44 — separador Definições deixa de ficar escondido atrás da barra do now-playing (`embeddedInDock`), detalhe de artista passa a reservar `LocalDockInset + 24.dp` em vez de 120dp fixos, e a folha da fila de reprodução ganha padding inferior. Auditoria de insets registada em `docs/mlib/UI-INSET-AUDIT.md`; baseline CI verde (`ace0858`, run 47702602185).
 
 ## 0.1 Entregue em `main` depois da tag `v0.1.26` (não publicado)
 

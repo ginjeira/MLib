@@ -402,8 +402,12 @@ fun SpotygramUI(
             )
         }
     }
-    val settingsPane: @Composable (onClose: () -> Unit, onBack: (() -> Unit)?) -> Unit =
-        { onClose, onBack ->
+    val settingsPane: @Composable (
+        onClose: () -> Unit,
+        onBack: (() -> Unit)?,
+        embeddedInDock: Boolean,
+    ) -> Unit =
+        { onClose, onBack, embeddedInDock ->
             SettingsSheet(
                 app,
                 library,
@@ -442,11 +446,12 @@ fun SpotygramUI(
                 },
                 onClose = onClose,
                 onBack = onBack,
+                embeddedInDock = embeddedInDock,
             )
         }
     val settingsContent: @Composable () -> Unit = {
         when (sheet) {
-            "settings" -> settingsPane(::closeSheet, null)
+            "settings" -> settingsPane(::closeSheet, null, false)
             "sharingSettings" ->
                 SharingSettings(
                     app,
@@ -844,6 +849,7 @@ fun SpotygramUI(
                                                     settingsPane(
                                                         { navigate(-1) },
                                                         { navigate(-1) },
+                                                        true,
                                                     )
                                                 }
                                             tab == -1 ->

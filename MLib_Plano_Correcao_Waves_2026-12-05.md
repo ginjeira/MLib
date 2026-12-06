@@ -362,3 +362,22 @@ Achados descobertos após a consolidação 0.1.43 e corrigidos no patch 0.1.44:
 7. **LINT-03** — `StateFlowValueCalledInComposition` na `AcquisitionSheet`; passa a `collectAsStateWithLifecycle`.
 
 **Baseline verde:** Android `assembleDebug` + `lintDebug`, `:server:test` (**52 testes**), `:desktop:test` (**210 testes**) e imagem desktop. `--dependency-verification=strict` e `./gradlew help` passam. Detalhe canónico em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md).
+
+---
+
+## 13. Pós-verificação 0.1.45
+
+**Data:** 06-12-2026
+**Versão:** 0.1.45 (patch de UI; tag local)
+
+Achados de inset inferior descobertos na auditoria de UI e corrigidos no patch 0.1.45:
+
+1. **UI-03** — O separador Definições ficava escondido atrás da barra do now-playing; o conteúdo passa a reservar o inset do dock via `embeddedInDock` (`SettingsSheet.kt` / `SpotygramUI.kt`).
+2. **UI-04** — O detalhe de artista usava `bottom = 120.dp` fixo; passa a `LocalDockInset.current + 24.dp` (`ArtistsScreen.kt`).
+3. **UI-05** — A folha da fila de reprodução tinha as linhas encostadas à área de gestos; passa a ter `contentPadding = PaddingValues(bottom = 16.dp)` (`PlayerScreen.kt`).
+
+**Auditoria:** registo canónico em [`docs/mlib/UI-INSET-AUDIT.md`](docs/mlib/UI-INSET-AUDIT.md), com a regra `LocalDockInset` para panes do `Scaffold` e `navigationBarsPadding()` para sheets sobrepostas.
+
+**Baseline:** verde no commit `ace0858` (run 47702602185) — Android `assembleDebug` + `lintDebug`, testes de servidor e imagem desktop. O baseline vermelho de 0.1.44 foi uma falha transitória de resolução do plugin-marker Kotlin, não um defeito de código. Validação local: `:server:test` (**52 testes**) e `:desktop:test` (**210 testes**) verdes; `--dependency-verification=strict` e `./gradlew help` passam.
+
+Detalhe canónico em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md).

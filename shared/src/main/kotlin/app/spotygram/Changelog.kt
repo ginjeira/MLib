@@ -10,6 +10,11 @@ object Changelog {
     val entries =
         listOf(
             ChangelogEntry(
+                version = "0.1.45",
+                english = "The Settings tab is no longer hidden behind the now-playing bar, and the artist detail page reserves the dock inset instead of a fixed margin. The playback queue sheet also gains bottom padding so its last rows clear the gesture area.",
+                portuguese = "O separador Definições deixa de ficar escondido atrás da barra do now-playing, e a página de detalhe do artista reserva o inset do dock em vez de uma margem fixa. A folha da fila de reprodução ganha também padding inferior para que as últimas linhas não fiquem na área de gestos.",
+            ),
+            ChangelogEntry(
                 version = "0.1.44",
                 english = "Home no longer shows duplicate recordings in \"Recently added\" when hide-duplicates is enabled. Playlist tiles no longer repeat the playlist name and now show the cover or the first track's artwork. This release also fixes Android build and lint errors and a desktop dependency checksum check.",
                 portuguese = "O Início deixa de mostrar gravações duplicadas em \"Adicionadas recentemente\" quando a opção de ocultar duplicados está ativa. Os mosaicos de playlists deixam de repetir o nome da playlist e passam a mostrar a capa ou a arte da primeira faixa. Esta versão corrige ainda erros de compilação e lint do Android e uma verificação de checksum das dependências do desktop.",

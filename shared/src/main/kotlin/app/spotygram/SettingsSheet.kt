@@ -73,6 +73,7 @@ fun SettingsSheet(
     onSources: () -> Unit,
     onClose: () -> Unit,
     onBack: (() -> Unit)? = null,
+    embeddedInDock: Boolean = false,
 ) {
     val theme by app.theme.collectAsStateWithLifecycle()
     val hideDuplicates by app.hideDuplicates.collectAsStateWithLifecycle()
@@ -107,13 +108,20 @@ fun SettingsSheet(
     Column(Modifier.fillMaxWidth()) {
         SettingsHeader(R.string.settings, onClose, onBack)
         LazyColumn(
-            Modifier.fillMaxWidth().weight(1f, fill = false).navigationBarsPadding(),
+            Modifier.fillMaxWidth().weight(1f, fill = false).then(
+                if (embeddedInDock) Modifier else Modifier.navigationBarsPadding()
+            ),
             state =
                 rememberLazyListState(
                     cacheWindow =
                         remember { LazyLayoutCacheWindow(aheadFraction = 1f, behindFraction = 1f) }
                 ),
-            contentPadding = PaddingValues(horizontal = 20.dp),
+            contentPadding =
+                PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    bottom = if (embeddedInDock) LocalDockInset.current + 16.dp else 16.dp,
+                ),
         ) {
             item(key = "acquisition") {
                 ListItem(

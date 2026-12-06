@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026)
-**Versão:** 1.2 (consolidação RC0–RC6 + pós-remediação 0.1.44)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026)
+**Versão:** 1.3 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -247,4 +247,28 @@ Achados descobertos depois da consolidação 0.1.43 e corrigidos no patch 0.1.44
 - `:server:test` — **52 testes** verdes.
 - `:desktop:test` — **210 testes** verdes.
 - Imagem desktop — build verde.
+- `--dependency-verification=strict` e `./gradlew help` — passam.
+
+---
+
+## Pós-remediação 0.1.45
+
+**Data:** 06-12-2026.
+
+Achados de inset inferior descobertos na auditoria de UI (`docs/mlib/UI-INSET-AUDIT.md`) e corrigidos no patch 0.1.45. Todos passam a `CORRIGIDO` com correção implementada e validação de build/testes.
+
+| ID | Severidade | Área | Wave | Estado | Evidência (file:line) | Teste exigido | Notas |
+|---|---|---|---|---|---|---|---|
+| UI-03 | Alto | UI — Definições | Pós-0.1.44 | CORRIGIDO | `SettingsSheet.kt:76,112,123`; `SpotygramUI.kt:449,852-853` | Conteúdo do separador Definições acima do mini-player/dock | Novo parâmetro `embeddedInDock`; no tab não aplica `navigationBarsPadding()` e usa `bottom = LocalDockInset.current + 16.dp`. A sheet mantém `navigationBarsPadding()` sem somar o inset do dock. |
+| UI-04 | Médio | UI — Detalhe de artista | Pós-0.1.44 | CORRIGIDO | `ArtistsScreen.kt:195` | Últimos itens do detalhe de artista não ficam atrás do dock | Substituído `bottom = 120.dp` fixo por `LocalDockInset.current + 24.dp`. |
+| UI-05 | Baixo | UI — Fila de reprodução | Pós-0.1.44 | CORRIGIDO | `PlayerScreen.kt:472-474` | Últimas linhas da fila não ficam na área de gestos | `LazyColumn` da `QueueSheet` com `contentPadding = PaddingValues(bottom = 16.dp)`. |
+
+**Auditoria:** `docs/mlib/UI-INSET-AUDIT.md` (registo canónico dos insets por ecrã e guia para novos ecrãs).
+
+**Baseline verde (06-12-2026):**
+
+- Baseline CI verde no commit `ace0858` (run 47702602185): Android `assembleDebug` + `lintDebug`, testes de servidor e imagem desktop.
+- O baseline vermelho de 0.1.44 foi uma falha transitória de resolução do plugin-marker Kotlin, não um defeito de código; o retry do baseline resolveu.
+- `:server:test` — **52 testes** verdes.
+- `:desktop:test` — **210 testes** verdes.
 - `--dependency-verification=strict` e `./gradlew help` — passam.

@@ -469,7 +469,10 @@ fun QueueSheet(library: LibraryState, state: Playing, app: SpotygramApp) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-        androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 500.dp)) {
+        androidx.compose.foundation.lazy.LazyColumn(
+            Modifier.heightIn(max = 500.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
             val order = queue.order
             items(
                 order.size,
