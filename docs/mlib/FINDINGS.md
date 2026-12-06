@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026)
-**Versão:** 1.4 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026)
+**Versão:** 1.5 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -275,7 +275,7 @@ Achados de inset inferior descobertos na auditoria de UI (`docs/mlib/UI-INSET-AU
 
 ---
 
-## Funcionalidades de áudio (versão 0.1.46)
+## Funcionalidades de áudio (versões 0.1.46–0.1.47)
 
 **Data:** 06-12-2026.
 
@@ -285,8 +285,11 @@ Achados de inset inferior descobertos na auditoria de UI (`docs/mlib/UI-INSET-AU
 |---|---|---|---|---|---|
 | AUD-01 | Equalizador local | IMPLEMENTADO | `AudioQuality.kt`; `SettingsSheet.kt` (secção `audio_quality`); `AndroidPlayer.kt:setEqualizer`; `MpvPlayer.kt:setEqualizer` | `AudioQualityTest` | Presets `OFF/FLAT/ROCK/POP/JAZZ/BASS/VOCAL`, 8 bandas ±12 dB, reposição. Android `android.media.audiofx.Equalizer`; desktop filtro `equalizer` via `af` do mpv. Local por dispositivo, fora de `LibrarySync.settings`. |
 | AUD-02 | Normalização / ReplayGain | IMPLEMENTADO | `ReplayGain.kt`; `SettingsSheet.kt`; `AndroidPlayer.kt:setNormalization/setTrackReplayGain`; `MpvPlayer.kt:setNormalization` | `ReplayGainTest` | Lê ID3v2 (MP3) e Vorbis comment (FLAC); limita o ganho pelo pico para evitar clipping; pré-amplificação `-12..+12 dB`. Android `LoudnessEnhancer`; desktop `replaygain`/`replaygain-preamp`/`replaygain-clip`. MP4/OGG não suportados (devolvem `null`). |
-| AUD-03 | Crossfade (fade interino) | IMPLEMENTADO (fade) | `Crossfade.kt`; `PlaybackQueue.kt`; `AndroidPlayer.kt:setFade/setCrossfade`; `MpvPlayer.kt:setFade/setCrossfade` | `CrossfadeTest` | Fade-out no fim da faixa e fade-in na faixa automática seguinte; `0/2/4/6/8/12 s`; sem fade em repeat-one. **Limitação:** não há sobreposição de áudio; o crossfade verdadeiro exige dois motores ou um `AudioProcessor` e fica como follow-up. |
+| AUD-03 | Crossfade (fade interino) | IMPLEMENTADO (fade) | `Crossfade.kt`; `PlaybackQueue.kt`; `AndroidPlayer.kt:setFade/setCrossfade`; `MpvPlayer.kt:setFade/setCrossfade` | `CrossfadeTest` | Fade-out no fim da faixa e fade-in na faixa automática seguinte; `0/2/4/6/8/12 s`; sem fade em repeat-one. **Limitação:** este é o fade simples, sem sobreposição de áudio; o crossfade verdadeiro com sobreposição é o AUD-04 (beta, flag `true_crossfade` desligada por omissão) e ainda carece de validação de áudio em dispositivo. |
+| AUD-04 | Crossfade verdadeiro (composto) | IMPLEMENTADO (BETA) | `app/src/main/java/app/spotygram/CrossfadePlayer.kt`; `app/src/main/java/app/spotygram/AudioEffects.kt`; `shared/.../Crossfade.kt` (`TrueCrossfadeMachine`); `PlaybackService.kt`; `SettingsSheet.kt` (`true_crossfade`); PR #12 | `TrueCrossfadeTest` (11) | Player composto por dois `ExoPlayer` com pré-carregamento, sobreposição equal-power e handoff único; efeitos (EQ/`LoudnessEnhancer`) por motor; recuo para o fade simples se o motor de entrada não estiver pronto. Flag local `true_crossfade` (desligada por omissão), lida no arranque do serviço. **Beta/default-off:** ainda não há validação de áudio em dispositivo (saída física, Bluetooth, Android Auto, latência/handoff), por isso fica opt-in até essa validação e a decisão de default-on. |
 
-**Chaves locais:** `equalizer_preset`, `normalize_volume`, `normalize_preamp_db`, `crossfade_seconds`. Nenhuma entra em `LibrarySync.settings`; o formato de sync não muda.
+**Chaves locais:** `equalizer_preset`, `normalize_volume`, `normalize_preamp_db`, `crossfade_seconds`, `true_crossfade`. Nenhuma entra em `LibrarySync.settings`; o formato de sync não muda.
+
+**Racional beta/default-off (AUD-04):** o crossfade verdadeiro muda o motor de reprodução (dois `ExoPlayer`, efeitos por motor e handoff) e o CI só prova a compilação/lint e a máquina pura (`TrueCrossfadeTest`), não o áudio audível. Como ainda não há validação em dispositivo, a flag `true_crossfade` fica **desligada por omissão** e o caminho de motor único da 0.1.46 continua a ser o suportado; só passa a default-on após validação de áudio e decisão explícita.
 
 **Detalhe:** [`AUDIO-QUALITY-PLAN.md`](AUDIO-QUALITY-PLAN.md) (design e limites) e [`AUDIO-GAPS.md`](AUDIO-GAPS.md) (estado e pendentes).

@@ -396,3 +396,16 @@ Funcionalidades de produto (não achados de remediação) consolidadas na 0.1.46
 3. **AUD-03 — Crossfade (fade interino).** `Crossfade.kt` + `PlaybackQueue.kt` fazem fade-out no fim da faixa e fade-in na faixa automática seguinte (`0/2/4/6/8/12 s`), sem fade em repeat-one. **Não há sobreposição:** o crossfade verdadeiro exige dois motores ou um `AudioProcessor` e fica como follow-up. Teste: `CrossfadeTest`.
 
 Todas as definições (`equalizer_preset`, `normalize_volume`, `normalize_preamp_db`, `crossfade_seconds`) são locais por dispositivo e ficam fora de `LibrarySync.settings`. Detalhe em [`docs/mlib/AUDIO-QUALITY-PLAN.md`](docs/mlib/AUDIO-QUALITY-PLAN.md) e estado em [`docs/mlib/AUDIO-GAPS.md`](docs/mlib/AUDIO-GAPS.md).
+
+---
+
+## 15. Pós-verificação 0.1.47
+
+**Data:** 06-12-2026
+**Versão:** 0.1.47 (crossfade verdadeiro em beta; tag local)
+
+1. **AUD-04 — Crossfade verdadeiro (composto).** `app/.../CrossfadePlayer.kt` compõe dois `ExoPlayer` (motor ativo com `anterior + atual`, motor inativo a pré-carregar `next`), sobrepõe as faixas com ganhos equal-power e faz handoff único; `AudioEffects.kt` cria EQ/`LoudnessEnhancer` por motor. Se o motor de entrada não estiver pronto, recua para o fade simples. Teste: `TrueCrossfadeTest` (11).
+2. **Flag local `true_crossfade`.** Desligada por omissão, em Definições → Qualidade de reprodução; `PlaybackService.onCreate` lê-a no arranque (pode exigir reinício do serviço após ativar). Continua fora de `LibrarySync.settings`.
+3. **Pendente.** Validação de áudio em dispositivo (saída física, Bluetooth/headset, Android Auto, latência/handoff) e decisão de default-on. O caminho de motor único da 0.1.46 mantém-se o suportado por omissão.
+
+Detalhe canónico em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md); design em [`docs/mlib/AUDIO-QUALITY-PLAN.md`](docs/mlib/AUDIO-QUALITY-PLAN.md).

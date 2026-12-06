@@ -17,7 +17,7 @@ Faltam, por ordem de valor:
 1. **Retoma de fila/posição entre dispositivos** (CloudSync).
 2. **Fila editável completa** (tocar a seguir na UI, reordenar para baixo/drag, remover com Desfazer).
 3. **Sleep timer avançado** (fade-out, terminar faixa atual, duração personalizada, persistência).
-4. ~~**Qualidade de reprodução**~~ — equalizador, normalização/ReplayGain e transição com fade implementados na **0.1.46**. **Gapless** e **crossfade com sobreposição real** continuam pendentes.
+4. ~~**Qualidade de reprodução**~~ — equalizador, normalização/ReplayGain, transição com fade e crossfade verdadeiro (beta) implementados (**0.1.46**, crossfade sobreposto em **0.1.47** atrás de flag). **Gapless** continua pendente, assim como a validação de áudio em dispositivo do crossfade verdadeiro.
 5. **Ecossistema**: widgets/quick settings, letras, LAN/handoff, servidor Wave 2 e packaging desktop.
 6. **Validação em dispositivo**: áudio físico, Bluetooth/headset, head-unit Android Auto, drivers desktop.
 
@@ -44,6 +44,7 @@ Faltam, por ordem de valor:
 | Equalizador com presets/reset | Implementado (0.1.46) | `AudioQuality.kt`; `AndroidPlayer.kt:setEqualizer`; `MpvPlayer.kt:setEqualizer`; `SettingsSheet.kt` (`audio_quality`); `AudioQualityTest` |
 | Normalização / ReplayGain | Implementado (0.1.46) | `ReplayGain.kt`; `AndroidPlayer.kt:setNormalization/setTrackReplayGain`; `MpvPlayer.kt:setNormalization`; `ReplayGainTest` |
 | Transição com fade (crossfade interino) | Implementado (0.1.46) | `Crossfade.kt`; `PlaybackQueue.kt`; `AndroidPlayer.kt:setFade`; `MpvPlayer.kt:setFade`; `CrossfadeTest` |
+| Crossfade verdadeiro (sobreposição) | Implementado (beta, 0.1.47) | `CrossfadePlayer.kt`; `AudioEffects.kt`; `Crossfade.kt` (`TrueCrossfadeMachine`); `PlaybackService.kt`; `SettingsSheet.kt` (`true_crossfade`); `TrueCrossfadeTest` |
 
 ---
 
@@ -77,11 +78,11 @@ Faltam, por ordem de valor:
 - **Proposta:** definir política por formato, evitar reconstruir a janela no fim da faixa, testar com ficheiros gapless (MP3/AAC/Opus/FLAC) e documentar limitações.
 - **Esforço:** M.
 
-#### E. Crossfade — **fade implementado (interino)**
-- **Estado:** **fade-out/in implementado** na 0.1.46 (`Crossfade.kt`, `PlaybackQueue.kt`) para transições automáticas, com `0/2/4/6/8/12 s`; sem fade em seek/manual/repeat-one. **A sobreposição real não existe:** áudio do fim de uma faixa e do início da seguinte não se sobrepõe.
-- **Evidência:** `Crossfade.kt`; `PlaybackQueue.kt` (`startFadeIn`/`startFadeOut`); `AndroidPlayer.setFade`; `MpvPlayer.setFade`; teste `CrossfadeTest`.
-- **Pendente:** crossfade verdadeiro exige dois motores ou um `AudioProcessor`/grafo de filtros (ver `AUDIO-QUALITY-PLAN.md` §4.1/§4.6).
-- **Esforço restante:** L.
+#### E. Crossfade — **fade implementado (interino) + crossfade verdadeiro beta**
+- **Estado:** **fade-out/in implementado** na 0.1.46 (`Crossfade.kt`, `PlaybackQueue.kt`) para transições automáticas, com `0/2/4/6/8/12 s`; sem fade em seek/manual/repeat-one. **O crossfade verdadeiro com sobreposição está implementado em beta na 0.1.47** para Android, atrás da flag local `true_crossfade` (desligada por omissão): `CrossfadePlayer` compõe dois `ExoPlayer`, pré-carrega a faixa seguinte, sobrepõe-na e faz handoff; se o segundo motor não estiver pronto, recua para o fade simples.
+- **Evidência:** `Crossfade.kt`; `PlaybackQueue.kt` (`startFadeIn`/`startFadeOut`); `AndroidPlayer.setFade`; `MpvPlayer.setFade`; `CrossfadePlayer.kt`; `AudioEffects.kt`; `PlaybackService.kt`; teste `CrossfadeTest` e `TrueCrossfadeTest` (11).
+- **Pendente:** validar áudio em dispositivo (saída física, Bluetooth/headset, Android Auto, latência/handoff), decidir o default-on, afinar efeitos de foco/EQ por motor e a latência do Android Auto; no desktop, o crossfade verdadeiro ainda exige dois motores ou um `AudioProcessor`/grafo de filtros (ver `AUDIO-QUALITY-PLAN.md` §4.1/§4.7).
+- **Esforço restante:** M (validação e decisão de default).
 
 #### F. Normalização de volume / ReplayGain — **implementado**
 - **Estado:** **implementado** na 0.1.46. `ReplayGain.kt` lê ID3v2 (MP3) e Vorbis comment (FLAC), limita pelo pico e aplica pré-amplificação; Android usa `LoudnessEnhancer`, desktop usa `replaygain`/`replaygain-preamp`/`replaygain-clip` do mpv.
@@ -113,7 +114,7 @@ Faltam, por ordem de valor:
 - **OEM/background:** restrições de foreground service em fabricantes agressivos.
 - **Desktop:** som físico/drivers, suspend/resume, macOS/Windows; notarização/Authenticode continuam pendentes.
 - **Servidor:** streaming autenticado sob carga, Range/206/416 e cancelamento.
-- **Quando implementados:** gapless/crossfade/equalizador em dispositivo real (não só testes).
+- **Quando implementados:** gapless, equalizador e crossfade (fade e crossfade verdadeiro beta) em dispositivo real (não só testes).
 
 ---
 
@@ -122,7 +123,7 @@ Faltam, por ordem de valor:
 1. **P1.A** retoma de fila/posição (maior valor multi-dispositivo).
 2. **P1.B** fila editável (UI + `move` + Desfazer).
 3. **P1.C** sleep timer avançado (pequeno, alto valor noturno).
-4. **P2.D** gapless (verificar/garantir) → **P2.E** crossfade com sobreposição real (o fade interino já existe). Equalizador e ReplayGain já implementados na 0.1.46.
+4. **P2.D** gapless (verificar/garantir). **P2.E** crossfade verdadeiro já implementado em beta na 0.1.47 (flag `true_crossfade`, desligada); falta validação em dispositivo e decisão de default-on. Equalizador e ReplayGain já implementados na 0.1.46.
 5. **P3** widgets, letras, LAN, servidor Wave 2, desktop packaging.
 6. **Matriz de validação** em paralelo com cada entrega.
 

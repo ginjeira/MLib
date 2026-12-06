@@ -5,20 +5,24 @@
 (ReplayGain) e crossfade. Sem alterações ao formato de sync nem à versão da aplicação.
 
 > Este documento complementa `docs/mlib/AUDIO-GAPS.md`. O equalizador, a normalização
-> (ReplayGain) e a transição com fade (ponto 5) já estão implementados. O crossfade com
-> sobreposição real continua por fazer e exige dois motores ou um `AudioProcessor`.
+> (ReplayGain) e a transição com fade (ponto 5) estão implementados. O crossfade com
+> sobreposição real está implementado em **beta** atrás da flag local `true_crossfade`
+> (desligada por omissão) e usa dois motores (`CrossfadePlayer`); falta validação de áudio
+> em dispositivo.
 
 ## Estado dos pontos
 
 | Ponto | Funcionalidade | Estado |
 |---|---|---|
-| **5** | Crossfade / transição com fade | **IMPLEMENTADO como fade-out/in interino** (sem sobreposição) |
+| **5** | Crossfade / transição com fade | **IMPLEMENTADO**: fade-out/in por omissão + crossfade verdadeiro/sobreposto em **beta** (flag `true_crossfade`, desligada) |
 | **6** | Normalização de volume / ReplayGain | **IMPLEMENTADO** |
 | **7** | Equalizador com presets e reset | **IMPLEMENTADO** |
 
 Limites registados nesta entrega: o parser cobre ID3v2 (MP3) e Vorbis comment (FLAC) e **não
 suporta MP4/OGG**; o ganho é limitado pelo pico para evitar clipping; **repeat-one não faz
-fade**; e todas as definições são **locais por dispositivo** (fora de `LibrarySync.settings`).
+fade**; todas as definições são **locais por dispositivo** (fora de `LibrarySync.settings`);
+e o crossfade verdadeiro está em **beta**, desligado por omissão, e ainda **não foi validado
+com áudio em dispositivo**.
 
 
 ---
@@ -33,7 +37,8 @@ fade**; e todas as definições são **locais por dispositivo** (fora de `Librar
   de posição, etc.).
 - Velocidade, ordem/repetição, fila e posição são locais por dispositivo.
 - O equalizador e a normalização de volume (ReplayGain) são efeitos locais por dispositivo;
-  a transição com fade (ponto 5) também é local. Um crossfade sobreposto ainda não existe.
+  a transição com fade (ponto 5) e o crossfade verdadeiro (beta) também são locais. Este
+  último usa dois motores (`CrossfadePlayer`) e fica atrás da flag `true_crossfade`.
 
 ---
 
@@ -200,7 +205,7 @@ mantém-se.
 
 ---
 
-## 4. Implementado — Ponto 5: transição com fade (interina)
+## 4. Implementado — Ponto 5: transição com fade e crossfade verdadeiro (beta)
 
 **Objetivo:** transição suave entre faixas.
 
@@ -208,13 +213,14 @@ mantém-se.
 automática seguinte**. **Não é um crossfade com sobreposição:** há um pequeno silêncio entre
 as duas faixas. A UI e este documento apresentam a definição como “transição com fade”.
 
-### 4.1 Limite técnico
+### 4.1 Limite técnico e evolução
 
-Um único `ExoPlayer` reproduz um item de cada vez. **Um crossfade com sobreposição real exige
-duas instâncias de motor (duas saídas decodificadas) ou um `AudioProcessor` personalizado**
-que misture duas streams. O mesmo se aplica ao mpv: sobreposição real obriga a duas
-instâncias ou a um grafo de filtros dedicado. Essa continua a ser a evolução de follow-up;
-esta entrega não altera o motor.
+Um único `ExoPlayer` reproduz um item de cada vez, por isso o fade-out/in simples não
+sobrepõe áudio. O crossfade com sobreposição real exige duas instâncias de motor (duas saídas
+decodificadas) ou um `AudioProcessor` personalizado que misture duas streams. A 0.1.47
+resolve isto **no Android** com o `CrossfadePlayer`, um player composto por dois `ExoPlayer`
+(ver §4.7). O desktop continua a usar apenas o fade simples; o crossfade verdadeiro está
+limitado ao Android nesta entrega.
 
 ### 4.2 Política e temporização
 
@@ -285,9 +291,49 @@ sobreposto. As strings EN/PT têm as mesmas chaves e o mesmo placeholder `%1$d`.
   funcionar sobre o volume base.
 - Interação com gapless, velocidade de reprodução, retoma de posição e sleep timer foi
   considerada: a velocidade entra no cálculo do atraso e qualquer seek/pausa cancela o fade.
-- **Follow-up para crossfade verdadeiro:** duas instâncias de motor (Android e desktop) ou um
-  `AudioProcessor`/grafo de filtros que misture as duas streams. Só então a UI deve passar a
-  dizer “crossfade”.
+- **Follow-up para crossfade verdadeiro:** implementado no Android em 0.1.47 como beta
+  (`CrossfadePlayer`, §4.7), atrás da flag `true_crossfade`; falta validação de áudio em
+  dispositivo e a decisão de o tornar por omissão. No desktop continua a ser follow-up
+  (duas instâncias de motor ou um grafo de filtros que misture as duas streams).
+
+### 4.7 Implementado (beta) — crossfade verdadeiro: `CrossfadePlayer`
+
+**Estado:** implementado no Android em **0.1.47** como **beta**, atrás da flag local
+`true_crossfade` (desligada por omissão). O desktop mantém o fade simples.
+
+- **Player composto.** `app/src/main/java/app/spotygram/CrossfadePlayer.kt` estende
+  `ForwardingSimpleBasePlayer` e possui dois `ExoPlayer` (`engineA`/`engineB`). O motor ativo
+  mantém `anterior + atual`; o motor inativo pré-carrega `next` (nunca o ativo, para não
+  avançar sozinho e tocar a dobrar durante a sobreposição). A linha lógica exposta à
+  `MediaSession` é sintetizada como `anterior, atual, next`, e o item atual lógico mantém-se
+  na faixa de saída até ao handoff.
+- **Pré-carregamento e janela.** A máquina pura `TrueCrossfadeMachine`
+  (`shared/.../Crossfade.kt`) decide quando pré-carregar e quando iniciar a sobreposição a
+  partir de timestamps reais, da duração, do tempo restante e da velocidade de reprodução.
+  Faixas curtas nunca fazem fade mais longo do que o tempo disponível; velocidade inválida ou
+  zero recai em `1×`.
+- **Handoff.** Durante a sobreposição, os ganhos `outgoing`/`incoming` são aplicados por
+  motor (`CrossfadeGains`); no fim, o player lógico passa para o motor de entrada uma única
+  vez (handoff exato), sem repetir a faixa nem duplicar áudio. Repeat-one desativa a
+  sobreposição.
+- **Efeitos por motor.** `AudioEffects.kt` cria equalizador e `LoudnessEnhancer` por
+  `ExoPlayer`; o composto tem duas instâncias (uma por motor), enquanto o serviço de motor
+  único mantém exatamente uma, preservando o comportamento 0.1.46.
+- **Fallback.** Se o motor de entrada não estiver pronto, `beginCrossfade` devolve `false`
+  depois de acrescentar `next` ao motor ativo; a fila continua com o fade-out/in e o
+  auto-avanço de motor único. Nunca há silêncio forçado nem perda da faixa seguinte.
+- **Flag e arranque.** `true_crossfade` é uma preferência local (fora de
+  `LibrarySync.settings`). `PlaybackService.onCreate` escolhe `CrossfadePlayer` ou o motor
+  único conforme `app.trueCrossfade.value`, lida no arranque — por isso **pode ser necessário
+  reiniciar o serviço depois de ativar a opção**. A UI expõe o interruptor “Crossfade
+  verdadeiro” em Definições → Qualidade de reprodução.
+- **Testes.** `desktop/src/test/kotlin/app/spotygram/TrueCrossfadeTest.kt` cobre a máquina
+  pura (11 testes): janela de pré-carga, velocidade, ausência de `next`, motor de entrada
+  pronto, repeat-one, rampa equal-power com handoff único, cancelamento, faixas curtas,
+  velocidade que encurta a janela, velocidade zero/inválida e fase de pré-roll.
+- **Validação pendente.** Ainda **não há validação de áudio em dispositivo** (saída física,
+  Bluetooth/headset, Android Auto, latência e sincronização audível). Até essa validação e a
+  decisão de default-on, a flag fica desligada por omissão.
 
 ---
 
@@ -297,8 +343,9 @@ sobreposto. As strings EN/PT têm as mesmas chaves e o mesmo placeholder `%1$d`.
    headset, Android Auto), incluindo faixas com peaks muito altos e sessões inválidas.
 2. Confirmar em desktop que o libmpv/FFmpeg empacotado aplica `replaygain` em MP3/FLAC e que
    a ausência de tags não altera o volume.
-3. Avaliar dois motores/`AudioProcessor` para o crossfade com sobreposição real; até lá a
-   transição com fade é o comportamento suportado.
+3. Validar o crossfade verdadeiro (`CrossfadePlayer`, flag `true_crossfade`) em dispositivo
+   real — saída física, Bluetooth/headset, Android Auto, latência e handoff — e decidir se
+   passa a default-on; no desktop, avaliar dois motores/`AudioProcessor` para sobreposição.
 4. Manter todas estas chaves fora de `LibrarySync.settings`; não alterar a versão nem o
    formato de sync.
 
