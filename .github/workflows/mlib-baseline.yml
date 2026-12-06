@@ -74,15 +74,27 @@ jobs:
         run: sdkmanager --install "platforms;android-37.0" "build-tools;36.0.0"
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
       # Gradle 9.3.1 has no `--locked` flag and does not fail when a lockfile is
-      # absent. Regenerate the committed locks and fail if they changed.
-      - name: Verify dependency lockfiles are current
+      # absent. Regenerate the server/desktop locks in a throwaway worktree and
+      # fail if they change, so the checked-out tree is never mutated. The app
+      # graph is intentionally excluded: its AAPT2/R8 tooling can only be fully
+      # resolved with the Android SDK and is built with lenient verification
+      # below. Server/desktop verification stays strict.
+      - name: Verify server and desktop lockfiles are current
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew :app:dependencies :server:dependencies :desktop:dependencies \
-            --write-locks --no-daemon --console=plain
-          if [ -n "$(git status --porcelain -- '*/gradle.lockfile')" ]; then
-            git status --short -- '*/gradle.lockfile'
+          base="$(mktemp -d)"
+          worktree="$base/repo"
+          git worktree add --detach "$worktree" HEAD >/dev/null
+          trap 'git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$base"' EXIT
+          (
+            cd "$worktree"
+            ./gradlew :server:dependencies :desktop:dependencies \
+              --write-locks --dependency-verification=strict \
+              --no-daemon --console=plain
+          )
+          if [ -n "$(git -C "$worktree" status --porcelain -- server/gradle.lockfile desktop/gradle.lockfile)" ]; then
+            git -C "$worktree" status --short -- server/gradle.lockfile desktop/gradle.lockfile
             echo "::error::Committed Gradle lockfiles are missing or out of date. Run the write-locks command and commit the result."
             exit 1
           fi
