@@ -30,6 +30,7 @@ internal fun AcquisitionSheet(
     val acquisition = app.acquisition
     val state by acquisition.state.collectAsStateWithLifecycle()
     val hasPendingJob = state.pendingJob != null
+    val library by app.library.state.collectAsStateWithLifecycle()
     val auth by app.telegram.auth.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
@@ -485,7 +486,7 @@ internal fun AcquisitionSheet(
                     )
                     ChatPicker(
                         app = app,
-                        library = app.library.state.value,
+                        library = library,
                         onDone = { pickingDestination = false },
                         header = false,
                         serverSearch = false,

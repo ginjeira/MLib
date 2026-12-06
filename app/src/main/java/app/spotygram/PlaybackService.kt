@@ -15,6 +15,7 @@ import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommands
+import androidx.media3.session.SessionError
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -152,7 +153,7 @@ class PlaybackService : MediaLibraryService() {
                 return Futures.immediateFuture(
                     if (node != null)
                         LibraryResult.ofItem(toMediaItem(node, cappedArtwork(node)), null)
-                    else LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                    else LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
                 )
             }
 
