@@ -343,3 +343,22 @@ Uma tarefa só fecha quando:
 - Build Android — **não executado** (sem SDK/NDK neste ambiente).
 
 **Risco residual:** runtime Android, Telegram/TDLib reais e execução real de CI/release continuam por validar. A publicação de 0.1.43 requer build Android em CI com SDK antes de qualquer release.
+
+---
+
+## 12. Pós-verificação 0.1.44
+
+**Data:** 06-12-2026
+**Versão:** 0.1.44 (patch consolidado; tag local)
+
+Achados descobertos após a consolidação 0.1.43 e corrigidos no patch 0.1.44:
+
+1. **UI-01** — Início ignorava `hide_duplicates` em "Adicionadas recentemente"; passa a aplicar `library.duplicates.view` ao conjunto tocável (`HomeScreen.kt` / `SpotygramUI.kt`).
+2. **UI-02** — Mosaico de playlist mostrava o nome duas vezes e nenhuma imagem; passa a mostrar o nome uma vez e a capa/arte da primeira faixa, com fallback de género (`HomeScreen.kt`).
+3. **BUILD-02** — Erro de compilação em `MainActivity` por `ClipData.Item.description`; passa a usar o MIME da `ClipDescription` (`MainActivity.kt`).
+4. **BUILD-03** — Digest das dependências do desktop devolvia bytes comparados com hex; passa a `hexdigest` + `base64→hex` para a integridade TDLib (`tools/desktop-dependencies.py`).
+5. **LINT-01** — `MissingIntentFilterForMediaSearch`; adicionada `MEDIA_PLAY_FROM_SEARCH` ao `PlaybackService` (`AndroidManifest.xml`).
+6. **LINT-02** — `WrongConstant` no `PlaybackService`; passa a `SessionError.ERROR_BAD_VALUE`.
+7. **LINT-03** — `StateFlowValueCalledInComposition` na `AcquisitionSheet`; passa a `collectAsStateWithLifecycle`.
+
+**Baseline verde:** Android `assembleDebug` + `lintDebug`, `:server:test` (**52 testes**), `:desktop:test` (**210 testes**) e imagem desktop. `--dependency-verification=strict` e `./gradlew help` passam. Detalhe canónico em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md).

@@ -10,6 +10,11 @@ object Changelog {
     val entries =
         listOf(
             ChangelogEntry(
+                version = "0.1.44",
+                english = "Home no longer shows duplicate recordings in \"Recently added\" when hide-duplicates is enabled. Playlist tiles no longer repeat the playlist name and now show the cover or the first track's artwork. This release also fixes Android build and lint errors and a desktop dependency checksum check.",
+                portuguese = "O Início deixa de mostrar gravações duplicadas em \"Adicionadas recentemente\" quando a opção de ocultar duplicados está ativa. Os mosaicos de playlists deixam de repetir o nome da playlist e passam a mostrar a capa ou a arte da primeira faixa. Esta versão corrige ainda erros de compilação e lint do Android e uma verificação de checksum das dependências do desktop.",
+            ),
+            ChangelogEntry(
                 version = "0.1.42",
                 english = "Playlists can now be sorted by creation date and last update, and the playlist list can be put in a custom order with drag-and-drop reordering. Track lists can also be sorted by album. Playlist dates are stored with a new database migration.",
                 portuguese = "As playlists podem agora ser ordenadas por data de criação e última alteração, e a lista de playlists pode ser colocada numa ordem personalizada com reordenação por arrastar. As listas de faixas também podem ser ordenadas por álbum. As datas das playlists ficam guardadas numa nova migração de base de dados.",

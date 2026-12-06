@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026
-**Versão:** 1.1 (consolidação RC0–RC6)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026)
+**Versão:** 1.2 (consolidação RC0–RC6 + pós-remediação 0.1.44)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -222,3 +222,29 @@
 - **Runtime de CI/release:** os workflows RC2 são verificados estaticamente; assinatura, attestation/provenance, SBOM e publicação imutável só ficam provados numa execução real de CI.
 
 **Nota sobre os estados:** `CORRIGIDO` significa código/configuração e teste de aceitação presentes na árvore consolidada; não substitui a validação runtime acima. `ACEITE` (SYNC-06) é decisão de design deliberada.
+
+---
+
+## Pós-remediação 0.1.44
+
+**Data:** 06-12-2026.
+
+Achados descobertos depois da consolidação 0.1.43 e corrigidos no patch 0.1.44. Todos passam a `CORRIGIDO` com correção implementada e validação de build/testes.
+
+| ID | Severidade | Área | Wave | Estado | Evidência (file:line) | Teste exigido | Notas |
+|---|---|---|---|---|---|---|---|
+| UI-01 | Médio | UI | Pós-0.1.43 | CORRIGIDO | `HomeScreen.kt:50-54`; `SpotygramUI.kt:875` | "Adicionadas recentemente" sem duplicados com `hide_duplicates` ativo | Home aplica `library.duplicates.view` ao conjunto tocável quando `hideDuplicates` está ligado. |
+| UI-02 | Médio | UI | Pós-0.1.43 | CORRIGIDO | `HomeScreen.kt:218-274` | Nome da playlist uma única vez; capa ou arte da primeira faixa | Mosaico deixa de repetir o nome; carrega capa local (`file`/`data`) ou `http`, com fallback para a primeira faixa e presets de género. |
+| BUILD-02 | Médio | Build Android | Pós-0.1.43 | CORRIGIDO | `MainActivity.kt:258-266` | `assembleDebug` compila | `ClipData.Item.description` não compilava; usa o MIME ao nível da `ClipDescription`. |
+| BUILD-03 | Médio | Build desktop | Pós-0.1.43 | CORRIGIDO | `tools/desktop-dependencies.py:57-60,100-125` | Verificação de dependências do desktop passa | `digest` devolvia bytes comparados com hex; passa a `hexdigest`, com `base64→hex` para a integridade TDLib e checksum hex direto do mpv. |
+| LINT-01 | Médio | Lint Android | Pós-0.1.43 | CORRIGIDO | `AndroidManifest.xml:32` | `lintDebug` sem `MissingIntentFilterForMediaSearch` | Adicionada a ação `android.media.action.MEDIA_PLAY_FROM_SEARCH` ao `PlaybackService`. |
+| LINT-02 | Baixo | Lint Android | Pós-0.1.43 | CORRIGIDO | `PlaybackService.kt:18,156` | `lintDebug` sem `WrongConstant` | Usa `SessionError.ERROR_BAD_VALUE` em vez de `LibraryResult.RESULT_ERROR_BAD_VALUE`. |
+| LINT-03 | Baixo | Lint Android | Pós-0.1.43 | CORRIGIDO | `AcquisitionSheet.kt:18,33,489` | `lintDebug` sem `StateFlowValueCalledInComposition` | Estado da biblioteca lido com `collectAsStateWithLifecycle()` em vez de `.state.value`. |
+
+**Baseline verde (06-12-2026):**
+
+- Android `assembleDebug` + `lintDebug` — verdes.
+- `:server:test` — **52 testes** verdes.
+- `:desktop:test` — **210 testes** verdes.
+- Imagem desktop — build verde.
+- `--dependency-verification=strict` e `./gradlew help` — passam.

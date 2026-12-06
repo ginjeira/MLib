@@ -1,6 +1,6 @@
 # MLib — architecture
 
-> **HISTÓRICO / HISTORICAL (05-12-2026).** This document records the inherited Spotygram architecture and early MLib proposals. Current facts: installed application `pt.ginjeira.mlib` (debug `.dev`), inherited source namespace `app.spotygram`, version **0.1.43**, SQLite schema **13**, CloudSync wire format **6** (`mlib-sync/6`) and build state `MLIB_STATE`. Statements that use `app.spotygram` as the installed identity describe the inherited baseline, not the current package.
+> **HISTÓRICO / HISTORICAL (05-12-2026).** This document records the inherited Spotygram architecture and early MLib proposals. Current facts: installed application `pt.ginjeira.mlib` (debug `.dev`), inherited source namespace `app.spotygram`, version **0.1.44**, SQLite schema **13**, CloudSync wire format **6** (`mlib-sync/6`) and build state `MLIB_STATE`. Statements that use `app.spotygram` as the installed identity describe the inherited baseline, not the current package.
 
 **Status:** baseline observations plus proposed boundaries. This is not an implementation claim.
 
