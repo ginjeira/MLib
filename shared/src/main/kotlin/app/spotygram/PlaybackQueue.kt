@@ -1,12 +1,15 @@
 package app.spotygram
 
+import java.io.File
 import java.security.SecureRandom
 import java.util.UUID
+import kotlin.math.abs
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import org.json.JSONArray
 
 private val playbackRandom = SecureRandom()
@@ -60,6 +63,17 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private var version = UUID.randomUUID().toString()
     private var positionSaving: Job? = null
     private var restoringJob: Job? = null
+    private var equalizerJob: Job? = null
+    private var normalizationJob: Job? = null
+    private var replayGainJob: Job? = null
+    private var crossfadeJob: Job? = null
+    private var fadeJob: Job? = null
+    private var fadeSchedule: Job? = null
+    private var fadeOutKey: String? = null
+    private var pendingResumeSeekId: String? = null
+    private var pendingResumeSeekPosition = 0L
+    private var crossfadeSeconds = 0
+    private val replayGainCache = mutableMapOf<String, ReplayGainInfo?>()
     private var cleanupPosition: Long? = null
     private var pendingStart: Job? = null
     private val progress = mutableMapOf<String, PlaybackProgress>()
@@ -107,6 +121,27 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         )
         app.player = exo
         app.playback = this
+        exo.setEqualizer(app.equalizerPreset.value)
+        equalizerJob =
+            scope.launch { app.equalizerPreset.collect { exo.setEqualizer(it) } }
+        exo.setNormalization(app.normalizeVolume.value, app.normalizePreampDb.value)
+        normalizationJob =
+            scope.launch {
+                combine(app.normalizeVolume, app.normalizePreampDb) { enabled, preamp ->
+                        enabled to preamp
+                    }
+                    .collect { (enabled, preamp) -> exo.setNormalization(enabled, preamp) }
+            }
+        crossfadeSeconds = allowedCrossfadeSeconds(app.crossfadeSeconds.value)
+        exo.setCrossfade(crossfadeSeconds)
+        crossfadeJob =
+            scope.launch {
+                app.crossfadeSeconds.collect { seconds ->
+                    crossfadeSeconds = allowedCrossfadeSeconds(seconds)
+                    exo.setCrossfade(crossfadeSeconds)
+                    cancelFade()
+                }
+            }
         // One IO writer serializes immutable snapshots. Position ticks never rewrite the ID list.
         writer =
             scope.launch(Dispatchers.IO) {
@@ -170,11 +205,24 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                                 }
                             }
                         else null
+                    // Buffering also reports false; only a real pause clears user intent.
+                    if (!isPlaying && !exo.playWhenReady) cancelFade()
+                    else if (isPlaying) scheduleFadeOut(exo.duration)
                     save()
                 }
 
                 override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                    applyReplayGain(item?.mediaId)
                     observedDuration = 0
+                    fadeOutKey = null
+                    if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                        // The previous fade-out belongs to the track that just ended.
+                        fadeSchedule?.cancel()
+                        fadeSchedule = null
+                        fadeJob?.cancel()
+                        fadeJob = null
+                        pendingResumeSeekId = null
+                    }
                     if (editing || restoring || ids.isEmpty()) return
                     if (
                         reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
@@ -185,10 +233,27 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         // MediaSession must finish observing this transition before timeline edits.
                         anchor = exo.currentMediaItemIndex
                         val resume = item?.mediaId?.let(::resumePosition) ?: 0
-                        if (resume > 0) exo.seekTo(resume)
+                        if (resume > 0) {
+                            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                                pendingResumeSeekId = item?.mediaId
+                                pendingResumeSeekPosition = resume
+                            }
+                            exo.seekTo(resume)
+                        }
                         handler.removeCallbacks(slide)
                         handler.post(slide)
                     }
+                    if (shouldFadeTransition(crossfadeSeconds, mode.repeat, reason)) startFadeIn()
+                    else if (
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
+                            reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT ||
+                            (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                                (crossfadeSeconds <= 0 ||
+                                    mode.repeat == Player.REPEAT_MODE_ONE))
+                    )
+                        cancelFade()
+                    // PLAYLIST_CHANGED is queue maintenance (window/preserve) and must not
+                    // interrupt an automatic fade; explicit edits cancel it before editing.
                 }
 
                 override fun onPositionDiscontinuity(
@@ -197,6 +262,19 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     reason: Int,
                 ) {
                     if (editing || restoring) return
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                        val expected = pendingResumeSeekId
+                        if (
+                            expected != null &&
+                                newPosition.mediaItem?.mediaId == expected &&
+                                abs(newPosition.positionMs - pendingResumeSeekPosition) < 1500
+                        ) {
+                            pendingResumeSeekId = null
+                        } else {
+                            pendingResumeSeekId = null
+                            cancelFade()
+                        }
+                    }
                     val leftItem =
                         oldPosition.mediaItemIndex != newPosition.mediaItemIndex ||
                             oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId
@@ -220,6 +298,10 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         )
                     )
                         save()
+                    // An external stop leaves STATE_IDLE; restore the base volume.
+                    if (!editing && !restoring && exo.playbackState == Player.STATE_IDLE)
+                        cancelFade()
+                    else scheduleFadeOut(exo.duration)
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -279,6 +361,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             }
             return
         }
+        cancelFade()
         savePosition()
         generation++
         restoring = false
@@ -391,6 +474,108 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             Player.REPEAT_MODE_OFF
         else repeat
 
+    /** Reads and applies ReplayGain for the newly selected item without blocking playback. */
+    private fun applyReplayGain(id: String?) {
+        replayGainJob?.cancel()
+        if (id == null) {
+            exo.setTrackReplayGain(null, null)
+            return
+        }
+        replayGainJob =
+            scope.launch {
+                val info = withContext(Dispatchers.IO) { loadReplayGain(id) }
+                if (exo.currentMediaItem?.mediaId != id) return@launch
+                exo.setTrackReplayGain(info?.gainDb, info?.peak)
+            }
+    }
+
+    private fun loadReplayGain(id: String): ReplayGainInfo? {
+        synchronized(replayGainCache) {
+            if (replayGainCache.containsKey(id)) return replayGainCache[id]
+        }
+        val file = app.track(id)?.path?.takeIf { it.isNotEmpty() }?.let(::File)
+        if (file == null || !file.isFile) return null
+        val info = ReplayGain.read(file)
+        synchronized(replayGainCache) { replayGainCache[id] = info }
+        return info
+    }
+
+    /** Cancels any scheduled or active fade and restores the user's full base volume. */
+    private fun cancelFade() {
+        fadeSchedule?.cancel()
+        fadeSchedule = null
+        fadeJob?.cancel()
+        fadeJob = null
+        fadeOutKey = null
+        exo.setFade(1f)
+    }
+
+    /** Ramps 0 -> 1 when an automatic transition starts the next track. */
+    private fun startFadeIn() {
+        val fadeMs = crossfadeSeconds * 1000L
+        if (fadeMs <= 0L) {
+            exo.setFade(1f)
+            return
+        }
+        fadeSchedule?.cancel()
+        fadeSchedule = null
+        fadeJob?.cancel()
+        exo.setFade(0f)
+        val steps = (fadeMs / CROSSFADE_STEP_MS).toInt().coerceAtLeast(1)
+        val stepMs = (fadeMs / steps).coerceAtLeast(1L)
+        fadeJob =
+            scope.launch {
+                for (step in 1..steps) {
+                    delay(stepMs)
+                    exo.setFade(fadeFactor(step, steps, 0f, 1f))
+                }
+            }
+    }
+
+    /** Ramps 1 -> 0 over the configured duration at the end of the current track. */
+    private fun startFadeOut() {
+        val fadeMs = crossfadeSeconds * 1000L
+        if (fadeMs <= 0L) return
+        fadeJob?.cancel()
+        val steps = (fadeMs / CROSSFADE_STEP_MS).toInt().coerceAtLeast(1)
+        val stepMs = (fadeMs / steps).coerceAtLeast(1L)
+        fadeJob =
+            scope.launch {
+                for (step in 1..steps) {
+                    delay(stepMs)
+                    exo.setFade(fadeFactor(step, steps, 1f, 0f))
+                }
+            }
+    }
+
+    /**
+     * Schedules the fade-out so it ends with the current track. The delay is the remaining
+     * media time divided by playback speed, minus the fade duration. A track that is already
+     * inside the fade window (after a seek, for example) is left without a second fade.
+     */
+    private fun scheduleFadeOut(durationMs: Long) {
+        if (crossfadeSeconds <= 0 || editing || restoring || ids.isEmpty()) return
+        if (mode.repeat == Player.REPEAT_MODE_ONE || !exo.isPlaying) return
+        if (durationMs <= 0L) return
+        val id = exo.currentMediaItem?.mediaId ?: return
+        val key = "$id:$durationMs"
+        if (key == fadeOutKey) return
+        fadeOutKey = key
+        val fadeMs = crossfadeSeconds * 1000L
+        val delayMs =
+            fadeOutDelayMs(durationMs, exo.currentPosition, exo.playbackParameters.speed, fadeMs)
+        fadeSchedule?.cancel()
+        fadeSchedule = null
+        if (delayMs <= 0L) return
+        fadeSchedule =
+            scope.launch {
+                delay(delayMs)
+                fadeSchedule = null
+                if (!exo.isPlaying || exo.currentMediaItem?.mediaId != id) return@launch
+                startFadeOut()
+            }
+    }
+
     fun setMode(
         order: PlaybackOrder = mode.order,
         repeat: Int = mode.repeat,
@@ -398,6 +583,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         if (blockedByCleanup()) return
         val updated = PlaybackMode(order, normalizedRepeat(order, repeat))
         if (updated == mode) return
+        cancelFade()
         val selected = current
         val reshuffle = mode.order != order
         app.persistPlaybackMode(updated)
@@ -422,6 +608,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     fun select(index: Int) {
         if (blockedByCleanup()) return
         if (index !in ids.indices) return
+        cancelFade()
         savePosition()
         if (mode.random) resetOrder(index)
         else {
@@ -440,6 +627,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             start(listOf(track), 0)
             return
         }
+        cancelFade()
         val selected = current
         if (!mode.shuffle) {
             val reverse = mode.order == PlaybackOrder.REVERSED
@@ -472,6 +660,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private fun removeIndices(removed: Set<Int>) {
         if (blockedByCleanup()) return
         if (removed.isEmpty()) return
+        cancelFade()
         savePosition()
         val selected = current
         val retained = ids.indices.filter { it !in removed }
@@ -493,6 +682,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         if (mode.shuffle || index !in ids.indices) return
         val neighbor = index + if (mode.order == PlaybackOrder.REVERSED) 1 else -1
         if (neighbor !in ids.indices) return
+        cancelFade()
         val selected = current
         val updated = ids.toMutableList()
         val item = updated[index]
@@ -511,6 +701,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     }
 
     fun clear() {
+        cancelFade()
         savePosition()
         cancelPendingStart()
         generation++
@@ -551,6 +742,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     }
 
     fun pauseForCacheCleanup() {
+        cancelFade()
         savePosition()
         cleanupPosition = exo.currentPosition.coerceAtLeast(0)
         exo.pause()
@@ -567,6 +759,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
 
     fun finishCacheCleanup() {
         val position = cleanupPosition ?: return
+        cancelFade()
         val selected = ids.getOrNull(current)
         cleanupPosition = null
         val missing = ids.indices.filter { app.track(ids[it]) == null }.toSet()
@@ -762,6 +955,12 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         saves.close()
         positionSaving?.cancel()
         restoringJob?.cancel()
+        equalizerJob?.cancel()
+        normalizationJob?.cancel()
+        replayGainJob?.cancel()
+        crossfadeJob?.cancel()
+        cancelFade()
+        synchronized(replayGainCache) { replayGainCache.clear() }
         cancelPendingStart()
         val finished = scope.launch {
             writer.join()

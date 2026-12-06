@@ -25,6 +25,9 @@ class MpvPlayer(private val app: SpotygramApp) : Player {
     private var speed = 1f
     private val audioPreferences = app.getSharedPreferences("desktop_audio")
     private val volumeTasks = MainTasks(app.scope)
+    private var baseVolume = audioPreferences.getFloat("volume", 1f).coerceIn(0f, 1f)
+    @Volatile private var fadeFactor = 1f
+    @Volatile private var crossfadeSeconds = 0
     private var volumeBeforeMute =
         audioPreferences.getFloat("unmuted_volume", 1f).coerceIn(0f, 1f).takeIf { it > 0f } ?: 1f
     private val persistVolume = Runnable {
@@ -162,17 +165,31 @@ class MpvPlayer(private val app: SpotygramApp) : Player {
     override val playbackParameters get() = PlaybackParameters(speed)
     override var repeatMode = Player.REPEAT_MODE_OFF
     override val supportsVolumeControl = true
-    override var volume = audioPreferences.getFloat("volume", 1f).coerceIn(0f, 1f)
+    override var volume: Float
+        get() = baseVolume
         set(value) {
             val updated = value.coerceIn(0f, 1f)
-            if (released || field == updated) return
-            check(Mpv.api.mpv_set_property_string(handle, "volume", (updated * 100).toString()) >= 0)
-            field = updated
+            if (released || baseVolume == updated) return
+            baseVolume = updated
+            applyVolume()
             if (updated > 0f) volumeBeforeMute = updated
             volumeTasks.removeCallbacks(persistVolume)
             volumeTasks.postDelayed(persistVolume, 300)
             emit()
         }
+    override fun setFade(factor: Float) {
+        if (released || !factor.isFinite()) return
+        fadeFactor = factor.coerceIn(0f, 1f)
+        applyVolume()
+    }
+    override fun setCrossfade(seconds: Int) {
+        crossfadeSeconds = seconds.coerceAtLeast(0)
+    }
+    private fun applyVolume() {
+        if (released) return
+        val combined = (baseVolume * fadeFactor).coerceIn(0f, 1f)
+        runCatching { Mpv.api.mpv_set_property_string(handle, "volume", (combined * 100).toString()) }
+    }
     override fun toggleMute() { volume = if (volume > 0f) 0f else volumeBeforeMute }
 
     private fun emit(vararg changed: Int) {
@@ -400,6 +417,33 @@ class MpvPlayer(private val app: SpotygramApp) : Player {
         listeners.toList().forEach { it.onPlaybackParametersChanged(playbackParameters) }
         emit()
     }
+    /**
+     * Best-effort equalizer through mpv's libavfilter chain. Whether the bundled libmpv/FFmpeg
+     * exposes the `equalizer` filter depends on the packaged binaries, so failures are ignored.
+     */
+    override fun setEqualizer(preset: String) {
+        if (released) return
+        val bands = equalizerPreset(preset).bands()
+        val graph =
+            bands.joinToString(",") { band ->
+                "equalizer=f=${band.hz}:t=q:w=1:g=${band.gainDb}"
+            }
+        val value = if (graph.isEmpty()) "" else "lavfi=[$graph]"
+        runCatching { check(Mpv.api.mpv_set_property_string(handle, "af", value) >= 0) }
+    }
+    /**
+     * mpv applies ReplayGain itself from the file tags. Only the local toggle, preamp and
+     * clipping protection are mapped here; failures are ignored so playback never breaks.
+     */
+    override fun setNormalization(enabled: Boolean, preampDb: Float) {
+        if (released) return
+        runCatching {
+            Mpv.api.mpv_set_property_string(handle, "replaygain", if (enabled) "track" else "no")
+            Mpv.api.mpv_set_property_string(handle, "replaygain-preamp", preampDb.toString())
+            Mpv.api.mpv_set_property_string(handle, "replaygain-clip", "yes")
+        }
+    }
+    override fun setTrackReplayGain(gainDb: Float?, peak: Float?) {}
     override fun isCommandAvailable(command: Int) = !released
     override fun setMediaItems(items: List<MediaItem>, index: Int, position: Long) {
         val reload = prepared

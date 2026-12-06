@@ -10,6 +10,11 @@ object Changelog {
     val entries =
         listOf(
             ChangelogEntry(
+                version = "0.1.46",
+                english = "Settings, artist details and the playback queue no longer hide their last rows behind the now-playing bar. A playback-quality section adds an equalizer with Off/Flat/Rock/Pop/Jazz/Bass/Vocal presets and reset, volume normalization from ReplayGain tags (MP3/FLAC, with peak limiting and preamp), and a fade transition for automatic tracks (Off/2/4/6/8/12 s). The fade is a fade-out/fade-in, not an overlapping crossfade yet.",
+                portuguese = "Definições, detalhe de artista e fila de reprodução deixam de esconder as últimas linhas atrás da barra do now-playing. Uma secção de qualidade de reprodução acrescenta um equalizador com presets Desligado/Plano/Rock/Pop/Jazz/Graves/Voz e reposição, normalização de volume a partir de etiquetas ReplayGain (MP3/FLAC, com limitação por pico e pré-amplificação) e uma transição com fade para faixas automáticas (Desligado/2/4/6/8/12 s). O fade é fade-out/fade-in, ainda não um crossfade sobreposto.",
+            ),
+            ChangelogEntry(
                 version = "0.1.45",
                 english = "The Settings tab is no longer hidden behind the now-playing bar, and the artist detail page reserves the dock inset instead of a fixed margin. The playback queue sheet also gains bottom padding so its last rows clear the gesture area.",
                 portuguese = "O separador Definições deixa de ficar escondido atrás da barra do now-playing, e a página de detalhe do artista reserva o inset do dock em vez de uma margem fixa. A folha da fila de reprodução ganha também padding inferior para que as últimas linhas não fiquem na área de gestos.",

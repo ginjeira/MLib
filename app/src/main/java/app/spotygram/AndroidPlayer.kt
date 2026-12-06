@@ -1,9 +1,14 @@
 package app.spotygram
 
+import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import androidx.media3.common.MediaMetadata
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.media3.common.Player as NativePlayer
 import androidx.media3.common.MediaItem as NativeItem
 
@@ -14,6 +19,35 @@ class AndroidPlayer(
     private val contentAuthority: String? = null,
 ) : Player {
     private val listeners = mutableMapOf<Player.Listener, NativePlayer.Listener>()
+    private val exoPlayer = native as? ExoPlayer
+    @Volatile private var released = false
+    private var baseVolume = runCatching { native.volume }.getOrDefault(1f).coerceIn(0f, 1f)
+    private var fadeFactor = 1f
+    private var crossfadeSeconds = 0
+    private var equalizer: Equalizer? = null
+    private var presetKey = EqualizerPreset.OFF.key
+    private var loudness: LoudnessEnhancer? = null
+    private var normalizationEnabled = false
+    private var preampDb = 0f
+    private var trackGainDb: Float? = null
+    private var trackPeak: Float? = null
+    private val audioSessionListener =
+        object : NativePlayer.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                exoPlayer?.let {
+                    attachEqualizer(it)
+                    attachLoudness(it)
+                }
+            }
+        }
+
+    init {
+        exoPlayer?.addListener(audioSessionListener)
+        exoPlayer?.let {
+            attachEqualizer(it)
+            attachLoudness(it)
+        }
+    }
     override val isConnected get() = (native as? MediaController)?.isConnected ?: true
     override val currentMediaItem get() = native.currentMediaItem?.shared()
     override val currentMediaItemIndex get() = native.currentMediaItemIndex
@@ -29,8 +63,32 @@ class AndroidPlayer(
         get() = native.repeatMode
         set(value) { native.repeatMode = value }
     override var volume: Float
-        get() = native.volume
-        set(value) { native.volume = value.coerceIn(0f, 1f) }
+        get() = baseVolume
+        set(value) {
+            val updated = value.coerceIn(0f, 1f)
+            if (released || baseVolume == updated) return
+            baseVolume = updated
+            applyVolume()
+        }
+    override fun setFade(factor: Float) {
+        if (released || !factor.isFinite()) return
+        val updated = factor.coerceIn(0f, 1f)
+        if (fadeFactor >= 1f && updated < 1f) {
+            // A fade is starting. Adopt the live engine volume because the UI may have set it
+            // through a MediaController wrapper that never reached this instance's setter.
+            baseVolume =
+                runCatching { native.volume }.getOrDefault(baseVolume).coerceIn(0f, 1f)
+        }
+        fadeFactor = updated
+        applyVolume()
+    }
+    override fun setCrossfade(seconds: Int) {
+        crossfadeSeconds = seconds.coerceAtLeast(0)
+    }
+    private fun applyVolume() {
+        if (released) return
+        runCatching { native.volume = (baseVolume * fadeFactor).coerceIn(0f, 1f) }
+    }
     override fun prepare() = native.prepare()
     override fun play() = native.play()
     override fun pause() = native.pause()
@@ -40,6 +98,115 @@ class AndroidPlayer(
     override fun seekToPreviousMediaItem() = native.seekToPreviousMediaItem()
     override fun seekToNextMediaItem() = native.seekToNextMediaItem()
     override fun setPlaybackSpeed(speed: Float) = native.setPlaybackSpeed(speed)
+    override fun setEqualizer(preset: String) {
+        val key = equalizerPreset(preset).key
+        presetKey = key
+        val current = equalizer
+        if (key == EqualizerPreset.OFF.key) {
+            if (current != null) {
+                runCatching { current.setEnabled(false) }
+                releaseEqualizer()
+            }
+            return
+        }
+        if (current == null) {
+            exoPlayer?.let { attachEqualizer(it) }
+        } else {
+            applyPreset(current, key)
+        }
+    }
+    private fun attachEqualizer(exo: ExoPlayer) {
+        releaseEqualizer()
+        if (equalizerPreset(presetKey) == EqualizerPreset.OFF) return
+        val session = runCatching { exo.audioSessionId }.getOrNull() ?: return
+        if (session <= 0) return
+        val created = runCatching { Equalizer(0, session) }.getOrNull() ?: return
+        equalizer = created
+        applyPreset(created, presetKey)
+    }
+    private fun applyPreset(eq: Equalizer, key: String) {
+        val preset = equalizerPreset(key)
+        if (preset == EqualizerPreset.OFF) {
+            runCatching { eq.setEnabled(false) }
+            return
+        }
+        val bands = preset.bands()
+        if (bands.isEmpty()) return
+        val range = runCatching { eq.bandLevelRange }.getOrNull() ?: return
+        val min = range[0].toInt()
+        val max = range[1].toInt()
+        val count = runCatching { eq.numberOfBands.toInt() }.getOrNull() ?: return
+        for (band in 0 until count) {
+            val centerHz =
+                runCatching { eq.getCenterFreq(band.toShort()) / 1000 }.getOrNull() ?: continue
+            val nearest = bands.minByOrNull { abs(it.hz - centerHz) } ?: bands.first()
+            val level = (nearest.gainDb * 100f).roundToInt().coerceIn(min, max)
+            runCatching { eq.setBandLevel(band.toShort(), level.toShort()) }
+        }
+        runCatching { eq.setEnabled(true) }
+    }
+    private fun releaseEqualizer() {
+        val current = equalizer ?: return
+        equalizer = null
+        runCatching { current.setEnabled(false) }
+        runCatching { current.release() }
+    }
+    override fun setNormalization(enabled: Boolean, preampDb: Float) {
+        normalizationEnabled = enabled
+        this.preampDb = preampDb
+        if (!enabled) {
+            runCatching { loudness?.setEnabled(false) }
+            return
+        }
+        if (loudness == null) exoPlayer?.let { attachLoudness(it) } else updateLoudness()
+    }
+    override fun setTrackReplayGain(gainDb: Float?, peak: Float?) {
+        trackGainDb = gainDb
+        trackPeak = peak
+        if (normalizationEnabled && gainDb != null && loudness == null) {
+            exoPlayer?.let { attachLoudness(it) }
+        } else {
+            updateLoudness()
+        }
+    }
+    private fun attachLoudness(exo: ExoPlayer) {
+        releaseLoudness()
+        if (!normalizationEnabled) return
+        val session = runCatching { exo.audioSessionId }.getOrNull() ?: return
+        if (session <= 0) return
+        val created = runCatching { LoudnessEnhancer(session) }.getOrNull() ?: return
+        loudness = created
+        updateLoudness()
+    }
+    private fun updateLoudness() {
+        val effect = loudness ?: return
+        runCatching {
+            val gain = trackGainDb
+            val millibels =
+                if (gain != null) {
+                    ReplayGain.normalizedGainMb(
+                        ReplayGainInfo(gain, trackPeak),
+                        normalizationEnabled,
+                        preampDb,
+                    )
+                } else {
+                    null
+                }
+            if (millibels != null) {
+                effect.setEnabled(false)
+                effect.setTargetGain(millibels)
+                effect.setEnabled(true)
+            } else {
+                effect.setEnabled(false)
+            }
+        }
+    }
+    private fun releaseLoudness() {
+        val current = loudness ?: return
+        loudness = null
+        runCatching { current.setEnabled(false) }
+        runCatching { current.release() }
+    }
     override fun isCommandAvailable(command: Int) = native.isCommandAvailable(
         if (command == Player.COMMAND_SET_SPEED_AND_PITCH) NativePlayer.COMMAND_SET_SPEED_AND_PITCH else command,
     )
@@ -80,6 +247,11 @@ class AndroidPlayer(
         listeners.remove(listener)?.let(native::removeListener)
     }
     override fun release() {
+        if (released) return
+        released = true
+        exoPlayer?.removeListener(audioSessionListener)
+        releaseEqualizer()
+        releaseLoudness()
         listeners.values.forEach(native::removeListener)
         listeners.clear()
         native.release()

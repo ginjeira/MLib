@@ -1,6 +1,7 @@
 # Auditoria de Inset Inferior da UI (MLib)
 
 Data: 2026-12-06
+Versão corrente: 0.1.46 (mantém as correções de inset introduzidas na 0.1.45).
 
 ## Método
 

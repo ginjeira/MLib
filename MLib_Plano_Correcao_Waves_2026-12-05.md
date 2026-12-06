@@ -381,3 +381,18 @@ Achados de inset inferior descobertos na auditoria de UI e corrigidos no patch 0
 **Baseline:** verde no commit `ace0858` (run 47702602185) — Android `assembleDebug` + `lintDebug`, testes de servidor e imagem desktop. O baseline vermelho de 0.1.44 foi uma falha transitória de resolução do plugin-marker Kotlin, não um defeito de código. Validação local: `:server:test` (**52 testes**) e `:desktop:test` (**210 testes**) verdes; `--dependency-verification=strict` e `./gradlew help` passam.
 
 Detalhe canónico em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md).
+
+---
+
+## 14. Pós-verificação 0.1.46
+
+**Data:** 06-12-2026
+**Versão:** 0.1.46 (qualidade de áudio; tag local)
+
+Funcionalidades de produto (não achados de remediação) consolidadas na 0.1.46. Mantêm as correções de inset da 0.1.45.
+
+1. **AUD-01 — Equalizador local.** `AudioQuality.kt` define presets `OFF/FLAT/ROCK/POP/JAZZ/BASS/VOCAL` (8 bandas, ±12 dB) e `SettingsSheet.kt` expõe a secção “Qualidade de reprodução” com reposição. Android aplica `android.media.audiofx.Equalizer`; desktop usa o filtro `equalizer` via `af` no mpv. Teste: `AudioQualityTest`.
+2. **AUD-02 — Normalização/ReplayGain.** `ReplayGain.kt` lê tags ID3v2 (MP3) e Vorbis comment (FLAC), limita o ganho pelo pico e aplica pré-amplificação; Android usa `LoudnessEnhancer` e desktop `replaygain` do mpv. MP4/OGG não são suportados e devolvem `null`. Teste: `ReplayGainTest`.
+3. **AUD-03 — Crossfade (fade interino).** `Crossfade.kt` + `PlaybackQueue.kt` fazem fade-out no fim da faixa e fade-in na faixa automática seguinte (`0/2/4/6/8/12 s`), sem fade em repeat-one. **Não há sobreposição:** o crossfade verdadeiro exige dois motores ou um `AudioProcessor` e fica como follow-up. Teste: `CrossfadeTest`.
+
+Todas as definições (`equalizer_preset`, `normalize_volume`, `normalize_preamp_db`, `crossfade_seconds`) são locais por dispositivo e ficam fora de `LibrarySync.settings`. Detalhe em [`docs/mlib/AUDIO-QUALITY-PLAN.md`](docs/mlib/AUDIO-QUALITY-PLAN.md) e estado em [`docs/mlib/AUDIO-GAPS.md`](docs/mlib/AUDIO-GAPS.md).

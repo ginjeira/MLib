@@ -50,6 +50,18 @@ class SpotygramApp(val platform: Platform) {
     val resumeMinutes by lazy {
         MutableStateFlow(prefs.getInt("resume_minutes", 30).coerceAtLeast(1))
     }
+    val equalizerPreset by lazy {
+        MutableStateFlow(equalizerPreset(prefs.getString("equalizer_preset", "off") ?: "off").key)
+    }
+    val normalizeVolume by lazy {
+        MutableStateFlow(prefs.getBoolean("normalize_volume", false))
+    }
+    val normalizePreampDb by lazy {
+        MutableStateFlow(prefs.getFloat("normalize_preamp_db", 0f).coerceIn(-12f, 12f))
+    }
+    val crossfadeSeconds by lazy {
+        MutableStateFlow(allowedCrossfadeSeconds(prefs.getInt("crossfade_seconds", 0)))
+    }
 
     private val scanning = Mutex()
     private val updating = Mutex()
@@ -131,6 +143,13 @@ class SpotygramApp(val platform: Platform) {
                 }
             }
         theme.value = prefs.getString("theme", "system") ?: "system"
+        equalizerPreset.value =
+            equalizerPreset(prefs.getString("equalizer_preset", "off") ?: "off").key
+        normalizeVolume.value = prefs.getBoolean("normalize_volume", false)
+        normalizePreampDb.value =
+            prefs.getFloat("normalize_preamp_db", 0f).coerceIn(-12f, 12f)
+        crossfadeSeconds.value =
+            allowedCrossfadeSeconds(prefs.getInt("crossfade_seconds", 0))
         libraryReady = scope.async {
             try {
                 library.verifyFiles()
@@ -257,6 +276,33 @@ class SpotygramApp(val platform: Platform) {
         if (value < 1) return
         playback?.savePosition()
         changeSetting("resume_minutes", value)
+    }
+
+    fun changeEqualizerPreset(value: String) {
+        val preset = equalizerPreset(value)
+        prefs.edit().putString("equalizer_preset", preset.key).apply()
+        equalizerPreset.value = preset.key
+        player?.setEqualizer(preset.key)
+    }
+
+    fun changeNormalizeVolume(value: Boolean) {
+        prefs.edit().putBoolean("normalize_volume", value).apply()
+        normalizeVolume.value = value
+        player?.setNormalization(value, normalizePreampDb.value)
+    }
+
+    fun changeNormalizePreampDb(value: Float) {
+        val preamp = value.coerceIn(-12f, 12f)
+        prefs.edit().putFloat("normalize_preamp_db", preamp).apply()
+        normalizePreampDb.value = preamp
+        player?.setNormalization(normalizeVolume.value, preamp)
+    }
+
+    fun changeCrossfadeSeconds(value: Int) {
+        val seconds = allowedCrossfadeSeconds(value)
+        prefs.edit().putInt("crossfade_seconds", seconds).apply()
+        crossfadeSeconds.value = seconds
+        player?.setCrossfade(seconds)
     }
 
     fun changeSetting(key: String, value: Any) = changeSettings(mapOf(key to value))

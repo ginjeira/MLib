@@ -45,6 +45,13 @@ interface Player {
     fun seekToPreviousMediaItem()
     fun seekToNextMediaItem()
     fun setPlaybackSpeed(speed: Float)
+    fun setEqualizer(preset: String) {}
+    fun setNormalization(enabled: Boolean, preampDb: Float) {}
+    fun setTrackReplayGain(gainDb: Float?, peak: Float?) {}
+    /** Multiplies the user's base volume by a `0..1` fade factor. */
+    fun setFade(factor: Float) {}
+    /** Stores the local fade-transition duration in seconds; engines may ignore it. */
+    fun setCrossfade(seconds: Int) {}
     fun isCommandAvailable(command: Int): Boolean
     fun setMediaItems(items: List<MediaItem>, index: Int, position: Long)
     fun clearMediaItems()

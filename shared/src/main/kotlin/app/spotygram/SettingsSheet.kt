@@ -30,6 +30,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.roundToInt
 
 @Composable
 internal fun SettingsHeader(
@@ -94,11 +95,18 @@ fun SettingsSheet(
     var appLock by remember { mutableStateOf(app.prefs.getBoolean("app_lock", false)) }
     val resumeLongAudio by app.resumeLongAudio.collectAsStateWithLifecycle()
     val resumeMinutes by app.resumeMinutes.collectAsStateWithLifecycle()
+    val currentEqualizer by app.equalizerPreset.collectAsStateWithLifecycle()
+    val normalizeVolume by app.normalizeVolume.collectAsStateWithLifecycle()
+    val normalizePreampDb by app.normalizePreampDb.collectAsStateWithLifecycle()
+    val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
     var editingResume by rememberSaveable { mutableStateOf(false) }
     var editingSyncKey by rememberSaveable { mutableStateOf(false) }
     var repairSync by rememberSaveable { mutableStateOf(false) }
     var confirmArchive by remember { mutableStateOf(false) }
     var sleepDialog by remember { mutableStateOf(false) }
+    var equalizerDialog by remember { mutableStateOf(false) }
+    var preampDialog by remember { mutableStateOf(false) }
+    var crossfadeDialog by remember { mutableStateOf(false) }
     var changelogOpen by remember { mutableStateOf(false) }
     var duplicateDialog by remember { mutableStateOf(false) }
     var recoveryCode by remember { mutableStateOf("") }
@@ -137,6 +145,61 @@ fun SettingsSheet(
                 ActionRow(Icons.Rounded.Bedtime, tr(R.string.sleep_timer)) {
                     sleepDialog = true
                 }
+            }
+            item(key = "audio_quality") {
+                Text(
+                    tr(R.string.audio_quality),
+                    Modifier.padding(top = 8.dp, bottom = 8.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                ListItem(
+                    headlineContent = { Text(tr(R.string.equalizer)) },
+                    supportingContent = { Text(equalizerLabel(currentEqualizer)) },
+                    leadingContent = { Icon(Icons.Rounded.Equalizer, null) },
+                    trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                    modifier = Modifier.clickable { equalizerDialog = true },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                Row(
+                    Modifier.fillMaxWidth()
+                        .toggleable(
+                            value = normalizeVolume,
+                            role = Role.Switch,
+                            onValueChange = app::changeNormalizeVolume,
+                        )
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(tr(R.string.volume_normalization))
+                        Text(
+                            tr(R.string.volume_normalization_help),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    GlassSwitch(checked = normalizeVolume, onCheckedChange = null)
+                }
+                ListItem(
+                    headlineContent = { Text(tr(R.string.volume_preamp)) },
+                    supportingContent = {
+                        Text(
+                            tr(R.string.volume_preamp_value, formatPreamp(normalizePreampDb))
+                        )
+                    },
+                    leadingContent = { Icon(Icons.Rounded.VolumeUp, null) },
+                    trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                    modifier = Modifier.clickable { preampDialog = true },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                ListItem(
+                    headlineContent = { Text(tr(R.string.crossfade)) },
+                    supportingContent = { Text(crossfadeLabel(crossfadeSeconds)) },
+                    leadingContent = { Icon(Icons.Rounded.SwapVert, null) },
+                    trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                    modifier = Modifier.clickable { crossfadeDialog = true },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
             }
             item(key = "health") {
                 val unavailable =
@@ -699,6 +762,131 @@ fun SettingsSheet(
             },
         )
     }
+    if (equalizerDialog) {
+        GlassDialog(
+            onDismissRequest = { equalizerDialog = false },
+            title = { Text(tr(R.string.equalizer)) },
+            text = {
+                Column {
+                    Text(
+                        tr(R.string.equalizer_help),
+                        Modifier.padding(bottom = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    EqualizerPreset.entries.forEach { preset ->
+                        val selected = preset.key == currentEqualizer
+                        TextButton(
+                            onClick = {
+                                app.changeEqualizerPreset(preset.key)
+                                equalizerDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(equalizerLabel(preset.key), Modifier.weight(1f))
+                            if (selected) Icon(Icons.Rounded.Check, contentDescription = null)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    app.changeEqualizerPreset(EqualizerPreset.OFF.key)
+                    equalizerDialog = false
+                }) { Text(tr(R.string.equalizer_reset)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { equalizerDialog = false }) { Text(tr(R.string.cancel)) }
+            },
+        )
+    }
+    if (preampDialog) {
+        var value by rememberSaveable { mutableStateOf(formatPreamp(normalizePreampDb)) }
+        val parsed =
+            value.replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() && it in -12f..12f }
+        val apply = {
+            if (parsed != null) {
+                app.changeNormalizePreampDb((parsed * 2f).roundToInt() / 2f)
+                preampDialog = false
+            }
+        }
+        GlassDialog(
+            onDismissRequest = { preampDialog = false },
+            title = { Text(tr(R.string.volume_preamp)) },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(tr(R.string.volume_preamp_help))
+                    OutlinedTextField(
+                        value = value,
+                        onValueChange = { input ->
+                            if (
+                                input.length <= 6 &&
+                                    input.all {
+                                        it.isDigit() || it == '-' || it == '.' || it == ','
+                                    }
+                            )
+                                value = input
+                        },
+                        label = { Text(tr(R.string.volume_preamp_label)) },
+                        singleLine = true,
+                        isError = parsed == null,
+                        supportingText =
+                            if (parsed == null) {
+                                { Text(tr(R.string.volume_preamp_error)) }
+                            } else null,
+                        keyboardOptions =
+                            KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Done,
+                            ),
+                        keyboardActions = KeyboardActions(onDone = { apply() }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = apply, enabled = parsed != null) { Text(tr(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { preampDialog = false }) { Text(tr(R.string.cancel)) }
+            },
+        )
+    }
+    if (crossfadeDialog) {
+        GlassDialog(
+            onDismissRequest = { crossfadeDialog = false },
+            title = { Text(tr(R.string.crossfade)) },
+            text = {
+                Column {
+                    Text(
+                        tr(R.string.crossfade_help),
+                        Modifier.padding(bottom = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ALLOWED_CROSSFADE_SECONDS.forEach { seconds ->
+                        val selected = seconds == crossfadeSeconds
+                        TextButton(
+                            onClick = {
+                                app.changeCrossfadeSeconds(seconds)
+                                crossfadeDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(crossfadeLabel(seconds), Modifier.weight(1f))
+                            if (selected) Icon(Icons.Rounded.Check, contentDescription = null)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { crossfadeDialog = false }) { Text(tr(R.string.cancel)) }
+            },
+        )
+    }
     if (confirmArchive) {
         AlertDialog(
             onDismissRequest = { confirmArchive = false },
@@ -881,4 +1069,25 @@ fun SettingsSheet(
             },
         )
     }
+}
+
+private fun crossfadeLabel(seconds: Int): String =
+    if (seconds <= 0) tr(R.string.crossfade_off)
+    else tr(R.string.crossfade_seconds, seconds)
+
+private fun equalizerLabel(key: String): String =
+    when (equalizerPreset(key)) {
+        EqualizerPreset.OFF -> tr(R.string.equalizer_off)
+        EqualizerPreset.FLAT -> tr(R.string.equalizer_flat)
+        EqualizerPreset.ROCK -> tr(R.string.equalizer_rock)
+        EqualizerPreset.POP -> tr(R.string.equalizer_pop)
+        EqualizerPreset.JAZZ -> tr(R.string.equalizer_jazz)
+        EqualizerPreset.BASS -> tr(R.string.equalizer_bass)
+        EqualizerPreset.VOCAL -> tr(R.string.equalizer_vocal)
+    }
+
+private fun formatPreamp(value: Float): String {
+    val snapped = (value.coerceIn(-12f, 12f) * 2f).roundToInt() / 2f
+    return if (snapped == snapped.toInt().toFloat()) snapped.toInt().toString()
+    else snapped.toString()
 }

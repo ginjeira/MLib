@@ -4,7 +4,7 @@
 
 > Historical inherited verification log. The old screenshots were moved to `screenshots/legacy/` because they showed the pre-MLib identity; current screenshots are pending in `screenshots/README.md`.
 >
-> **HISTÓRICO / HISTORICAL (05-12-2026).** Results below describe inherited Spotygram versions and formats (including format 3). They do not describe the current MLib build: version **0.1.45**, SQLite schema **13**, CloudSync wire format **6** (`mlib-sync/6`), installed package `pt.ginjeira.mlib` (debug `.dev`) and build state `MLIB_STATE`.
+> **HISTÓRICO / HISTORICAL (05-12-2026).** Results below describe inherited Spotygram versions and formats (including format 3). They do not describe the current MLib build: version **0.1.46**, SQLite schema **13**, CloudSync wire format **6** (`mlib-sync/6`), installed package `pt.ginjeira.mlib` (debug `.dev`) and build state `MLIB_STATE`.
 >
 > This page records observed behavior and its limits. A build does not establish
 account access, physical sound or responsiveness on another computer. Temporary
