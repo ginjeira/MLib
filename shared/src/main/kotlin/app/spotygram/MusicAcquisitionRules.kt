@@ -8,6 +8,26 @@ package app.spotygram
 internal data class ParsedMusicName(val artist: String, val title: String)
 
 internal object MusicAcquisitionRules {
+    /**
+     * ACQ-02: destination-only deduplication is the default. The audio the user
+     * asked for must exist in the destination, even when another source already
+     * has the same recording. Users can still opt into cross-source reuse.
+     */
+    const val DEFAULT_DEDUP_DESTINATION_ONLY = true
+
+    /**
+     * Chats whose tracks may be treated as existing copies. With destination-only
+     * dedup enabled, a recording found only in another source does not match, so
+     * the caller forwards a copy into the destination instead of reusing it.
+     */
+    fun dedupChats(
+        destinationOnly: Boolean,
+        destinationChatId: Long,
+        sourceIds: Collection<Long>,
+    ): Set<Long> =
+        if (destinationOnly) setOf(destinationChatId)
+        else (sourceIds + destinationChatId).toSet()
+
     fun parseResults(text: String): List<AcquisitionOption> {
         val results = mutableListOf<AcquisitionOption>()
         if (text.isEmpty()) return results
@@ -91,7 +111,7 @@ internal object MusicAcquisitionRules {
         if (by != null && by.groupValues[1].isNotEmpty() && by.groupValues[2].isNotEmpty()) {
             return ParsedMusicName(by.groupValues[2].trim(), by.groupValues[1].trim())
         }
-        return ParsedMusicName("Artista Desconhecido", clean.ifEmpty { raw })
+        return ParsedMusicName("", clean.ifEmpty { raw })
     }
 
     fun cleanCollectionTitle(rawName: String): String {
@@ -141,7 +161,6 @@ internal object MusicAcquisitionRules {
         val eArtist = cleanMusicString(existingArtist)
         if (cTitle == eTitle) {
             if (cArtist.isEmpty() || eArtist.isEmpty() ||
-                cArtist == "artista desconhecido" || eArtist == "artista desconhecido" ||
                 cArtist.contains(eArtist) || eArtist.contains(cArtist)
             ) return true
         }
@@ -178,7 +197,7 @@ internal object MusicAcquisitionRules {
                     prefixArtist.contains(normalizedArtist))
             ) {
                 clean = suffixTitle
-            } else if (normalizedArtist.isEmpty() || normalizedArtist == "artista desconhecido") {
+            } else if (normalizedArtist.isEmpty()) {
                 clean = suffixTitle
             }
         }
@@ -242,7 +261,6 @@ internal object MusicAcquisitionRules {
         val firstArt = cleanMusicString(firstArtist)
         val secondArt = cleanMusicString(secondArtist)
         val artistMatches = firstArt.isEmpty() || secondArt.isEmpty() ||
-            firstArt == "artista desconhecido" || secondArt == "artista desconhecido" ||
             firstArt == secondArt || firstArt.contains(secondArt) || secondArt.contains(firstArt)
         if (firstClean == secondClean && artistMatches) return true
         if ((firstClean.contains(secondClean) || secondClean.contains(firstClean)) &&

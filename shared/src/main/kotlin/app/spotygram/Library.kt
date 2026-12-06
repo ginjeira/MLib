@@ -128,6 +128,26 @@ class Library(private val platform: Platform) : AutoCloseable {
         ).use { it.moveToFirst() }
         if (!hasAlbums) {
             db.execSQL("CREATE TABLE albums(id TEXT PRIMARY KEY,title TEXT NOT NULL,artist TEXT NOT NULL,year TEXT NOT NULL DEFAULT '',cover_url TEXT NOT NULL DEFAULT '',genre TEXT NOT NULL DEFAULT '',auto_detected INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,account INTEGER NOT NULL DEFAULT 0)")
+        } else {
+            // MIG-01: an early schema could already contain `albums` before the
+            // account column existed. Add it (and backfill the current account
+            // recorded in sync_meta) instead of failing every album query.
+            val hasAccount = db.rawQuery("PRAGMA table_info(albums)", null).use { cursor ->
+                var found = false
+                while (cursor.moveToNext()) if (cursor.getString(1) == "account") found = true
+                found
+            }
+            if (!hasAccount) {
+                db.execSQL("ALTER TABLE albums ADD COLUMN account INTEGER NOT NULL DEFAULT 0")
+                val migrationAccount = runCatching {
+                    db.rawQuery("SELECT value FROM sync_meta WHERE key='account'", null).use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0).toLongOrNull() ?: 0L else 0L
+                    }
+                }.getOrDefault(0L)
+                if (migrationAccount != 0L) {
+                    db.execSQL("UPDATE albums SET account=?", arrayOf<Any>(migrationAccount))
+                }
+            }
         }
         db.execSQL("CREATE INDEX IF NOT EXISTS albums_title_artist ON albums(title,artist)")
 
@@ -205,6 +225,9 @@ class Library(private val platform: Platform) : AutoCloseable {
     }
 
     private fun onOpen(db: SqlDatabase) {
+        // MIG-01 safety net: even a database already stamped with the current
+        // user_version is repaired if an earlier albums table lacks `account`.
+        createAlbumStorage(db)
         sync.opened(db)
         // TDLib file IDs belong to one client lifetime, not to the persisted catalog.
         // Clear old bindings before any new audio/thumbnail completion can match them.
@@ -592,15 +615,34 @@ class Library(private val platform: Platform) : AutoCloseable {
                             }
                         }
                 val metadataOnly =
-                    "profile_user=? AND liked=0 AND path='' AND id NOT IN(SELECT track FROM playlist_tracks) AND id NOT IN(SELECT track FROM downloads) AND id NOT IN(SELECT track FROM playback_progress)"
+                    "profile_user=? AND liked=0 AND path='' AND id NOT IN(SELECT track FROM playlist_tracks) AND id NOT IN(SELECT track FROM album_tracks) AND id NOT IN(SELECT track FROM downloads) AND id NOT IN(SELECT track FROM playback_progress)"
+                val values = linkedMapOf<String, Any?>()
                 for (id in old) {
+                    val gone = mutableListOf<String>()
                     rawQuery("SELECT id FROM tracks WHERE $metadataOnly", arrayOf(id.toString()))
                         .use { c ->
-                            while (c.moveToNext()) removed += c.getString(0)
+                            while (c.moveToNext()) gone += c.getString(0)
                         }
+                    for (track in gone) {
+                        rawQuery(
+                                "SELECT album_id FROM album_tracks WHERE track=?",
+                                arrayOf(track),
+                            )
+                            .use { c ->
+                                while (c.moveToNext())
+                                    values["album/${c.getString(0)}/member/$track"] = false
+                            }
+                        delete("album_tracks", "track=?", arrayOf(track))
+                        sync.descriptor(this, track)?.let {
+                            values["track/$track"] = it.put("deleted", true)
+                        }
+                        values["favorite/$track"] = false
+                    }
+                    removed += gone
                     delete("tracks", metadataOnly, arrayOf(id.toString()))
                     execSQL("UPDATE profiles SET loaded_at=0 WHERE id=?", arrayOf(id))
                 }
+                if (values.isNotEmpty()) sync.edit(this, values)
             }
             if (removed.isNotEmpty()) reload()
             removed
@@ -775,6 +817,25 @@ class Library(private val platform: Platform) : AutoCloseable {
             id
         }
 
+    private fun albumMetadata(db: SqlDatabase, id: String): JSONObject? =
+        db.rawQuery(
+                "SELECT title,artist,year,cover_url,genre,auto_detected,created_at,updated_at FROM albums WHERE id=?",
+                arrayOf(id),
+            )
+            .use { c ->
+                if (!c.moveToFirst()) null
+                else
+                    JSONObject()
+                        .put("title", c.getString(0))
+                        .put("artist", c.getString(1))
+                        .put("year", c.getString(2))
+                        .put("cover", c.getString(3))
+                        .put("genre", c.getString(4))
+                        .put("auto", c.getInt(5) == 1)
+                        .put("created", c.getLong(6))
+                        .put("updated", c.getLong(7))
+            }
+
     suspend fun createOrUpdateAlbum(
         title: String,
         artist: String,
@@ -837,10 +898,7 @@ class Library(private val platform: Platform) : AutoCloseable {
             val ids = rawQuery("SELECT track FROM album_tracks WHERE album_id=? ORDER BY position", arrayOf(albumId)).use { c ->
                 buildList { while (c.moveToNext()) add(c.getString(0)) }
             }
-            val metadata = JSONObject().put("title",title.trim()).put("artist",artist.trim())
-                .put("year",year).put("cover",coverUrl).put("genre",genre)
-                .put("auto",isAutoDetected).put("created",if (existing == null) now else rawQuery("SELECT created_at FROM albums WHERE id=?", arrayOf(albumId)).use { it.moveToFirst(); it.getLong(0) })
-                .put("updated",now)
+            val metadata = checkNotNull(albumMetadata(this, albumId))
             val values = linkedMapOf<String,Any?>("album/$albumId/metadata" to metadata,"album/$albumId/order" to JSONArray(ids))
             ids.forEach { values["album/$albumId/member/$it"] = true }
             sync.references(this, ids, values)
@@ -861,18 +919,15 @@ class Library(private val platform: Platform) : AutoCloseable {
     ) = withContext(Dispatchers.IO) {
         require(title.isNotBlank() && artist.isNotBlank())
         writableDatabase.transaction {
-            val created = rawQuery("SELECT created_at FROM albums WHERE id=? AND account=?", arrayOf(id,sync.account.toString())).use { c ->
+            rawQuery("SELECT id FROM albums WHERE id=? AND account=?", arrayOf(id,sync.account.toString())).use { c ->
                 check(c.moveToFirst())
-                c.getLong(0)
             }
             val updated = System.currentTimeMillis()
             execSQL(
-                "UPDATE albums SET title=?,artist=?,year=?,cover_url=?,genre=?,updated_at=? WHERE id=? AND account=?",
-                arrayOf<Any>(title.trim(),artist.trim(),year.trim(),coverUrl.trim(),genre.trim(),updated,id,sync.account),
+                "UPDATE albums SET title=?,artist=?,year=CASE WHEN ?='' THEN year ELSE ? END,cover_url=CASE WHEN ?='' THEN cover_url ELSE ? END,genre=CASE WHEN ?='' THEN genre ELSE ? END,updated_at=? WHERE id=? AND account=?",
+                arrayOf<Any>(title.trim(),artist.trim(),year.trim(),year.trim(),coverUrl.trim(),coverUrl.trim(),genre.trim(),genre.trim(),updated,id,sync.account),
             )
-            val metadata = JSONObject().put("title",title.trim()).put("artist",artist.trim())
-                .put("year",year.trim()).put("cover",coverUrl.trim()).put("genre",genre.trim())
-                .put("auto",false).put("created",created).put("updated",updated)
+            val metadata = checkNotNull(albumMetadata(this, id))
             sync.edit(this,mapOf("album/$id/metadata" to metadata))
         }
         reload()
@@ -918,19 +973,23 @@ class Library(private val platform: Platform) : AutoCloseable {
             // when albums are created. Fuzzy title matching and track-overlap heuristics can
             // silently merge distinct editions ("Greatest Hits" and "Greatest Hits 2"), so they
             // are deliberately not used for destructive cleanup.
+            // LIB-01: compatibility is pairwise and must hold for every cluster member. The year
+            // is compared exactly, so a missing year forms its own group and can never bridge
+            // distinct editions (for example 1998 -> blank -> 2024).
+            fun compatible(candidate: Album, existing: Album): Boolean {
+                val candidateTitle = normalizeAlbumText(candidate.title)
+                val candidateArtist = normalizeAlbumText(candidate.artist)
+                return candidateTitle.isNotBlank() &&
+                    candidateArtist.isNotBlank() &&
+                    candidateArtist == normalizeAlbumText(existing.artist) &&
+                    candidateTitle == normalizeAlbumText(existing.title) &&
+                    candidate.year == existing.year
+            }
             val clusters = mutableListOf<MutableList<Album>>()
             val trackCache = rows.associate { it.id to albumTracks(it.id) }
             for (album in rows) {
-                val normalizedTitle = normalizeAlbumText(album.title)
-                val normalizedArtist = normalizeAlbumText(album.artist)
                 val candidate = clusters.firstOrNull { cluster ->
-                    cluster.any { existing ->
-                        normalizedTitle.isNotBlank() &&
-                            normalizedArtist.isNotBlank() &&
-                            normalizedArtist == normalizeAlbumText(existing.artist) &&
-                            normalizedTitle == normalizeAlbumText(existing.title) &&
-                            (album.year.isBlank() || existing.year.isBlank() || album.year == existing.year)
-                    }
+                    cluster.all { compatible(album, it) }
                 }
                 if (candidate == null) clusters += mutableListOf(album) else candidate += album
             }
@@ -1275,6 +1334,23 @@ class Library(private val platform: Platform) : AutoCloseable {
                             if (keeperId in present) values["album/$albumId/member/$keeperId"] = true
                         }
                     }
+                val placeholders = ids.joinToString(",") { "?" }
+                execSQL(
+                    "INSERT OR IGNORE INTO downloads(track,position) SELECT ?,position FROM downloads WHERE track IN($placeholders) ORDER BY position LIMIT 1",
+                    (listOf<Any?>(keeperId) + ids).toTypedArray(),
+                )
+                execSQL(
+                    "DELETE FROM downloads WHERE track IN($placeholders)",
+                    ids.toTypedArray(),
+                )
+                execSQL(
+                    "INSERT OR IGNORE INTO playback_progress(track,position,duration,file_key,size) SELECT ?,position,duration,file_key,size FROM playback_progress WHERE track IN($placeholders) ORDER BY position DESC LIMIT 1",
+                    (listOf<Any?>(keeperId) + ids).toTypedArray(),
+                )
+                execSQL(
+                    "DELETE FROM playback_progress WHERE track IN($placeholders)",
+                    ids.toTypedArray(),
+                )
                 for (id in ids) {
                     sync.descriptor(this, id)?.let { values["track/$id"] = it.put("deleted", true) }
                     values["favorite/$id"] = false
@@ -1292,8 +1368,11 @@ class Library(private val platform: Platform) : AutoCloseable {
             if (merged > 0) reload()
             merged
         }
-    /** Local, secret-free library snapshot for diagnostics or backup. */
-    fun exportJson(): String {
+    /**
+     * Local library snapshot for backup/diagnostics. Paths, file keys and Telegram chat/message
+     * references are omitted by default; [includeDiagnostics] is an explicit opt-in.
+     */
+    fun exportJson(includeDiagnostics: Boolean = false): String {
         val state = state.value
         val tracks =
             JSONArray().apply {
@@ -1313,10 +1392,14 @@ class Library(private val platform: Platform) : AutoCloseable {
                                 .put("available", track.available)
                                 .put("temporary", track.temporary)
                                 .put("imported", track.imported)
-                                .put("chat", track.chatId)
-                                .put("message", track.messageId)
-                                .put("file_key", track.fileKey)
-                                .put("path", track.path)
+                                .apply {
+                                    if (includeDiagnostics) {
+                                        put("chat", track.chatId)
+                                        put("message", track.messageId)
+                                        put("file_key", track.fileKey)
+                                        put("path", track.path)
+                                    }
+                                }
                         )
                     }
             }
@@ -1330,7 +1413,9 @@ class Library(private val platform: Platform) : AutoCloseable {
                             .put("artist", album.artist)
                             .put("year", album.year)
                             .put("genre", album.genre)
-                            .put("cover", album.coverUrl)
+                            .apply {
+                                if (includeDiagnostics) put("cover", album.coverUrl)
+                            }
                             .put("tracks", JSONArray(album.tracks))
                     )
                 }
@@ -1343,7 +1428,9 @@ class Library(private val platform: Platform) : AutoCloseable {
                             .put("id", playlist.id)
                             .put("name", playlist.name)
                             .put("description", playlist.description)
-                            .put("cover", playlist.coverUrl)
+                            .apply {
+                                if (includeDiagnostics) put("cover", playlist.coverUrl)
+                            }
                             .put("tracks", JSONArray(playlist.tracks))
                     )
                 }
@@ -1368,6 +1455,16 @@ class Library(private val platform: Platform) : AutoCloseable {
             .put("sources", sources)
             .toString(2)
     }
+
+    /** Generates and writes the export on a background dispatcher, then returns the file. */
+    suspend fun exportFile(): File =
+        withContext(Dispatchers.IO) {
+            val directory = File(platform.cacheDir, "exports").apply { mkdirs() }
+            val file = File(directory, "mlib-library-${System.currentTimeMillis()}.json")
+            file.writeText(exportJson())
+            file
+        }
+
     suspend fun removeFromPlaylist(playlist: Long, track: String) =
         removeFromPlaylist(playlist, listOf(track))
 
@@ -1383,7 +1480,12 @@ class Library(private val platform: Platform) : AutoCloseable {
                     )
                 }
                 execSQL("UPDATE playlists SET updated_at=? WHERE id=?", arrayOf<Any>(System.currentTimeMillis(), playlist))
-                sync.edit(this, tracks.associate { "playlist/$uid/member/$it" to false })
+                val remaining = sync.playlistTracks(this, playlist)
+                val values = linkedMapOf<String, Any?>(
+                    "playlist/$uid/order" to JSONArray(remaining)
+                )
+                for (track in tracks) values["playlist/$uid/member/$track"] = false
+                sync.edit(this, values)
             }
             reload()
         }

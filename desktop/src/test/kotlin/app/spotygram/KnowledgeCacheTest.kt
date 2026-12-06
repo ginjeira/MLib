@@ -1,8 +1,12 @@
 package app.spotygram
 
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class KnowledgeCacheTest {
@@ -71,4 +75,68 @@ class KnowledgeCacheTest {
         cache.put("a|x", KnowledgeInfo(summary = "", sourceNames = "", sourceUrl = ""))
         assertNull(cache.get("a|x"))
     }
+    @Test
+    fun serializedCacheIsBoundedByBytesAsWellAsEntries() {
+        val file = tempFile()
+        val cache = KnowledgeCache(file, maxEntries = 100, maxBytes = 900)
+        repeat(12) { index ->
+            cache.put(
+                "artist-$index|album-$index",
+                info.copy(summary = "summary-$index ".repeat(40)),
+                now = index.toLong() + 1,
+            )
+            assertTrue("cache file must stay bounded", file.length() <= 900L)
+        }
+        assertTrue(file.length() > 0L)
+    }
+
+    @Test
+    fun longSummariesAreCappedBeforeTheyAreStored() {
+        val file = tempFile()
+        val cache = KnowledgeCache(file)
+        cache.put("a|x", info.copy(summary = "x".repeat(KnowledgeCache.MAX_SUMMARY_CHARS * 3)))
+        val restored = cache.get("a|x")!!
+        assertEquals(KnowledgeCache.MAX_SUMMARY_CHARS, restored.summary.length)
+    }
+
+    @Test
+    fun writesAtomicallyAndLeavesNoTemporaryFiles() {
+        val file = tempFile()
+        val cache = KnowledgeCache(file)
+        cache.put("a|x", info, now = 1)
+        cache.put("b|y", info, now = 2)
+        val leftovers = file.parentFile.listFiles().orEmpty().filter {
+            it.name.startsWith(".${file.name}-") && it.name.endsWith(".tmp")
+        }
+        assertTrue(leftovers.isEmpty())
+        assertEquals(info, cache.get("b|y", now = 2))
+    }
+
+    @Test
+    fun negativeCacheExpiresAndIsBounded() {
+        val misses = KnowledgeMissCache(ttlMillis = 1_000, maxEntries = 2)
+        misses.put("a", now = 10_000)
+        assertTrue(misses.contains("a", now = 10_500))
+        assertTrue(!misses.contains("a", now = 12_000))
+        misses.put("b", now = 20_000)
+        misses.put("c", now = 20_001)
+        assertEquals(2, misses.size())
+        assertTrue(!misses.contains("a", now = 20_002))
+    }
+
+    @Test
+    fun boundedReaderRefusesResponsesAboveTheLimit() {
+        val bytes = ByteArray(32) { it.toByte() }
+        assertEquals(
+            bytes.toList(),
+            readBounded(ByteArrayInputStream(bytes), maxBytes = bytes.size).toList(),
+        )
+        try {
+            readBounded(ByteArrayInputStream(bytes), maxBytes = bytes.size - 1)
+            fail("An oversized response must be refused")
+        } catch (_: IOException) {
+            // Expected: the limit is enforced while reading, before a full allocation.
+        }
+    }
+
 }

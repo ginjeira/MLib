@@ -9,6 +9,7 @@ import java.nio.file.FileVisitResult
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.KeyFactory
 import java.security.MessageDigest
+import java.security.PublicKey
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
@@ -48,7 +49,13 @@ object SignedBundle {
         require(target.startsWith(base) && target != base)
         return target
     }
-    fun extract(archive: File, directory: File, version: String, target: String): File {
+    fun extract(
+        archive: File,
+        directory: File,
+        version: String,
+        target: String,
+        publicKey: PublicKey? = null,
+    ): File {
         remove(directory)
         check(directory.mkdirs())
         val seen = mutableSetOf<String>()
@@ -111,17 +118,23 @@ object SignedBundle {
                 Files.createDirectories(to.parent)
                 Files.copy(from, to)
             }
-            val root = verify(directory, version, target, links)
+            val root = verify(directory, version, target, links, publicKey)
             return root
         } catch (error: Throwable) { remove(directory); throw error }
     }
 
-    fun verify(directory: File, version: String, target: String, pendingLinks: Map<String, String>? = null): File {
+    fun verify(
+        directory: File,
+        version: String,
+        target: String,
+        pendingLinks: Map<String, String>? = null,
+        publicKey: PublicKey? = null,
+    ): File {
         val metadata = File(directory, MANIFEST)
         val signed = File(directory, SIGNATURE)
         require(metadata.length() in 1..1_048_576 && signed.length() == 64L)
         val bytes = metadata.readBytes()
-        verifySignature(bytes, signed.readBytes())
+        verifySignature(bytes, signed.readBytes(), publicKey)
         val manifest = JSONObject(bytes.toString(Charsets.UTF_8))
         require(manifest.getInt("format") == 1 && manifest.getString("application") == "app.spotygram" &&
             manifest.getString("version") == version && manifest.getString("target") == target)
@@ -183,18 +196,27 @@ object SignedBundle {
         }
         return hash.digest().joinToString("") { "%02x".format(it) }
     }
-    fun verifySignature(bytes: ByteArray, signature: ByteArray) {
+    fun verifySignature(bytes: ByteArray, signature: ByteArray, publicKey: PublicKey? = null) {
         require(signature.size == 64)
-        // Desktop packaging is disabled. The inherited Spotygram key was removed so a stale
-        // build cannot accept a bundle signed by the old identity. Provision a new MLib key
-        // together with the migrated updater/manifest before re-enabling desktop releases.
+        val key = publicKey ?: updateKey()
+        require(Signature.getInstance("Ed25519").run { initVerify(key); update(bytes); verify(signature) }) {
+            "Bundle signature is not valid for the MLib update key."
+        }
+    }
+
+    /**
+     * Desktop packaging is disabled. The inherited Spotygram key was removed so a stale
+     * build cannot accept a bundle signed by the old identity. Provision a new MLib key
+     * together with the migrated updater/manifest before re-enabling desktop releases.
+     */
+    private fun updateKey(): PublicKey {
         val publicText =
             checkNotNull(javaClass.classLoader.getResourceAsStream("update-key.pub")) {
                 "Desktop updates are disabled: no MLib update signing key is provisioned."
             }
                 .bufferedReader().use { it.readText() }.lineSequence()
                 .filterNot { it.startsWith("-----") }.joinToString("")
-        val key = KeyFactory.getInstance("Ed25519").generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(publicText)))
-        require(Signature.getInstance("Ed25519").run { initVerify(key); update(bytes); verify(signature) })
+        return KeyFactory.getInstance("Ed25519")
+            .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(publicText)))
     }
 }

@@ -8,8 +8,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
@@ -22,6 +25,32 @@ import org.json.JSONObject
  */
 fun telegramOnline(state: String): Boolean =
     state.isEmpty() || state == "connectionStateUpdating"
+
+/**
+ * Durable completion queue: the bounded `updates` channel may drop an event under load,
+ * but a completed file remains here until its consumer acknowledges it.
+ */
+internal class FileCompletionQueue {
+    private val pending = MutableStateFlow<Map<Int, String>>(emptyMap())
+    val state: StateFlow<Map<Int, String>> = pending.asStateFlow()
+
+    fun offer(id: Int, path: String) {
+        pending.update { it + (id to path) }
+    }
+
+    fun take(id: Int, path: String? = null): Boolean {
+        while (true) {
+            val current = pending.value
+            val stored = current[id] ?: return false
+            if (path != null && stored != path) return false
+            if (pending.compareAndSet(current, current - id)) return true
+        }
+    }
+
+    fun clear() {
+        pending.value = emptyMap()
+    }
+}
 
 class Telegram(
     private val platform: Platform,
@@ -38,7 +67,15 @@ class Telegram(
     val recipientRevision = MutableStateFlow(0L)
     val chatFolders = MutableStateFlow<List<ShareFolder>>(emptyList())
     val fileRevision = MutableStateFlow(0L)
-    val updates = Channel<JSONObject>(Channel.UNLIMITED)
+    // ACQ-05: acquisitions can produce thousands of audio updates while the UI
+    // library writer is busy. Bound the queue and drop the oldest events instead
+    // of growing without limit. Authentication, initialisation and connection
+    // state travel on StateFlows, never on this channel; chat/message state is
+    // reconciled by library reloads and history scans, so a dropped incremental
+    // event cannot break login or startup.
+    val updates =
+        Channel<JSONObject>(capacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    internal val fileCompletions = FileCompletionQueue()
     val cloudUpdates = Channel<Unit>(Channel.CONFLATED)
     val storageChats: MutableSet<Long> = ConcurrentHashMap.newKeySet()
     val channelChats: MutableSet<Long> = ConcurrentHashMap.newKeySet()
@@ -619,8 +656,11 @@ class Telegram(
             )
         val previous = files.put(f.id, f)
         fileRevision.value = sequence.incrementAndGet()
-        if (f.complete && previous?.complete != true)
+        if (f.complete && previous?.complete != true) {
+            // Keep completion state outside the bounded channel so load cannot lose it.
+            fileCompletions.offer(f.id, f.path)
             updates.trySend(json("spotygramFileComplete", "id" to f.id, "path" to f.path))
+        }
     }
 
     suspend fun download(id: Int, offset: Long = 0, priority: Int = 16) =

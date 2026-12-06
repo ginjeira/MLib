@@ -3,8 +3,10 @@ package app.spotygram
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
+import android.os.Process
 import androidx.media3.common.C
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -12,6 +14,7 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommands
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -52,10 +55,32 @@ class PlaybackService : MediaLibraryService() {
                 "com.android.bluetooth",
                 "com.google.android.bluetooth",
             )
+
+        /** Transport-only commands for trusted controllers outside the explicit allowlist. */
+        private val LIMITED_PLAYER_COMMANDS =
+            Player.Commands.Builder()
+                .add(Player.COMMAND_PLAY_PAUSE)
+                .add(Player.COMMAND_PREPARE)
+                .add(Player.COMMAND_STOP)
+                .add(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
+                .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_NEXT)
+                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .build()
+        private val LIMITED_SESSION_COMMANDS = SessionCommands.Builder().build()
+
+        private const val MAX_PAGE = 10_000
+        private const val MAX_PAGE_SIZE = 200
+        private const val MAX_ITEM_ARTWORK_BYTES = 512 * 1024
+        private const val MAX_RESPONSE_ARTWORK_BYTES = 768 * 1024
+        private const val MAX_ARTWORK_URI_CHARS = 4 * 1024
     }
 
     override fun onCreate() {
         super.onCreate()
+        AutoLibrary.allowedLocalRoots = listOf(app.filesDir, app.cacheDir)
         setMediaNotificationProvider(DefaultMediaNotificationProvider(this).apply {
             setSmallIcon(R.drawable.ic_notification)
         })
@@ -80,15 +105,16 @@ class PlaybackService : MediaLibraryService() {
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
             ): MediaSession.ConnectionResult {
-                val allowed =
-                    controller.isTrusted ||
-                        controller.packageName == packageName ||
-                        controller.packageName in TRUSTED_CONTROLLER_PACKAGES
-                return if (allowed) {
-                    MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
-                } else {
-                    MediaSession.ConnectionResult.reject()
+                if (fullAccess(controller)) {
+                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
                 }
+                if (controller.isTrusted) {
+                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                        .setAvailableSessionCommands(LIMITED_SESSION_COMMANDS)
+                        .setAvailablePlayerCommands(LIMITED_PLAYER_COMMANDS)
+                        .build()
+                }
+                return MediaSession.ConnectionResult.reject()
             }
 
             override fun onGetLibraryRoot(
@@ -111,9 +137,7 @@ class PlaybackService : MediaLibraryService() {
                 val children =
                     AutoLibrary.children(parentId, app.library.state.value, labels())
                 rememberBrowse(children)
-                val start = (page * pageSize).coerceAtMost(children.size)
-                val end = (start + pageSize).coerceAtMost(children.size)
-                val pageItems = children.subList(start, end).map(::toMediaItem)
+                val pageItems = pageMediaItems(children, page, pageSize)
                 return Futures.immediateFuture(
                     LibraryResult.ofItemList(ImmutableList.copyOf(pageItems), params)
                 )
@@ -126,7 +150,8 @@ class PlaybackService : MediaLibraryService() {
             ): ListenableFuture<LibraryResult<androidx.media3.common.MediaItem>> {
                 val node = AutoLibrary.item(mediaId, app.library.state.value, labels())
                 return Futures.immediateFuture(
-                    if (node != null) LibraryResult.ofItem(toMediaItem(node), null)
+                    if (node != null)
+                        LibraryResult.ofItem(toMediaItem(node, cappedArtwork(node)), null)
                     else LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
                 )
             }
@@ -152,9 +177,7 @@ class PlaybackService : MediaLibraryService() {
             ): ListenableFuture<LibraryResult<ImmutableList<androidx.media3.common.MediaItem>>> {
                 val results = AutoLibrary.search(query, app.library.state.value)
                 rememberBrowse(results)
-                val start = (page * pageSize).coerceAtMost(results.size)
-                val end = (start + pageSize).coerceAtMost(results.size)
-                val pageItems = results.subList(start, end).map(::toMediaItem)
+                val pageItems = pageMediaItems(results, page, pageSize)
                 return Futures.immediateFuture(
                     LibraryResult.ofItemList(ImmutableList.copyOf(pageItems), params)
                 )
@@ -230,7 +253,15 @@ class PlaybackService : MediaLibraryService() {
                 )
             )
             .build()
-        queue = PlaybackQueue(app, AndroidPlayer(player))
+        queue =
+            PlaybackQueue(
+                app,
+                AndroidPlayer(
+                    player,
+                    listOf(app.filesDir, app.cacheDir),
+                    "$packageName.updates",
+                ),
+            )
 
         libraryObserver = app.scope.launch {
             app.library.state.collect {
@@ -336,7 +367,37 @@ class PlaybackService : MediaLibraryService() {
             recent = tr(R.string.recently_added),
         )
 
-    private fun toMediaItem(node: AutoNode): androidx.media3.common.MediaItem {
+    private fun pageMediaItems(
+        nodes: List<AutoNode>,
+        page: Int,
+        pageSize: Int,
+    ): List<androidx.media3.common.MediaItem> {
+        val safePage = page.coerceIn(0, MAX_PAGE)
+        val safeSize = pageSize.coerceIn(1, MAX_PAGE_SIZE)
+        val start = (safePage.toLong() * safeSize).coerceAtMost(nodes.size.toLong()).toInt()
+        val end = (start.toLong() + safeSize).coerceAtMost(nodes.size.toLong()).toInt()
+        var artworkBudget = MAX_RESPONSE_ARTWORK_BYTES
+        return nodes.subList(start, end).map { node ->
+            val data = node.artworkData?.takeIf { it.size <= minOf(MAX_ITEM_ARTWORK_BYTES, artworkBudget) }
+            if (data != null) artworkBudget -= data.size
+            toMediaItem(node, data)
+        }
+    }
+
+    private fun cappedArtwork(node: AutoNode): ByteArray? =
+        node.artworkData?.takeIf { it.size <= MAX_ITEM_ARTWORK_BYTES }
+
+    private fun safeArtworkUri(url: String): Uri? =
+        when {
+            url.startsWith("https://") || url.startsWith("http://") ->
+                url.takeIf { it.length <= MAX_ARTWORK_URI_CHARS }?.let(Uri::parse)
+            else -> null
+        }
+
+    private fun toMediaItem(
+        node: AutoNode,
+        artworkData: ByteArray? = node.artworkData,
+    ): androidx.media3.common.MediaItem {
         val metadata =
             MediaMetadata.Builder()
                 .setTitle(node.title)
@@ -344,9 +405,11 @@ class PlaybackService : MediaLibraryService() {
                 .setAlbumTitle(node.album.takeIf { it.isNotBlank() })
                 .setIsBrowsable(!node.playable)
                 .setIsPlayable(node.playable)
+        val artworkUri = safeArtworkUri(node.artworkUrl)
         when {
-            node.artworkData != null -> metadata.setArtworkData(node.artworkData)
-            node.artworkUrl.isNotBlank() -> metadata.setArtworkUri(Uri.parse(node.artworkUrl))
+            artworkUri != null -> metadata.setArtworkUri(artworkUri)
+            artworkData != null && artworkData.size <= MAX_ITEM_ARTWORK_BYTES ->
+                metadata.setArtworkData(artworkData)
         }
         val builder =
             androidx.media3.common.MediaItem.Builder()
@@ -359,12 +422,23 @@ class PlaybackService : MediaLibraryService() {
         return builder.build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
+    private fun fullAccess(controller: MediaSession.ControllerInfo): Boolean =
+        controller.packageName == packageName ||
+            controller.uid == Process.myUid() ||
+            controller.uid == Process.SYSTEM_UID ||
+            controller.packageName in TRUSTED_CONTROLLER_PACKAGES
+
+    private fun mayConnect(controller: MediaSession.ControllerInfo): Boolean =
+        fullAccess(controller) || controller.isTrusted
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) =
+        if (mayConnect(controllerInfo)) session else null
 
     override fun onDestroy() {
         libraryObserver?.cancel()
         session.release()
         queue.close()
+        AutoLibrary.clearArtworkCache()
         super.onDestroy()
     }
 }

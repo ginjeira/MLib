@@ -7,6 +7,9 @@ import java.util.Locale
 
 /** Environment-driven configuration for the headless MLib server. */
 class ServerConfig {
+    private fun setting(property: String, environment: String): String? =
+        System.getProperty(property) ?: System.getenv(environment)?.takeIf { it.isNotBlank() }
+
     val dataDir: File =
         (System.getProperty("mlib.server.data")
             ?: System.getenv("MLIB_SERVER_DATA")
@@ -16,15 +19,81 @@ class ServerConfig {
     val cacheDir = File(dataDir, "cache")
     val nativeDir: String? =
         System.getProperty("spotygram.native.dir") ?: System.getenv("MLIB_NATIVE_DIR")
-    val port: Int = (System.getenv("MLIB_SERVER_PORT") ?: "8080").toIntOrNull() ?: 8080
-    val host: String = System.getenv("MLIB_SERVER_HOST") ?: "0.0.0.0"
-    /** Service token for Wave 1; replaced by accounts in Wave 2. */
-    val streamToken: String? =
-        System.getenv("MLIB_STREAM_TOKEN")?.takeIf { it.isNotBlank() }
+    val port: Int =
+        (setting("mlib.server.port", "MLIB_SERVER_PORT") ?: "8080")
+            .toIntOrNull()
+            ?.coerceIn(0, 65_535) ?: 8080
+
+    /** "Safe by default": plain HTTP is bound to loopback unless explicitly widened. */
+    val host: String = setting("mlib.server.host", "MLIB_SERVER_HOST") ?: "127.0.0.1"
+
+    /** Service token for Wave 1; replaced by accounts in Wave 2. Never null. */
+    val streamToken: String by lazy { resolveStreamToken() }
+
+    /**
+     * True only when this process milled a fresh token. Callers may print it
+     * once; environment-provided or reused tokens are never echoed.
+     */
+    @Volatile
+    var generatedStreamToken: Boolean = false
+        private set
+
     val cacheTtlMillis: Long =
         ((System.getenv("MLIB_CACHE_TTL_MINUTES") ?: "10").toLongOrNull() ?: 10L) * 60_000L
     val cacheMaxBytes: Long =
         ((System.getenv("MLIB_CACHE_MAX_MB") ?: "5000").toLongOrNull() ?: 5_000L) * 1_048_576L
+
+    /** How long one stream request may wait for a TDLib download. */
+    val downloadTimeoutMillis: Long =
+        ((setting("mlib.download.timeout.seconds", "MLIB_DOWNLOAD_TIMEOUT_SECONDS") ?: "120")
+            .toLongOrNull() ?: 120L)
+            .coerceIn(1L, 3_600L) * 1_000L
+    val maxConcurrentDownloads: Int =
+        (setting("mlib.downloads.max", "MLIB_MAX_DOWNLOADS")?.toIntOrNull() ?: 2)
+            .coerceIn(1, 32)
+    val maxConcurrentStreams: Int =
+        (setting("mlib.streams.max", "MLIB_MAX_STREAMS")?.toIntOrNull() ?: 8)
+            .coerceIn(1, 64)
+    val httpThreads: Int =
+        (setting("mlib.http.threads", "MLIB_HTTP_THREADS")?.toIntOrNull() ?: 8)
+            .coerceIn(4, 64)
+        .coerceAtLeast(maxConcurrentStreams + 1)
+
+    /**
+     * Bounds for the JDK HTTP server (`sun.net.httpserver.maxReqTime` /
+     * `maxRspTime`). They stop a slow request or reader from holding a worker
+     * and stream slot forever. Defaults: 30s to receive a request, 300s to
+     * send a response; override with MLIB_HTTP_MAX_REQ_SECONDS /
+     * MLIB_HTTP_MAX_RSP_SECONDS (or the matching system properties).
+     */
+    val httpMaxRequestSeconds: Int =
+        (setting("mlib.http.maxreq.seconds", "MLIB_HTTP_MAX_REQ_SECONDS")
+            ?: System.getProperty("sun.net.httpserver.maxReqTime")
+            ?: "30")
+            .toIntOrNull()
+            ?.coerceIn(1, 3_600) ?: 30
+    val httpMaxResponseSeconds: Int =
+        (setting("mlib.http.maxrsp.seconds", "MLIB_HTTP_MAX_RSP_SECONDS")
+            ?: System.getProperty("sun.net.httpserver.maxRspTime")
+            ?: "300")
+            .toIntOrNull()
+            ?.coerceIn(1, 3_600) ?: 300
+
+    /** Local media roots. Track paths outside these roots are never served. */
+    val mediaRoots: List<File> =
+        buildList {
+            add(dataDir)
+            val configured =
+                System.getProperty("mlib.media.roots")
+                    ?: System.getenv("MLIB_MEDIA_ROOTS")
+            configured
+                ?.split(File.pathSeparatorChar)
+                ?.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+                ?.forEach { add(File(it)) }
+        }
+            .mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+            .distinct()
+
     val telegramEnabled: Boolean =
         (System.getenv("MLIB_TELEGRAM_ENABLED") ?: "1") != "0"
     val consoleLogin: Boolean =
@@ -41,6 +110,11 @@ class ServerConfig {
             else -> Locale.getDefault()
         }
 
+    init {
+        FileSecurity.ensureDirectory(dataDir)
+        FileSecurity.ensureDirectory(cacheDir)
+    }
+
     private fun defaultDataDirectory(): String = when {
         System.getProperty("os.name").startsWith("Windows") ->
             File(System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "MLibServer").absolutePath
@@ -50,31 +124,124 @@ class ServerConfig {
             File(System.getenv("XDG_DATA_HOME") ?: "${System.getProperty("user.home")}/.local/share", "mlib-server").absolutePath
     }
 
-    /** TDLib database key: env override, data file, or a new 32-byte base64 secret. */
+    /**
+     * TDLib database key: env override, an existing private file, or a new
+     * 32-byte key created atomically. A malformed key always fails closed.
+     */
     fun databaseKey(): String {
-        val provided = System.getenv("MLIB_TDLIB_KEY")?.takeIf { it.isNotBlank() }
+        val provided =
+            System.getProperty("mlib.tdlib.key")?.takeIf { it.isNotBlank() }
+                ?: System.getenv("MLIB_TDLIB_KEY")?.takeIf { it.isNotBlank() }
         if (provided != null) {
-            require(Base64.getDecoder().decode(provided).size == 32) {
-                "MLIB_TDLIB_KEY must be a base64-encoded 32-byte key"
-            }
+            validateDatabaseKey(provided, "mlib.tdlib.key/MLIB_TDLIB_KEY")
             return provided
         }
         val file = File(dataDir, "tdlib.key")
-        if (file.isFile) {
-            val stored = file.readText().trim()
-            require(Base64.getDecoder().decode(stored).size == 32) {
-                "tdlib.key must contain a base64-encoded 32-byte key"
+        synchronized(keyLock) {
+            if (file.isFile) {
+                val stored = readKeyFile(file, "tdlib.key")
+                validateDatabaseKey(stored, "tdlib.key")
+                FileSecurity.setPrivateFile(file)
+                return stored
             }
+            val encoded = newDatabaseKey()
+            if (FileSecurity.createExclusive(file, encoded.toByteArray(Charsets.UTF_8))) {
+                FileSecurity.syncDirectory(dataDir)
+                return encoded
+            }
+            val stored = readKeyFile(file, "tdlib.key")
+            validateDatabaseKey(stored, "tdlib.key")
+            FileSecurity.setPrivateFile(file)
             return stored
         }
+    }
+
+    private val keyLock = Any()
+
+    private fun newDatabaseKey(): String {
         val secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val encoded = Base64.getEncoder().encodeToString(secret)
-        file.parentFile.mkdirs()
-        file.writeText(encoded)
-        file.setReadable(false, false)
-        file.setReadable(true, true)
-        file.setWritable(false, false)
-        file.setWritable(true, true)
-        return encoded
+        return Base64.getEncoder().encodeToString(secret)
+    }
+
+    private fun validateDatabaseKey(value: String, label: String) {
+        val decoded =
+            try {
+                Base64.getDecoder().decode(value)
+            } catch (_: IllegalArgumentException) {
+                throw IllegalStateException("$label must be a base64-encoded 32-byte key")
+            }
+        if (decoded.size != 32) {
+            throw IllegalStateException("$label must be a base64-encoded 32-byte key")
+        }
+    }
+
+    private fun resolveStreamToken(): String {
+        val provided =
+            System.getProperty("mlib.stream.token")
+                ?: System.getenv("MLIB_STREAM_TOKEN")?.takeIf { it.isNotBlank() }
+        if (provided != null) {
+            require(provided.isNotBlank()) { "MLIB_STREAM_TOKEN must not be blank" }
+            return provided
+        }
+        val file = File(dataDir, "stream-token")
+        if (file.isFile) {
+            val token = readTokenFile(file, "stream-token")
+            FileSecurity.setPrivateFile(file)
+            return token
+        }
+        val token = newStreamToken()
+        if (FileSecurity.createExclusive(file, token.toByteArray(Charsets.UTF_8))) {
+            FileSecurity.syncDirectory(dataDir)
+            generatedStreamToken = true
+            return token
+        }
+        val stored = readTokenFile(file, "stream-token")
+        FileSecurity.setPrivateFile(file)
+        return stored
+    }
+
+    private fun newStreamToken(): String {
+        val secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(secret)
+    }
+
+    /**
+     * Another process may have claimed the file but not yet renamed the token
+     * into place. Wait briefly, then fail closed instead of minting a new one.
+     */
+    private fun readTokenFile(file: File, label: String): String {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (true) {
+            if (file.isFile) {
+                val text = runCatching { file.readText().trim() }.getOrNull()
+                if (!text.isNullOrEmpty()) return text
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                throw IllegalStateException("$label is unusable at ${file.absolutePath}")
+            }
+            try {
+                Thread.sleep(50)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IllegalStateException("Interrupted while reading $label")
+            }
+        }
+    }
+
+    private fun readKeyFile(file: File, label: String): String {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (true) {
+            val text = runCatching { file.readText().trim() }.getOrNull()
+            if (!text.isNullOrEmpty()) return text
+            if (System.currentTimeMillis() >= deadline) {
+                throw IllegalStateException("$label is unusable at ${file.absolutePath}")
+            }
+            try {
+                Thread.sleep(50)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IllegalStateException("Interrupted while reading $label")
+            }
+        }
     }
 }

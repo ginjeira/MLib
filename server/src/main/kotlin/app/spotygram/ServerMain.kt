@@ -9,12 +9,20 @@ import java.util.concurrent.CountDownLatch
 
 fun main() {
     val config = ServerConfig()
+    val streamToken = config.streamToken
     println("MLib Server ${BuildConfig.VERSION_NAME} starting")
     println("  data: ${config.dataDir}")
     println("  cache: ${config.cacheDir} (ttl ${config.cacheTtlMillis / 60_000} min, max ${config.cacheMaxBytes / 1_048_576} MB)")
-    println("  http: ${config.host}:${config.port}")
-    if (config.streamToken == null) {
-        println("  WARNING: MLIB_STREAM_TOKEN is not set; the API is unauthenticated (Wave 1 only)")
+    println("  http: ${config.host}:${config.port} (plain HTTP; use a TLS reverse proxy for remote access)")
+    if (config.generatedStreamToken) {
+        println("  stream token (generated once, stored 0600 in ${config.dataDir}/stream-token): $streamToken")
+    }
+    val loopback = config.host in setOf("127.0.0.1", "localhost", "::1", "[::1]")
+    if (!loopback) {
+        println(
+            "  WARNING: MLIB_SERVER_HOST exposes plain HTTP beyond loopback; " +
+                "terminate TLS at a reverse proxy and do not route it publicly without one"
+        )
     }
 
     val platform = ServerPlatform(config)
@@ -72,12 +80,13 @@ fun main() {
                 println("MLib Server stopping")
                 http.stop()
                 runBlocking { runCatching { app.close() } }
+                TdRouter.closeAll()
                 stopped.countDown()
             },
             "MLib shutdown",
         )
     )
-    println("MLib Server ready: http://${config.host}:${config.port}/healthz")
+    println("MLib Server ready: listening on ${config.host}:${config.port}/healthz")
     stopped.await()
 }
 
@@ -122,9 +131,7 @@ object ConsoleAuth {
                         handled = state.type
                         val value =
                             config.password ?: withContext(Dispatchers.IO) {
-                                print("Telegram 2FA password: ")
-                                System.out.flush()
-                                input.readLine().orEmpty()
+                                readSecret("Telegram 2FA password: ", input)
                             }
                         if (value.isNotBlank()) app.telegram.submit(value, state)
                     }
@@ -135,5 +142,22 @@ object ConsoleAuth {
             }
             delay(1_000)
         }
+    }
+
+    /**
+     * Reads a secret without echo when a console is attached. Redirected input
+     * cannot hide characters, so warn rather than pretending it is private.
+     */
+    private fun readSecret(prompt: String, input: java.io.BufferedReader): String {
+        val console = System.console()
+        if (console != null) {
+            return console.readPassword("%s", prompt)?.concatToString().orEmpty()
+        }
+        System.err.println(
+            "WARNING: no interactive console available; the 2FA password will be visible in terminal input"
+        )
+        print(prompt)
+        System.out.flush()
+        return input.readLine().orEmpty()
     }
 }

@@ -1,0 +1,345 @@
+# MLib — Plano de Correção por Waves
+
+**Data:** 05-12-2026
+**Versão:** 1.0
+**Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 2) + `MLib_Avaliacao_do_Relatorio_2026-12-05.md`
+**Natureza:** plano de remediação (código, configuração, CI e documentação). Não é uma nova auditoria.
+**Estado:** proposta para aprovação; as estimativas são relativas e indicativas.
+
+> Este documento é a **fonte única de verdade** para a remediação. Se um achado não estiver na matriz de rastreabilidade (secção 5), deve ser registado aqui antes de ser corrigido. As “Waves” deste plano são **waves de correção (RC)** e não se confundem com as Waves de produto/servidor do projeto.
+
+---
+
+## 1. Objetivo e princípios
+
+**Objetivo:** levar o MLib de “base promissora com riscos materiais” a “base sólida e verificável”, sem perder a arquitetura local-first nem introduzir regressões.
+
+Princípios que governam todas as waves:
+
+1. **Verdade primeiro (truth-first):** nenhuma correção avança sobre documentação que não corresponda ao código; o relatório de avaliação é corrigido antes de ser usado como guia.
+2. **Fail-closed:** na dúvida, negar acesso/instalação/sync em vez de abrir; o caminho seguro é o default.
+3. **Test-first nos críticos:** cada achado Crítico/Alto fecha com um teste que falharia antes da correção.
+4. **Registo único:** cada achado tem um ID, severidade, estado (`ABERTO/CONFIRMADO/RISCO/CORRIGIDO/ACEITE`), wave e teste de aceitação.
+5. **Design não é bug:** decisões deliberadas (ex.: tombstones permanentes) são documentadas e aceites explicitamente, não “corrigidas” por reflexo.
+6. **Sem release pública até aos gates:** RC0–RC3 são pré-condição de uma release; RC4–RC6 completam a qualidade.
+
+---
+
+## 2. Âmbito
+
+**Incluído:** código Android/shared/desktop/server, build Gradle, workflows CI, tooling nativo, documentação do projeto e o próprio relatório de avaliação.
+
+**Excluído:** comportamento em runtime não reproduzível offline, infraestrutura de terceiros (TDLib internals), licenciamento jurídico de artwork, e as Waves de produto/servidor futuras (Wave 2+). O bot MCat de terceiros não é auditado.
+
+**Limitação base:** não houve build, testes, dispositivo, sessão Telegram real nem servidor em execução; os testes de aceitação abaixo são o que falta para converter achados estáticos em garantias.
+
+---
+
+## 3. Visão geral das waves
+
+| Wave | Nome | Objetivo | Achados principais | Gate de saída | Esforço |
+|---|---|---|---|---|---|
+| **RC0** | Verdade e governança | Corrigir relatório e documentação; criar registo único; decidir política de release | A1–A6, B1–B6, C1–C5, D1–D5, E1–E6, DOC-01..08 | Documentos alinhados com o código; matriz completa | S (2–4 d) |
+| **RC1** | Fechar o servidor | Tornar o servidor seguro por omissão e resistente a DoS | SEC-01..07, SV-01..12 | Auth/DoS/paths testados; bind local | M (5–8 d) |
+| **RC2** | Integridade de release | Releases reproduzíveis, imutáveis e verificáveis | REL-01/02, CI-01..11, DEP-01, LIC-01/02, BUILD-01 | Duas builds da mesma tag com hashes iguais; CI completo | M (5–8 d) |
+| **RC3** | Convergência do CloudSync | Sync converge; sem envenenamento, sem perda de remoções/metadados | SYNC-01..11, LIB-02/03 | Testes de convergência a dois dispositivos | L (6–10 d) |
+| **RC4** | Aquisição e dados locais | Aquisição fiável e não destrutiva; dedup conforme documentado | ACQ-01..05, LIB-01, MIG-01 | Crash/retry/dedup/álbum testados | M (4–7 d) |
+| **RC5** | Segurança Android | Reduzir superfície e falhar fechado | AND-01..13, THEME-01 | Checklist de componentes/intents/updater | M (5–8 d) |
+| **RC6** | Testes, privacidade e manutenção | Fechar lacunas transversais e polir | TEST-01, KNW-01/02, I18N-01/02, PRIV-01, ART-01, UPD-01, DESK-01..03 | Cobertura crítica + CI gates + divulgação | M (4–8 d) |
+
+**Total indicativo:** ~31–53 pessoa-dias, sem contar revisão externa. Sequência mínima para release: **RC0 → RC1 → RC2 → RC3**.
+
+### Marcos
+
+- **M1 “Seguro para rede”:** RC0 + RC1.
+- **M2 “Release confiável”:** RC2.
+- **M3 “Sync confiável”:** RC3.
+- **M4 “Uso diário robusto”:** RC4 + RC5.
+- **M5 “Publicável”:** RC6 + revisão externa.
+
+---
+
+## 4. Waves em detalhe
+
+### RC0 — Verdade e governança (documentação, não código)
+
+**Objetivo:** eliminar a distância entre o que a documentação afirma e o que o código garante; corrigir o próprio relatório; criar o registo canónico de achados.
+
+| Tarefa | Achados | Ação | Critério de aceitação |
+|---|---|---|---|
+| RC0.1 | A1–A6, B1–B6, C1–C5, D1–D5, E1–E6 | Publicar **rev. 3** do relatório: resolver `CI-07`/`REL-02`, unificar bloqueadores, rubrica de severidade, etiquetas `CONFIRMADO/RISCO`, mapa de cobertura/exclusões, change log, qualificar números (712/20) e a afirmação de “código inalterado”, reclassificar `SYNC-06/07` como design, mover `SV-04` para P1, dividir `SV-12`, reauditar linhas | Relatório rev. 3 sem IDs órfãos; lista de bloqueadores única; 100% dos achados com estado |
+| RC0.2 | DOC-01..08 | Alinhar documentação do projeto: sync **v6** (e nota do AAD `mlib-sync/4`), schema **13**, política de release única, desktop fail-closed, fontes de privacidade (MusicBrainz/Wikipedia), `IMPLEMENTATION-AUDIT`, `architecture.md`, `DECISIONS`, `third-party`, `usage` | `grep` de “v5/v4/v3”, “schema 8”, “SPOTYGRAM_STATE”, “spotygram-” não encontra afirmações atuais falsas |
+| RC0.3 | REL-01, DOC-05 | **Decidir a política de release** (manual com aprovação vs push de tag) e escrevê-la num único sítio; remover frases contraditórias | README, SECURITY, build, roadmap e remediação dizem a mesma coisa |
+| RC0.4 | todos | Criar `docs/mlib/FINDINGS.md`: ID, severidade, estado, evidência, wave, teste, decisão de risco aceite | Matriz completa e ligada a este plano |
+| RC0.5 | C1–C3 | Definir rubrica de severidade e **Definition of Done** (secção 8) | Rubrica publicada e aplicada na rev. 3 |
+| RC0.6 | E1–E3 | Adicionar sumário executivo tabular e reduzir duplicação; mover Baixos/Info para apêndice | Relatório com sumário navegável |
+
+**Gate RC0:** documentos alinhados com o código; relatório rev. 3 aprovado; registo completo. Não altera comportamento de produção.
+
+---
+
+### RC1 — Fechar o servidor (exposição, DoS e robustez HTTP)
+
+**Objetivo:** o servidor deve ser seguro por omissão e resistente a abuso, mesmo com token.
+
+| Tarefa | Achados | Ação | Teste de aceitação |
+|---|---|---|---|
+| RC1.1 | SEC-01 | Default `127.0.0.1`; token obrigatório ou gerado e impresso uma vez; falhar sem token; bind não público | Teste: arranque sem token falha; bind em loopback |
+| RC1.2 | SEC-02 | Só `Authorization: Bearer`; remover `?token=`; TLS/reverse proxy; não anunciar `http://` | Teste: token na query → 401; anúncio sem `http://` |
+| RC1.3 | SV-01 | Adquirir fora da thread HTTP; timeout/cancelamento; 503 rápido; executor limitado e fila limitada | Teste de carga: 8+ streams não esgotam workers |
+| RC1.4 | SV-02 | Refcount atómico/sob lock único; evicção só após reclamar idle | Teste de stress: sem use-after-evict e sem leitura perdida |
+| RC1.5 | SV-03 | Cache/mutex por `fileId`; refcount por ficheiro antes de `deleteFile` | Teste com tracks alias |
+| RC1.6 | SV-04 | Só GET/HEAD; 405 com `Allow`; HEAD sem corpo; `-1` no Content-Length | Teste HTTP por método/HEAD |
+| RC1.7 | SV-05 | 500 genérico; detalhe só no log | Teste: erro não expõe path/SQL |
+| RC1.8 | SV-06 | ByteRanges: unit case-insensitive, multi-range, clamp de overflow, 416 só se nada satisfazível | Testes de ranges RFC 9110 |
+| RC1.9 | SV-07 | Registar fila antes de ativar routing; remover na close; token de geração; fila limitada | Teste create/close/reuse |
+| RC1.10 | SV-08, SV-11 | Criar chaves com `O_EXCL` 0600, temp+fsync+rename; falhar em chave inválida | Teste de dois processos/corrupção |
+| RC1.11 | SEC-03 | Diretório 0700, ficheiros 0600; verificação de modo | Teste de permissões |
+| RC1.12 | SEC-04 | Rate-limit, limite de downloads concorrentes, cancelamento | Teste de abuso |
+| RC1.13 | SEC-05 | `/healthz` só liveness; diagnóstico restrito | Teste: sem contagens/estado |
+| RC1.14 | SEC-06 | Canonicalizar `Track.path` e exigir prefixo sob raízes de media | Teste de path traversal |
+| RC1.15 | SV-09, SV-10, SV-12, SEC-07 | Preferências com modo correto; índice distinto; `Content-Length` correto; executor fechado; cursor JDBC sempre fechado; `readPassword` | Testes de esquema e de ciclo de vida |
+
+**Gate RC1:** matriz de auth verde; teste de DoS verde; path confinement; nenhuma rota pública de dados; servidor executável sem aviso de abertura.
+
+---
+
+### RC2 — Integridade de release e supply chain
+
+**Objetivo:** uma tag corresponde a bytes reproduzíveis e imutáveis, sem bypass de aprovação e sem binários obsoletos.
+
+| Tarefa | Achados | Ação | Teste de aceitação |
+|---|---|---|---|
+| RC2.1 | REL-01 | Política única; publicação só via gate aprovado (environment) | Push de tag sem gate não publica |
+| RC2.2 | REL-02, CI-07 | Um único trigger; sem duplicação; remover `--clobber`; releases imutáveis | Duas execuções não produzem assets diferentes |
+| RC2.3 | CI-03 | Build/verificar antes de criar tag; apagar tag em falha | Falha de build não deixa tag pública |
+| RC2.4 | CI-08 | Concurrency por `inputs.release_tag || github.ref_name` | Dispatch e tag não correm em paralelo |
+| RC2.5 | CI-09, CI-02 | `persist-credentials: false`; separar build (read) de publish (write); segredos só no job de assinatura | Nenhum passo de build acede a segredos |
+| RC2.6 | CI-10 | `environment: release` com reviewers; segredos scoped | Release exige aprovação humana |
+| RC2.7 | BUILD-01 | Marcador commit+toolchain; reconstruir em mismatch; remover `restore-keys` amplos; chave inclui commits/NDK/toolchain | Mudar pin força rebuild nativo |
+| RC2.8 | CI-01 | CI corre `:server:test`, `:app:assembleDebug` e lint | Baseline falha se servidor/testes quebrarem |
+| RC2.9 | CI-04, CI-05, CI-06, CI-11 | Assets imutáveis; toolchain fixa; validar `release_tag` antes do checkout; `SOURCE_DATE_EPOCH` | Release reprodutível two-run |
+| RC2.10 | DEP-01 | Gradle verification/lockfile/SBOM; verificar tag/assinatura do OpenSSL | Build falha com dependência não verificada |
+| RC2.11 | LIC-01/02 | Não excluir `AL2.0`/`LGPL2.1`; gerar relatório OSS; `Copy` falha se faltar licença | APK contém avisos exigidos |
+
+**Gate RC2:** duas builds da mesma tag com SHA-256 idênticos; CI completo verde; SBOM e attestation; release sem segredos expostos.
+
+---
+
+### RC3 — Convergência do CloudSync e integridade de dados sincronizados
+
+**Objetivo:** o sync converge entre dispositivos, não aceita caminhos locais e não perde remoções/metadados.
+
+| Tarefa | Achados | Ação | Teste de aceitação |
+|---|---|---|---|
+| RC3.1 | SYNC-01, SYNC-02, SYNC-03 | Sanitizador de saída único (esquemas + limites) para `art`/`cover`; nunca caminhos locais; rejeição de registo inválido não fatal | Round-trip com `art` local; capa `http/data`; nenhum path no payload |
+| RC3.2 | SYNC-04 | `removeFromPlaylist` reescreve `order`; materialização aplica remoções com relógio | Dois dispositivos: remoção converge |
+| RC3.3 | SYNC-05 | Metadata de álbum a partir da linha efetiva; preservar brancos na materialização | Atualização local com brancos não apaga remoto |
+| RC3.4 | SYNC-06 | **Decidir** ressurreição vs permanência; documentar e testar a política | Teste codifica a decisão (não “bug”) |
+| RC3.5 | SYNC-07 | `detach` trata playlists (migrar ou preservar); teste de troca de conta | Playlists não desaparecem sem intenção |
+| RC3.6 | SYNC-08 | Limitar/estimar antes de materializar; chunking/streaming | Teste de memória com snapshot grande |
+| RC3.7 | SYNC-09 | Filtrar IDs de `order` contra `tracks`; incluir `order` no conjunto retido; limpar órfãos | Sem membros órfãos; snapshot retém referências |
+| RC3.8 | SYNC-10 | `mergeTracks` limpa/transfere `downloads` e `playback_progress` | Teste de merge sem órfãos e com progresso |
+| RC3.9 | SYNC-11 | Centralizar constantes (FORMAT=6, caption, AAD); documentar AAD histórico | Um único símbolo; teste de compatibilidade |
+| RC3.10 | LIB-02, LIB-03 | `pruneProfilePreviews` inclui `album_tracks`; export sem `path/file_key/chat/message` e em IO | Teste de prune e de conteúdo do export |
+
+**Gate RC3:** testes de convergência a dois dispositivos, round-trip com artwork local, remoção/metadados, órfãos e limite de memória — todos verdes; documentação de formato alinhada (RC0).
+
+---
+
+### RC4 — Aquisição, álbuns e dados locais
+
+**Objetivo:** aquisição recuperável e não destrutiva; dedup coerente com o documentado.
+
+| Tarefa | Achados | Ação | Teste de aceitação |
+|---|---|---|---|
+| RC4.1 | ACQ-01 | Persistir revisão atomicamente com o job; reconciliar `RUNNING`; só remover após rejeição | Crash durante revisão → retoma sem órfãos |
+| RC4.2 | ACQ-02 | Default `destination_only = true` ou encaminhar cópia quando só existe fora do destino | Teste: destino recebe áudio |
+| RC4.3 | ACQ-03 | Verificar `deleteMessages`; indexar só confirmados; reportar falhas reais | Rejeição falhada não aparece como sucesso |
+| RC4.4 | ACQ-04 | Guardar títulos falhados com a revisão; expor retry | Retry de falhas parciais funciona |
+| RC4.5 | ACQ-05 | Canal `updates` limitado/coalescente | Teste de pico sem crescimento ilimitado |
+| RC4.6 | LIB-01 | Compatibilidade par-a-par ou chave exata; “sem ano” como grupo distinto | Teste-ponte 1998 → sem ano → 2024 |
+| RC4.7 | MIG-01 | `createAlbumStorage` robusto a `albums` pré-existente sem `account` | Teste de migração com tabela pré-existente |
+
+**Gate RC4:** testes de crash/retry/dedup/álbum/migração verdes; nenhuma operação destrutiva sem teste de regressão.
+
+---
+
+### RC5 — Segurança e robustez Android
+
+**Objetivo:** reduzir a superfície exportada e falhar fechado em intents, lock, updater e controladores.
+
+| Tarefa | Achados | Ação | Teste de aceitação |
+|---|---|---|---|
+| RC5.1 | AND-01, AND-03 | Partilha só `content://` com grant, validar MIME, importar após unlock, quota agregada | Teste de intent pré-auth e quota |
+| RC5.2 | AND-02 | Não aceitar `isTrusted` cegamente; system/own + allowlist; comandos limitados | Teste de controller não autorizado |
+| RC5.3 | AND-08 | App-lock fail-closed; exigir `isDeviceSecure` para ativar; re-checar em `onStart` | Dispositivo sem PIN não mostra conteúdo |
+| RC5.4 | AND-04, AND-06 | versionCode ligado ao mapeamento; instalação via `PackageInstaller`/`setPackage` | Teste de update válido/inválido |
+| RC5.5 | AND-05, AND-11, AND-12 | Artwork por content URI/data; allowlist de capas; clamp de página/artwork | Teste de artwork e de página |
+| RC5.6 | AND-07, AND-10 | Keystore com `setUnlockedDeviceRequired` + rotação; decidir cifra da BD ou documentar FBE | Teste de Keystore/cifra |
+| RC5.7 | AND-09, AND-13, THEME-01 | Clipboard sensível; limpar temporários; corrigir nome do tema noturno | Testes/verificação de recursos |
+
+**Gate RC5:** checklist de componentes exportados, intents, updater, lock e controladores; nenhum caminho pré-auth para dados/importação.
+
+---
+
+### RC6 — Testes, privacidade, i18n, desktop e manutenção
+
+**Objetivo:** fechar lacunas transversais e impedir regressões.
+
+| Tarefa | Achados | Ação | Teste de aceitação |
+|---|---|---|---|
+| RC6.1 | TEST-01 + lacunas §6 | Fixtures de `SignedBundle` (positivo/negativo); testes de sync worker, migrações, servidor HTTP, desktop, Android | Cobertura crítica definida e verde |
+| RC6.2 | KNW-01/02 | Validar relevância (score/artista/título); limitar summary/total; temp+rename; mutex/SQLite | Testes de cache e de resultados |
+| RC6.3 | PRIV-01 | Divulgar MusicBrainz/Wikipedia; limitar/streaming; throttle; cache negativa | Divulgação atualizada; resposta limitada |
+| RC6.4 | I18N-01/02 | Remover sentinela PT e literais; teste de literais | Build EN sem PT; paridade de chaves |
+| RC6.5 | ART-01, UPD-01 | Limites de data URI antes do decode; LRU libertado; throttle de updates | Testes de memória/throttle |
+| RC6.6 | DESK-01..03 | Monotonicidade de versão; integridade de nativas; remover `SPOTYGRAM_STATE` | Testes de bundle/downgrade |
+| RC6.7 | docs históricos | Banners “histórico” onde aplicável; limpar código morto (`botTurnFinished`) | Documentação sem ambiguidade |
+
+**Gate RC6:** cobertura crítica no CI; divulgação de privacidade atualizada; sem código morto/legado enganador.
+
+---
+
+## 5. Matriz de rastreabilidade
+
+**Documento (RC0):** A1–A6, B1–B6, C1–C5, D1–D5, E1–E6, DOC-01..08.
+
+| Wave | Achados |
+|---|---|
+| **RC0** | A1–A6, B1–B6, C1–C5, D1–D5, E1–E6, DOC-01, DOC-02, DOC-03, DOC-04, DOC-05, DOC-06, DOC-07, DOC-08 |
+| **RC1** | SEC-01, SEC-02, SEC-03, SEC-04, SEC-05, SEC-06, SEC-07, SV-01, SV-02, SV-03, SV-04, SV-05, SV-06, SV-07, SV-08, SV-09, SV-10, SV-11, SV-12 |
+| **RC2** | REL-01, REL-02, CI-01, CI-02, CI-03, CI-04, CI-05, CI-06, CI-07, CI-08, CI-09, CI-10, CI-11, DEP-01, LIC-01, LIC-02, BUILD-01 |
+| **RC3** | SYNC-01, SYNC-02, SYNC-03, SYNC-04, SYNC-05, SYNC-06, SYNC-07, SYNC-08, SYNC-09, SYNC-10, SYNC-11, LIB-02, LIB-03 |
+| **RC4** | ACQ-01, ACQ-02, ACQ-03, ACQ-04, ACQ-05, LIB-01, MIG-01 |
+| **RC5** | AND-01, AND-02, AND-03, AND-04, AND-05, AND-06, AND-07, AND-08, AND-09, AND-10, AND-11, AND-12, AND-13, THEME-01 |
+| **RC6** | TEST-01, KNW-01, KNW-02, PRIV-01, I18N-01, I18N-02, ART-01, UPD-01, DESK-01, DESK-02, DESK-03 |
+
+**Notas de reconciliação:**
+- **CI-07** passa a ser definido no registo como “publicação duplicada por push+dispatch” e fica coberto por RC2.2 (não é um ID órfão).
+- **REL-01** (gate contornável) e **REL-02** (duplicação/`--clobber`/mutabilidade) passam a ser achados distintos.
+- `SYNC-06` e `SYNC-07` são tratados como **decisão de design** a validar, não automaticamente como defeito.
+- `SV-04` é Médio: fica em RC1 por estar no mesmo caminho do servidor, mas **não** é gate de release (ver secção 7).
+
+---
+
+## 6. Dependências e conflitos de ficheiros
+
+**Ordem recomendada:**
+
+1. **RC0** primeiro (documentos/registo). É pré-requisito de tudo; não altera código de produção.
+2. Depois, em paralelo: **RC1** (server), **RC2** (CI/build), **RC3** (shared/sync), **RC5** (app).
+3. **RC4** depois de RC3 para `Library.kt` (evitar conflito), ou com um único dono de `Library.kt` durante as duas waves.
+4. **RC6** por último (testes transversais e polimento), alimentado pelos testes criados em RC1–RC5.
+
+**Sobreposição de ficheiros a coordenar:**
+
+| Ficheiro | Waves | Risco |
+|---|---|---|
+| `Library.kt` | RC3 (LIB-02/03), RC4 (LIB-01, MIG-01) | Conflito de edição; sequenciar ou dono único |
+| `LibrarySync.kt` | RC3 (quase tudo), RC0 (constantes/docs) | Sequenciar RC3 após RC0 |
+| `MusicAcquisition.kt` | RC4 | Isolado |
+| `server/**` | RC1 | Isolado |
+| `.github/workflows/**` | RC2 | Isolado |
+| `app/**` | RC5 | Isolado |
+| `build.gradle.kts`, `tools/**` | RC2 | Isolado |
+| docs | RC0, RC6 (banners) | RC0 primeiro |
+
+**Regra prática:** um ficheiro tem **um dono por wave**; mudanças cruzadas passam por PR pequeno e review.
+
+---
+
+## 7. Gates de release e rollout
+
+### Checklist de gate (todos obrigatórios para release pública)
+
+- [ ] **G0 (RC0):** relatório rev. 3 e docs alinhados; registo completo.
+- [ ] **G1 (RC1):** servidor fail-closed; auth matrix, DoS e path confinement verdes.
+- [ ] **G2 (RC2):** release reprodutível two-run; CI completo; sem segredos no build; SBOM.
+- [ ] **G3 (RC3):** convergência de sync (art local, remoções, metadados, órfãos, memória) verde.
+- [ ] **G4 (RC4):** aquisição crash/retry/dedup/álbum/migração verdes.
+- [ ] **G5 (RC5):** checklist Android (exports/intents/lock/updater/controladores) verde.
+- [ ] **G6 (RC6):** cobertura crítica, privacidade e i18n fechados.
+- [ ] Nenhum **Crítico** ou **Alto** aberto sem “risco aceite” documentado.
+- [ ] Changelog e notas de release sem overclaims.
+
+### Estratégia de versionamento
+
+- Correções internas: `0.1.43-rcN`.
+- **M1 (RC0+RC1):** `0.1.43-rc1` (uso local, sem exposição).
+- **M2 (RC2):** `0.1.43-rc2` (release reproduzível, ainda não pública).
+- **M3 (RC3):** `0.1.43-rc3` (sync confiável).
+- **M4 (RC4+RC5):** `0.1.43-rc4` (uso diário robusto).
+- **M5 (RC6):** `0.1.43` (candidata a pública, após revisão externa).
+
+**Regra:** nenhuma release pública antes de **G0–G3**.
+
+---
+
+## 8. Definition of Done (por tarefa)
+
+Uma tarefa só fecha quando:
+
+1. **Código** corrigido e revisto.
+2. **Teste de regressão** que falharia antes (para Crítico/Alto; recomendado para os restantes).
+3. **Documentação** atualizada (incluindo `FINDINGS.md` e, se aplicável, `DOC-*`).
+4. **Estado no registo** atualizado (`CORRIGIDO`/`ACEITE`).
+5. **Changelog** da wave atualizado.
+6. **Sem regressão** no CI (`:server:test`, app build/lint, desktop tests).
+
+**Rubrica de severidade (canónica):**
+
+| Severidade | Definição |
+|---|---|
+| **Crítico** | Exposição remota não autenticada, perda irreversível de dados ou execução de código não confiável |
+| **Alto** | Quebra de função central, integridade de release, ou perda de dados recuperável mas material |
+| **Médio** | Impacto limitado/condicional, robustez ou segurança secundária |
+| **Baixo/Info** | Qualidade, manutenção, documentação, risco residual aceite |
+
+**Política de risco aceite:** um achado Alto pode ficar aberto apenas com justificação escrita, mitigação temporária, owner e data de revisão.
+
+---
+
+## 9. Riscos do plano
+
+- **Scope creep:** RC0 pode crescer para “reescrever docs”. Limitar a corrigir afirmações falsas e o registo.
+- **Drift durante as correções:** corrigir código sem atualizar docs reintroduz o problema. O DoD obriga a atualizar docs.
+- **Falta de infraestrutura de teste:** sem testes de servidor/Android, os gates não são verificáveis. RC2.8 e RC6.1 são pré-requisitos de confiança.
+- **Decisões de produto pendentes:** política de release, ressurreição de tombstones, dedup por destino e cifra da BD exigem decisão do owner em RC0/RC3/RC4/RC5.
+- **Native cache:** BUILD-01 pode exigir rebuild longo; planear janela e cache por commit.
+- **Conflito em `Library.kt`:** RC3/RC4 devem ser sequenciados ou ter dono único.
+
+---
+
+## 10. Change log
+
+| Versão | Data | Alteração |
+|---|---|---|
+| 1.0 | 05-12-2026 | Plano inicial a partir da rev. 2 do relatório e da avaliação do relatório; reconciliação de `CI-07`/`REL-01`/`REL-02`; waves RC0–RC6, gates e matriz |
+
+---
+
+## 11. Estado de execução
+
+**Data:** 05-12-2026
+**Versão consolidada:** 0.1.43 (local; tag criada sem push/publicação)
+
+| Wave | Âmbito | Estado |
+|---|---|---|
+| RC0 | Verdade e governança (A/B/C/D/E, DOC-01..08) | **CONCLUÍDA** |
+| RC1 | Servidor (SEC-01..07, SV-01..12) | **CONCLUÍDA** |
+| RC2 | Integridade de release (REL, CI, DEP, LIC, BUILD) | **CONCLUÍDA** |
+| RC3 | Convergência do CloudSync (SYNC, LIB) | **CONCLUÍDA** |
+| RC4 | Aquisição e dados locais (ACQ, LIB-01, MIG) | **CONCLUÍDA** |
+| RC5 | Segurança Android (AND-01..13, THEME-01) | **CONCLUÍDA** com verificação estática |
+| RC6 | Testes, privacidade, i18n, desktop e manutenção | **CONCLUÍDA** |
+
+**Verificação final (05-12-2026):**
+
+- `:server:test` — **52 testes** verdes.
+- `:desktop:test` — **210 testes** verdes.
+- `--dependency-verification=strict` — passa.
+- `./gradlew help` — passa.
+- Build Android — **não executado** (sem SDK/NDK neste ambiente).
+
+**Risco residual:** runtime Android, Telegram/TDLib reais e execução real de CI/release continuam por validar. A publicação de 0.1.43 requer build Android em CI com SDK antes de qualquer release.

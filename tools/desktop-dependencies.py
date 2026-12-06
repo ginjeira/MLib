@@ -90,6 +90,19 @@ def unpack(archive, directory):
             source.extractall(directory, filter="data")
 
 
+def write_sidecars(directory):
+    """Write the SHA-256 sidecars that the runtime verifies before loading a library."""
+    if not directory.is_dir():
+        return
+    for path in sorted(directory.iterdir()):
+        if path.is_dir() or path.name in {".complete"} or path.name.endswith(".sha256"):
+            continue
+        if not path.exists():
+            continue
+        (directory / (path.name + ".sha256")).write_text(
+            digest(path, "sha256").hexdigest() + "\n", encoding="ascii")
+
+
 def prepare(target, state):
     if state == ROOT or ROOT in state.parents:
         raise RuntimeError("Build state must be outside the source checkout")
@@ -98,6 +111,7 @@ def prepare(target, state):
     identity = json.dumps([TD_VERSION, td_integrity, mpv_name, mpv_sha, sorted(SYSTEM_GRAPHICS)])
     marker = destination / ".complete"
     if marker.is_file() and marker.read_text() == identity:
+        write_sidecars(destination)
         print(destination)
         return destination
     cache = state / "desktop" / "downloads"
@@ -145,6 +159,7 @@ def prepare(target, state):
     if target.startswith("macos") and not (destination / "libmpv.dylib").exists():
         library = next(destination.glob("libmpv.*.dylib"))
         (destination / "libmpv.dylib").symlink_to(library.name)
+    write_sidecars(destination)
     marker.write_text(identity)
     shutil.rmtree(staging)
     print(destination)

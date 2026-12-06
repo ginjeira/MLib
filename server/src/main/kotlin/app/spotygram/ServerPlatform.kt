@@ -33,11 +33,7 @@ class ServerPlatform(private val config: ServerConfig = ServerConfig()) : Platfo
     private val text = ServerText()
 
     init {
-        listOf(filesDir, cacheDir).forEach { directory ->
-            check(directory.isDirectory || directory.mkdirs()) {
-                "MLib server storage could not be created: ${directory.absolutePath}"
-            }
-        }
+        listOf(filesDir, cacheDir).forEach(FileSecurity::ensureDirectory)
     }
 
     override fun preferences(name: String): Preferences =
@@ -85,9 +81,14 @@ class ServerPlatform(private val config: ServerConfig = ServerConfig()) : Platfo
             arrayOf(System.currentTimeMillis()),
         )
         for (table in listOf("tracks", "sources", "playlists", "downloads", "albums")) {
-            if (hasColumn(db, table, "profile_id")) continue
-            db.execSQL("ALTER TABLE $table ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1")
-            db.execSQL("CREATE INDEX IF NOT EXISTS ${table}_profile ON $table(profile_id)")
+            if (!hasColumn(db, table, "profile_id")) {
+                db.execSQL("ALTER TABLE $table ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1")
+            }
+            // A distinct name avoids colliding with a legacy `tracks_profile`
+            // index, and the index is created for pre-existing columns too.
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS idx_${table}_profile_id ON $table(profile_id)"
+            )
         }
     }
 
@@ -101,18 +102,29 @@ class ServerPlatform(private val config: ServerConfig = ServerConfig()) : Platfo
 
     private val syncKeyFile get() = File(filesDir, "sync.key")
 
-    override fun syncEncryptionKey(): ByteArray? =
-        syncKeyFile.takeIf { it.isFile }?.readText()?.trim()?.let {
-            java.util.Base64.getDecoder().decode(it).takeIf { key -> key.size == 32 }
+    override fun syncEncryptionKey(): ByteArray? {
+        if (!syncKeyFile.isFile) return null
+        val encoded = syncKeyFile.readText().trim()
+        val key =
+            try {
+                java.util.Base64.getDecoder().decode(encoded)
+            } catch (_: IllegalArgumentException) {
+                throw IllegalStateException(
+                    "MLib sync key is malformed at ${syncKeyFile.absolutePath}; refusing to regenerate"
+                )
+            }
+        check(key.size == 32) {
+            "MLib sync key must be 32 bytes at ${syncKeyFile.absolutePath}; refusing to regenerate"
         }
+        FileSecurity.setPrivateFile(syncKeyFile)
+        return key
+    }
 
     override fun storeSyncEncryptionKey(key: ByteArray) {
         require(key.size == 32) { "Invalid MLib sync encryption key" }
-        syncKeyFile.writeText(java.util.Base64.getEncoder().encodeToString(key))
-        syncKeyFile.setReadable(false, false)
-        syncKeyFile.setReadable(true, true)
-        syncKeyFile.setWritable(false, false)
-        syncKeyFile.setWritable(true, true)
+        val encoded = java.util.Base64.getEncoder().encodeToString(key)
+        FileSecurity.writeAtomically(syncKeyFile, encoded.toByteArray(Charsets.UTF_8))
+        FileSecurity.syncDirectory(filesDir)
     }
 
     override fun clearSyncEncryptionKey() {

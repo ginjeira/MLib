@@ -16,6 +16,7 @@ class ServerDatabase(file: File) : SqlDatabase {
         file.parentFile.mkdirs()
         Class.forName("org.sqlite.JDBC")
         connection = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
+        FileSecurity.setPrivateFile(file)
         execSQL("PRAGMA foreign_keys=ON")
         execSQL("PRAGMA busy_timeout=5000")
         execSQL("PRAGMA journal_mode=WAL")
@@ -31,10 +32,12 @@ class ServerDatabase(file: File) : SqlDatabase {
 
     override fun rawQuery(sql: String, arguments: Array<out String>?): SqlCursor {
         lock.lock()
+        var statement: java.sql.PreparedStatement? = null
         try {
-            val statement = connection.prepareStatement(sql)
+            statement = connection.prepareStatement(sql)
             arguments?.forEachIndexed { index, value -> statement.setString(index + 1, value) }
             val rows = statement.executeQuery()
+            val owned = statement
             return object : SqlCursor {
                 private var index = -1
                 private var valid = false
@@ -55,14 +58,18 @@ class ServerDatabase(file: File) : SqlDatabase {
                     if (closed) return
                     closed = true
                     try {
-                        rows.close()
-                        statement.close()
+                        try {
+                            rows.close()
+                        } finally {
+                            owned.close()
+                        }
                     } finally {
                         lock.unlock()
                     }
                 }
             }
         } catch (error: Throwable) {
+            runCatching { statement?.close() }
             lock.unlock()
             throw error
         }

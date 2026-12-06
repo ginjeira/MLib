@@ -16,6 +16,33 @@ data class UpdateState(
     val result: Int = 0,
 )
 
+internal const val UPDATE_SUCCESS_INTERVAL_MILLIS = 24L * 60 * 60 * 1000
+internal const val UPDATE_FAILURE_BACKOFF_MILLIS = 10L * 60 * 1000
+
+internal data class UpdateCheckGate(val allowed: Boolean, val rateLimited: Boolean = false)
+
+/** Automatic checks run at most daily after a success; manual checks bypass that window. */
+internal fun updateCheckGate(
+    manual: Boolean,
+    automatic: Boolean,
+    now: Long,
+    lastSuccess: Long,
+    lastFailure: Long,
+    retryAfter: Long,
+): UpdateCheckGate {
+    if (now < retryAfter) return UpdateCheckGate(allowed = false, rateLimited = manual)
+    if (!manual) {
+        if (!automatic) return UpdateCheckGate(allowed = false)
+        if (lastSuccess > 0 && now - lastSuccess < UPDATE_SUCCESS_INTERVAL_MILLIS) {
+            return UpdateCheckGate(allowed = false)
+        }
+        if (lastFailure > 0 && now - lastFailure < UPDATE_FAILURE_BACKOFF_MILLIS) {
+            return UpdateCheckGate(allowed = false)
+        }
+    }
+    return UpdateCheckGate(allowed = true)
+}
+
 /** Foreground update check with manual retry and explicit error reporting. */
 class AppUpdates(private val app: SpotygramApp) {
     private val prefs = app.getSharedPreferences("updates")
@@ -55,16 +82,23 @@ class AppUpdates(private val app: SpotygramApp) {
 
     // Manual checks bypass the local daily throttle. GitHub's Retry-After remains respected.
     fun check(manual: Boolean = false) {
-        if (state.value.checking || (!manual && !state.value.automatic)) return
+        if (state.value.checking) return
         val now = System.currentTimeMillis()
-        val retry = prefs.getLong("retry_after", 0)
-        val lastSuccess = prefs.getLong("success", 0)
-        val lastFailure = prefs.getLong("failure", 0)
-        if (now < retry) {
-            if (manual) state.value = state.value.copy(result = R.string.update_rate_limited)
+        val gate =
+            updateCheckGate(
+                manual = manual,
+                automatic = state.value.automatic,
+                now = now,
+                lastSuccess = prefs.getLong("success", 0),
+                lastFailure = prefs.getLong("failure", 0),
+                retryAfter = prefs.getLong("retry_after", 0),
+            )
+        if (!gate.allowed) {
+            if (gate.rateLimited) {
+                state.value = state.value.copy(result = R.string.update_rate_limited)
+            }
             return
         }
-        if (!manual && now - lastFailure < 600_000L) return
         state.value = state.value.copy(checking = true, result = 0)
         app.scope.launch {
             try {

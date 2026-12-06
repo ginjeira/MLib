@@ -112,7 +112,12 @@ class PlayerConnection(private val activity: ComponentActivity, private val app:
                         }
                         deadline?.cancel()
                         deadline = null
-                        controller.value = AndroidPlayer(ready)
+                        controller.value =
+                            AndroidPlayer(
+                                ready,
+                                listOf(app.filesDir, app.cacheDir),
+                                "${activity.packageName}.updates",
+                            )
                         if (!dispatch()) failed(ticket, "missing service")
                     } catch (e: Exception) {
                         failed(ticket, e.javaClass.simpleName)

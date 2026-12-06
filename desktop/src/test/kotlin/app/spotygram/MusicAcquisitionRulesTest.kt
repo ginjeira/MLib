@@ -176,6 +176,30 @@ class MusicAcquisitionRulesTest {
     }
 
     @Test
+    fun destinationOnlyDedupIsDefaultAndForwardsCopiesFromOtherSources() {
+        // ACQ-02: the default must keep audio in the destination. A recording that
+        // exists only in another source is not in the allowed set, so the caller
+        // forwards a copy instead of reusing the other source's message.
+        assertTrue(MusicAcquisitionRules.DEFAULT_DEDUP_DESTINATION_ONLY)
+        assertEquals(
+            setOf(10L),
+            MusicAcquisitionRules.dedupChats(
+                destinationOnly = true,
+                destinationChatId = 10L,
+                sourceIds = listOf(20L, 30L),
+            ),
+        )
+        assertEquals(
+            setOf(10L, 20L, 30L),
+            MusicAcquisitionRules.dedupChats(
+                destinationOnly = false,
+                destinationChatId = 10L,
+                sourceIds = listOf(20L, 30L),
+            ),
+        )
+    }
+
+    @Test
     fun albumMatchingUsesMCatTitleCleanupAndCompatibleArtistRules() {
         assertTrue(
             MusicAcquisitionRules.areAlbumsDuplicate(
@@ -535,4 +559,25 @@ class MusicAcquisitionRulesTest {
                 AcquisitionContentType.PLAYLIST, 20, 18, false, 8_000, 240_000,
             ))
     }
+    @Test
+    fun unknownArtistParsingUsesANeutralEmptyValue() {
+        assertEquals(
+            ParsedMusicName("", "Untitled recording"),
+            MusicAcquisitionRules.parseArtistAndTitle("Untitled recording"),
+        )
+    }
+
+    @Test
+    fun dedupDoesNotSpecialCaseTheFormerPortugueseSentinel() {
+        // The old code treated the literal "artista desconhecido" as a wildcard.
+        // Unknown artists are now represented by an empty value, so a real artist
+        // with that text must not match a different known artist.
+        assertFalse(
+            MusicAcquisitionRules.isSameRecording(
+                track("a", title = "One More Time", artist = "Artista Desconhecido"),
+                track("b", title = "One More Time", artist = "Daft Punk"),
+            )
+        )
+    }
+
 }

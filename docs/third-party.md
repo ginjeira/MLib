@@ -52,4 +52,3 @@ traceability but is no longer copied into Android or desktop packages. MLib artw
 is original project material.
 
 The manually imported development recording is [The Entertainer by Scott Joplin](https://commons.wikimedia.org/wiki/File:%22The_Entertainer%22,_by_Scott_Joplin_(1902,_Ragtime_piano).opus), marked public domain on Wikimedia Commons. The audio is not part of the repository or APK.
-e repository or APK.

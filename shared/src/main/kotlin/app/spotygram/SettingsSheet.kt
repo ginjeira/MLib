@@ -77,7 +77,15 @@ fun SettingsSheet(
     val theme by app.theme.collectAsStateWithLifecycle()
     val hideDuplicates by app.hideDuplicates.collectAsStateWithLifecycle()
     var dedupDestinationOnly by remember {
-        mutableStateOf(app.prefs.getBoolean("dedup_destination_only", false))
+        // ACQ-02: an absent preference means the new destination-only default.
+        // Older builds only wrote this key when the user changed it, so a stored
+        // false is an explicit opt-in to cross-source reuse and is preserved.
+        mutableStateOf(
+            app.prefs.getBoolean(
+                "dedup_destination_only",
+                MusicAcquisitionRules.DEFAULT_DEDUP_DESTINATION_ONLY,
+            )
+        )
     }
     var autoDownloadFavorites by remember {
         mutableStateOf(app.prefs.getBoolean("auto_download_favorites", false))
@@ -154,16 +162,11 @@ fun SettingsSheet(
                     duplicateDialog = true
                 }
                 ActionRow(Icons.Rounded.ContentCopy, tr(R.string.export_library)) {
-                    val json = app.library.exportJson()
-                    val directory = java.io.File(app.platform.cacheDir, "exports").apply { mkdirs() }
-                    val file =
-                        java.io.File(
-                            directory,
-                            "mlib-library-${System.currentTimeMillis()}.json",
-                        )
-                    file.writeText(json)
-                    app.platform.shareFile(file, "application/json")
-                    app.action { app.notices.emit(tr(R.string.export_library_done)) }
+                    app.action {
+                        val file = app.library.exportFile()
+                        app.platform.shareFile(file, "application/json")
+                        app.notices.emit(tr(R.string.export_library_done))
+                    }
                 }
                 if (app.platform.supportsAppLock) {
                     ListItem(

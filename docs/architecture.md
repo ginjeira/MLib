@@ -2,6 +2,8 @@
 
 [Documentation](README.md) · **English**
 
+> **HISTÓRICO / HISTORICAL (05-12-2026).** This inherited architecture guide describes the Spotygram 0.28.x-era code. Numeric and identity facts below have been corrected to the current MLib source where they are stated directly (schema 13, `mlib-` channel prefix, `mlib-sync/6`, 32 MiB compressed / 128 MiB expanded). The desktop update-trust section is historical: MLib desktop packaging is disabled and update verification fails closed until an MLib key is provisioned. See the [README](../README.md), [build guide](build.md) and [persistence and sync](mlib/PERSISTENCE-AND-SYNC.md) for current behaviour.
+
 Spotygram runs Telegram access, the music library and playback on the device.
 Android, Windows, Linux and macOS compile the same Kotlin/Compose application
 source. Platform code supplies OS facilities and a native audio engine.
@@ -82,7 +84,7 @@ success only after confirmation.
 
 ## Catalog and data
 
-SQLite schema 8 stores tracks, chat and profile sources, playlists, playlist membership, pending
+SQLite schema 13 stores tracks, chat and profile sources, playlists, playlist membership, pending
 downloads, temporary-file ownership and long-recording progress. Both adapters
 apply the same incremental migrations. Playback progress has a cascading track
 reference. Account-scoped sync values and metadata share this database. Playlist edits, batch favorite changes, message removal and Telegram
@@ -206,7 +208,7 @@ select only settings rather than loading every portable record.
 `CloudSync` owns channel discovery and one coalesced IO worker. It loads both chat
 lists and checks owned channels for an account-bound description marker, including
 renamed storage. Simultaneous first-run channels converge on the same canonical
-channel while reading the others. The channel gets a random `spotygram-` title,
+channel while reading the others. The channel gets a random `mlib-` title,
 permanent mute, archive placement and no message auto-deletion. Sends are silent;
 `openChat` supplies live events. Startup and reconnection reconcile history.
 There is no idle polling; server delays and bounded retry backoff preserve pending
@@ -230,7 +232,7 @@ different chats cannot acknowledge each other's uploads. An incoming snapshot's
 `through` must precede its own message, and a delta must carry zero.
 Reads validate the complete incoming collection before one merge transaction.
 Unknown formats and invalid documents retain the catalog and pending edits.
-Documents are bounded to 8 MiB compressed and 32 MiB expanded; downloaded sync
+Documents are bounded to 32 MiB compressed and 128 MiB expanded; downloaded sync
 documents and upload staging files are discarded after use.
 
 Library settings apply through the same shared app controls. Speed, order, repeat,
@@ -238,7 +240,7 @@ volume and mute stay local, together with the queue, last track and listening
 positions. Startup removes old speed/order/repeat records from local sync storage;
 incoming legacy settings are ignored without rejecting other library records.
 The profile extension was introduced in format 3; the current MLib protocol is
-format 5 and existing records remain readable.
+format 6 and records in formats 1–6 remain readable.
 Five-second checkpoints, pause, seek, track change and orderly exit write only local
 playback storage. Audio copies, downloads, indexing
 checkpoints, native sessions and installation state belong to each device.
@@ -477,6 +479,8 @@ graphics memory remain outside that limit.
 G1 targets 10 ms collection pauses; this is a latency target, not a frame-time guarantee.
 
 ## Update trust and installation
+
+> **HISTÓRICO / HISTORICAL:** the desktop installer and signed-update paragraphs below describe the inherited Spotygram trust chain. In current MLib, desktop packaging is disabled (`desktop.yml`, `package-desktop.py`, `build-desktop.py`) and desktop update verification fails closed because no MLib `update-key.pub` is provisioned. Android signing and GitHub update checks remain active.
 
 `AppUpdates` makes one foreground-triggered request to the fixed public GitHub latest
 release endpoint. Attempts persist before network access: 24 hours automatically,

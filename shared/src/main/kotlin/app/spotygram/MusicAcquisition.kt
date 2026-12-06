@@ -118,9 +118,12 @@ data class AcquisitionReview(
     val id: String,
     val tracks: List<AcquisitionReviewTrack>,
     val destinationTitle: String,
+    // ACQ-04: titles whose option failed or never completed. They are stored in
+    // the review journal so retrying does not require re-typing the query.
+    val failedTitles: List<String> = emptyList(),
 )
 
-private data class PendingReview(
+internal data class PendingReview(
     val id: String,
     val session: SearchSession,
     val completed: List<AcquiredItem>,
@@ -129,15 +132,16 @@ private data class PendingReview(
     val jobId: String,
     val pending: PendingAcquisitionJob,
     val botTurnFinished: Boolean,
+    val failedTitles: List<String> = emptyList(),
 )
-private data class SearchSession(
+internal data class SearchSession(
     val search: AcquisitionSearch,
     val botChatId: Long,
     val resultMessageId: Long,
     val targetAlbumId: String? = null,
 )
 
-private data class AcquiredItem(
+internal data class AcquiredItem(
     val option: AcquisitionOption,
     val tracks: List<Track>,
     val importedIds: Set<String> = emptySet(),
@@ -160,6 +164,37 @@ private data class AudioCollection(
 }
 
 /**
+ * Reconcilies jobs interrupted by process death. QUEUED jobs were never started and stay
+ * resumable; only RUNNING/FORWARDING had in-flight work that must surface as PARTIAL.
+ */
+internal fun reconcileStaleJobs(
+    jobs: List<AcquisitionJob>,
+    reviewJobId: String?,
+    text: (Int) -> String,
+): List<AcquisitionJob> {
+    val now = System.currentTimeMillis()
+    return jobs.map { job ->
+        if (job.status == AcquisitionJobStatus.RUNNING ||
+            job.status == AcquisitionJobStatus.FORWARDING
+        ) {
+            job.copy(
+                // A review still owns its job; otherwise the job was interrupted.
+                // Both cases stop showing a stale RUNNING/FORWARDING state.
+                status = AcquisitionJobStatus.PARTIAL,
+                error = if (job.id == reviewJobId) {
+                    text(R.string.acq_review_pending)
+                } else {
+                    text(R.string.acq_partial)
+                },
+                updatedAt = now,
+            )
+        } else {
+            job
+        }
+    }
+}
+
+/**
  * Native MLib implementation of the Telegram bot workflow used by MCat Player.
  *
  * It deliberately uses the already-authenticated TDLib client. No MCat HTTP API,
@@ -178,14 +213,28 @@ class MusicAcquisition(private val app: SpotygramApp) {
     private val searchCancellationRequested = AtomicBoolean(false)
     private val pendingJobKey = "mlib_pending_music_acquisition"
     private val jobsKey = "mlib_acquisition_jobs"
+    private val reviewKey = "mlib_pending_music_acquisition_review"
     private var pendingReview: PendingReview? = null
 
     init {
+        // ACQ-01: restore the review and its forwarded tracks before the UI opens.
+        // Any job left RUNNING/FORWARDING by a previous process is reconciled here;
+        // it cannot make progress until a persisted review/pending journal resumes.
+        val restoredReview = readPendingReview()
+        pendingReview = restoredReview
+        val storedJobs = readJobs()
+        val reconciledJobs = reconcileStaleJobs(storedJobs, restoredReview?.jobId) { id ->
+            // MusicAcquisition is lazy and may be constructed before AppText is
+            // initialized in tests; never fail startup just to localize this note.
+            runCatching { tr(id) }.getOrDefault("")
+        }
         state.value =
-            state.value.copy(
+            AcquisitionState(
                 pendingJob = readPendingJob(),
-                jobs = readJobs(),
+                jobs = reconciledJobs,
+                review = restoredReview?.review(),
             )
+        if (reconciledJobs != storedJobs) persistJobs(reconciledJobs)
     }
 
     suspend fun search(
@@ -342,9 +391,9 @@ class MusicAcquisition(private val app: SpotygramApp) {
         state.value = state.value.copy(search = null, progress = "", error = "", outcome = null)
     }
 
-    private class SearchCancelledException : RuntimeException("Pesquisa cancelada.")
+    private class SearchCancelledException : RuntimeException()
 
-    private class AcquisitionCancelledException : RuntimeException("Obtenção cancelada.")
+    private class AcquisitionCancelledException : RuntimeException()
 
     private fun checkAcquisitionNotCancelled() {
         if (acquisitionCancellationRequested.get()) throw AcquisitionCancelledException()
@@ -506,30 +555,32 @@ class MusicAcquisition(private val app: SpotygramApp) {
                     }
                 }
             if (reviewTracks.isNotEmpty()) {
-                val review =
-                    AcquisitionReview(
-                        id = UUID.randomUUID().toString(),
-                        tracks = reviewTracks,
-                        destinationTitle = destinationTitle,
-                    )
-                pendingReview =
-                    PendingReview(
-                        id = review.id,
-                        session = session,
-                        completed = completed.toList(),
-                        destinationChoice = destinationChoice,
-                        destinationTitle = destinationTitle,
-                        jobId = jobId,
-                        pending = pending,
-                        botTurnFinished = botTurnFinished,
-                    )
-                clearPendingJob()
+                // ACQ-04: keep every title that did not finish successfully with
+                // the review so the UI can retry it after the selected tracks are
+                // committed. retryTitles already covers errors and not-attempted
+                // options (e.g. after an unfinished bot turn).
+                val failedTitles = retryTitles.distinct()
+                val journal = PendingReview(
+                    id = UUID.randomUUID().toString(),
+                    session = session,
+                    completed = completed.toList(),
+                    destinationChoice = destinationChoice,
+                    destinationTitle = destinationTitle,
+                    jobId = jobId,
+                    pending = pending,
+                    botTurnFinished = botTurnFinished,
+                    failedTitles = failedTitles,
+                )
+                // ACQ-01: write the review and drop the pending journal in one
+                // atomic preference commit. A crash from here on restores the
+                // review (and its forwarded messages) instead of orphaning audio.
+                persistReview(journal)
                 activeSearchId = null
                 state.value =
                     state.value.copy(
                         acquiring = false,
                         progress = "",
-                        review = review,
+                        review = journal.review(),
                         outcome = null,
                         error = completed.filter { it.error.isNotEmpty() }
                             .joinToString("\n") { "${it.option.title}: ${it.error}" },
@@ -569,9 +620,8 @@ class MusicAcquisition(private val app: SpotygramApp) {
                     val parsedName = MusicAcquisitionRules.parseArtistAndTitle(item.option.title)
                     val title = targetAlbum?.title
                         ?: parsedName.title.ifBlank { MusicAcquisitionRules.cleanCollectionTitle(item.option.title) }
-                    val artist = targetAlbum?.artist?.takeIf {
-                        it.isNotBlank() && !it.equals("Artista Desconhecido", ignoreCase = true)
-                    } ?: parsedName.artist.ifBlank { first.artist }
+                    val artist = targetAlbum?.artist?.takeIf { it.isNotBlank() }
+                        ?: parsedName.artist.ifBlank { first.artist }
                     // MCat first checks the explicitly selected album, then its
                     // own areAlbumsDuplicate() rules before creating a new one.
                     val existingAlbum = targetAlbum ?: app.library.state.value.albums.firstOrNull {
@@ -748,6 +798,22 @@ class MusicAcquisition(private val app: SpotygramApp) {
     }
 
     suspend fun commitReview(selectedIds: Set<String>): AcquisitionOutcome = botLane.withLock {
+        commitReviewLocked(selectedIds, retryFailed = false)
+    }
+
+    /**
+     * ACQ-04: commit the selected tracks and queue the titles that failed with this
+     * review. The pending journal is not cleared before the commit succeeds, so a
+     * crash cannot lose the forwarded audio or the failed set.
+     */
+    suspend fun retryFailedReview(selectedIds: Set<String>): AcquisitionOutcome = botLane.withLock {
+        commitReviewLocked(selectedIds, retryFailed = true)
+    }
+
+    private suspend fun commitReviewLocked(
+        selectedIds: Set<String>,
+        retryFailed: Boolean,
+    ): AcquisitionOutcome {
         val review = pendingReview ?: error(tr(R.string.acq_review_pending))
         val selectedCompleted =
             review.completed
@@ -759,28 +825,31 @@ class MusicAcquisition(private val app: SpotygramApp) {
                 }
                 .filter { it.tracks.isNotEmpty() }
         if (selectedCompleted.isEmpty()) {
-            return@withLock cancelReview()
+            return cancelReviewLocked()
         }
         state.value = state.value.copy(acquiring = true, progress = "", error = "")
         try {
+            // ACQ-03: only unchecked forwarded tracks whose deletion Telegram
+            // confirms are removed from the library index. Failed deletions stay
+            // visible and are reported instead of being silently treated as gone.
             val rejected =
                 review.completed.flatMap { item ->
                     item.tracks.filter { it.id in item.importedIds && it.id !in selectedIds }
                 }
+            val confirmedRejected = linkedMapOf<Long, MutableList<Long>>()
+            val deletionFailures = mutableListOf<String>()
             rejected.groupBy { it.chatId }.forEach { (chatId, tracks) ->
-                tracks.chunked(100).forEach { chunk ->
-                    runCatching {
-                        request(
-                            json(
-                                "deleteMessages",
-                                "chat_id" to chatId,
-                                "message_ids" to JSONArray(chunk.map { it.messageId }),
-                                "revoke" to true,
-                            )
-                        )
-                    }
+                val result = deleteMessagesConfirmed(chatId, tracks.map { it.messageId })
+                if (result.confirmed.isNotEmpty()) {
+                    confirmedRejected.getOrPut(chatId) { mutableListOf() }.addAll(result.confirmed)
                 }
+                deletionFailures += result.failures
             }
+            confirmedRejected.forEach { (chatId, messageIds) ->
+                if (messageIds.isNotEmpty()) app.library.unavailable(chatId, messageIds)
+            }
+            val deletionFailureText = deletionFailures.distinct().joinToString(" ").take(240)
+
             val newlyImported =
                 selectedCompleted.flatMap { item ->
                     item.tracks.filter { it.id in item.importedIds }
@@ -805,9 +874,8 @@ class MusicAcquisition(private val app: SpotygramApp) {
                                 MusicAcquisitionRules.cleanCollectionTitle(item.option.title)
                             }
                     val artist =
-                        targetAlbum?.artist?.takeIf {
-                            it.isNotBlank() && !it.equals("Artista Desconhecido", ignoreCase = true)
-                        } ?: parsed.artist.ifBlank { first.artist }
+                        targetAlbum?.artist?.takeIf { it.isNotBlank() }
+                            ?: parsed.artist.ifBlank { first.artist }
                     val existing =
                         targetAlbum ?: app.library.state.value.albums.firstOrNull {
                             MusicAcquisitionRules.areAlbumsDuplicate(
@@ -861,12 +929,17 @@ class MusicAcquisition(private val app: SpotygramApp) {
 
             val failed = selectedCompleted.count { it.error.isNotEmpty() }
             val partial = selectedCompleted.any { it.partial || it.error.isNotEmpty() }
+            val jobPartial = partial || deletionFailureText.isNotBlank()
             updateJob(review.jobId) {
                 it.copy(
                     status =
-                        if (partial) AcquisitionJobStatus.PARTIAL
+                        if (jobPartial) AcquisitionJobStatus.PARTIAL
                         else AcquisitionJobStatus.COMPLETED,
-                    error = if (partial) tr(R.string.acq_partial) else "",
+                    error =
+                        listOf(
+                            if (partial) tr(R.string.acq_partial) else "",
+                            deletionFailureText,
+                        ).filter { value -> value.isNotBlank() }.joinToString(" "),
                     items =
                         it.items.map { item ->
                             if (item.status == AcquisitionJobStatus.FAILED) item
@@ -879,6 +952,14 @@ class MusicAcquisition(private val app: SpotygramApp) {
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
             }
+            val baseNote =
+                when (review.session.search.contentType) {
+                    AcquisitionContentType.ALBUM ->
+                        if (acquiredAlbums.isEmpty()) tr(R.string.acq_album_not_created)
+                        else tr(R.string.acq_tracks_added, acquiredAlbums.size)
+                    AcquisitionContentType.ARTIST -> tr(R.string.acq_search_help)
+                    else -> ""
+                }
             val outcome =
                 AcquisitionOutcome(
                     imported = importedIds.size,
@@ -888,26 +969,44 @@ class MusicAcquisition(private val app: SpotygramApp) {
                     collectionTitle =
                         selectedCompleted.joinToString(", ") { it.option.title },
                     note =
-                        when (review.session.search.contentType) {
-                            AcquisitionContentType.ALBUM ->
-                                if (acquiredAlbums.isEmpty()) tr(R.string.acq_album_not_created)
-                                else tr(R.string.acq_tracks_added, acquiredAlbums.size)
-                            AcquisitionContentType.ARTIST -> tr(R.string.acq_search_help)
-                            else -> ""
-                        },
+                        listOf(baseNote, deletionFailureText)
+                            .filter { value -> value.isNotBlank() }
+                            .joinToString(" "),
                 )
-            pendingReview = null
-            clearPendingJob()
+            // ACQ-01/ACQ-04: settle the review and its optional retry job in one commit.
+            val retry =
+                if (retryFailed && review.failedTitles.isNotEmpty()) {
+                    review.pending.copy(
+                        selectedTitles = review.failedTitles.distinct(),
+                        awaitingBotCompletion = false,
+                        botChatId = 0L,
+                        botMessageCursor = 0L,
+                    )
+                } else {
+                    null
+                }
+            finishReviewJournal(retry)
             activeSearchId = null
+            var finalOutcome = outcome
+            if (retry != null) {
+                finalOutcome =
+                    outcome.copy(
+                        note =
+                            listOf(outcome.note, tr(R.string.acquisition_retry_job))
+                                .filter { value -> value.isNotBlank() }
+                                .joinToString(" "),
+                    )
+            }
             state.value =
                 state.value.copy(
                     acquiring = false,
                     progress = "",
                     review = null,
-                    outcome = outcome,
-                    pendingJob = null,
+                    outcome = finalOutcome,
+                    pendingJob = state.value.pendingJob,
+                    error = deletionFailureText,
                 )
-            outcome
+            return finalOutcome
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             state.value =
@@ -916,42 +1015,108 @@ class MusicAcquisition(private val app: SpotygramApp) {
         }
     }
 
-    suspend fun cancelReview(): AcquisitionOutcome {
+    suspend fun cancelReview(): AcquisitionOutcome = botLane.withLock {
+        cancelReviewLocked()
+    }
+
+    private suspend fun cancelReviewLocked(): AcquisitionOutcome {
         val review = pendingReview ?: error(tr(R.string.acq_no_pending))
-        val forwarded =
-            review.completed.flatMap { item ->
-                item.tracks.filter { it.id in item.importedIds }
+        state.value = state.value.copy(acquiring = true, progress = "", error = "")
+        try {
+            val forwarded =
+                review.completed.flatMap { item ->
+                    item.tracks.filter { it.id in item.importedIds }
+                }.distinctBy { it.chatId to it.messageId }
+            // ACQ-03: rejection is a destructive operation. Keep the review (and
+            // the forwarded audio) if Telegram does not confirm every deletion.
+            val confirmed = linkedMapOf<Long, MutableList<Long>>()
+            val failures = mutableListOf<String>()
+            forwarded.groupBy { it.chatId }.forEach { (chatId, tracks) ->
+                val result = deleteMessagesConfirmed(chatId, tracks.map { it.messageId })
+                if (result.confirmed.isNotEmpty()) {
+                    confirmed.getOrPut(chatId) { mutableListOf() }.addAll(result.confirmed)
+                }
+                failures += result.failures
             }
-        forwarded.groupBy { it.chatId }.forEach { (chatId, tracks) ->
-            tracks.chunked(100).forEach { chunk ->
-                runCatching {
+            if (failures.isNotEmpty()) {
+                val failureText = failures.distinct().joinToString("\n").take(240)
+                updateJob(review.jobId) {
+                    it.copy(status = AcquisitionJobStatus.PARTIAL, error = tr(R.string.acq_partial))
+                }
+                state.value =
+                    state.value.copy(acquiring = false, progress = "", error = failureText)
+                return AcquisitionOutcome(
+                    imported = 0,
+                    reused = 0,
+                    failed = forwarded.size,
+                    note = tr(R.string.acq_partial),
+                )
+            }
+            confirmed.forEach { (chatId, messageIds) ->
+                if (messageIds.isNotEmpty()) app.library.unavailable(chatId, messageIds)
+            }
+            updateJob(review.jobId) {
+                it.copy(status = AcquisitionJobStatus.FAILED, error = tr(R.string.acq_review_rejected))
+            }
+            clearReviewJournal()
+            activeSearchId = null
+            val outcome =
+                AcquisitionOutcome(
+                    imported = 0,
+                    reused = 0,
+                    failed = 0,
+                    note = tr(R.string.acq_review_rejected),
+                )
+            state.value =
+                state.value.copy(
+                    acquiring = false,
+                    progress = "",
+                    review = null,
+                    pendingJob = null,
+                    outcome = outcome,
+                    error = "",
+                )
+            return outcome
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            state.value =
+                state.value.copy(acquiring = false, progress = "", error = friendly(error))
+            throw error
+        }
+    }
+
+    private suspend fun deleteMessagesConfirmed(chatId: Long, messageIds: List<Long>): ChatDeletion {
+        val confirmed = mutableListOf<Long>()
+        val failures = mutableListOf<String>()
+        messageIds.distinct().chunked(100).forEach { chunk ->
+            try {
+                val response =
                     request(
                         json(
                             "deleteMessages",
                             "chat_id" to chatId,
-                            "message_ids" to JSONArray(chunk.map { it.messageId }),
+                            "message_ids" to JSONArray(chunk),
                             "revoke" to true,
                         )
                     )
+                if (AcquisitionJournal.deletionConfirmed(response)) {
+                    confirmed += chunk
+                } else {
+                    failures += response.optString("message").ifBlank { tr(R.string.acq_partial) }
                 }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                failures += friendly(error)
             }
         }
-        updateJob(review.jobId) {
-            it.copy(status = AcquisitionJobStatus.FAILED, error = tr(R.string.acq_review_rejected))
-        }
-        pendingReview = null
-        clearPendingJob()
-        activeSearchId = null
-        state.value =
-            state.value.copy(
-                acquiring = false,
-                progress = "",
-                review = null,
-                pendingJob = null,
-                outcome = AcquisitionOutcome(imported = 0, reused = 0, failed = 0, note = tr(R.string.acq_review_rejected)),
-            )
-        return state.value.outcome!!
+        return ChatDeletion(chatId, confirmed, failures)
     }
+
+    private data class ChatDeletion(
+        val chatId: Long,
+        val confirmed: List<Long>,
+        val failures: List<String>,
+    )
     /**
      * Rebuilds the bot search after process death and retries the selected results.
      * The destination is refreshed first, so audio forwarded just before a crash
@@ -1148,44 +1313,81 @@ class MusicAcquisition(private val app: SpotygramApp) {
 
     private fun readPendingJob(): PendingAcquisitionJob? = runCatching {
         val raw = app.prefs.getString(pendingJobKey, null) ?: return null
-        val json = JSONObject(raw)
-        val titles = json.optJSONArray("selected_titles") ?: JSONArray()
-        PendingAcquisitionJob(
-            query = json.getString("query"),
-            contentType = AcquisitionContentType.valueOf(json.getString("content_type")),
-            provider = AcquisitionProvider.valueOf(json.getString("provider")),
-            selectedTitles = (0 until titles.length()).map { titles.getString(it) },
-            destinationChatId = json.getLong("destination_chat_id"),
-            telegramUserId = json.optLong("telegram_user_id"),
-            targetAlbumId = json.opt("target_album_id")
-                ?.takeUnless { it == JSONObject.NULL }
-                ?.toString()
-                ?.takeIf(String::isNotBlank),
-            updatedAt = json.optLong("updated_at", System.currentTimeMillis()),
-            awaitingBotCompletion = json.optBoolean("awaiting_bot_completion", false),
-            botChatId = json.optLong("bot_chat_id", 0L),
-            botMessageCursor = json.optLong("bot_message_cursor", 0L),
-        )
+        AcquisitionJournal.decodePendingJob(JSONObject(raw))
     }.getOrNull()
 
     private fun persistPendingJob(job: PendingAcquisitionJob) {
-        val json = JSONObject()
-            .put("query", job.query)
-            .put("content_type", job.contentType.name)
-            .put("provider", job.provider.name)
-            .put("selected_titles", JSONArray(job.selectedTitles))
-            .put("destination_chat_id", job.destinationChatId)
-            .put("telegram_user_id", job.telegramUserId)
-            .put("target_album_id", job.targetAlbumId ?: JSONObject.NULL)
-            .put("awaiting_bot_completion", job.awaitingBotCompletion)
-            .put("bot_chat_id", job.botChatId)
-            .put("bot_message_cursor", job.botMessageCursor)
-            .put("updated_at", System.currentTimeMillis())
+        val json = AcquisitionJournal.encodePendingJob(job)
         check(app.prefs.edit().putString(pendingJobKey, json.toString()).commit()) {
             tr(R.string.acq_pending_save_failed)
         }
         state.value = state.value.copy(pendingJob = job)
     }
+
+    private fun readPendingReview(): PendingReview? = runCatching {
+        val raw = app.prefs.getString(reviewKey, null) ?: return null
+        AcquisitionJournal.decodeReview(raw)
+    }.getOrNull()
+
+    private fun persistReview(review: PendingReview) {
+        // The review and the removal of the resume journal share one commit:
+        // either the review is durable, or the pending job remains resumable.
+        val json = AcquisitionJournal.encodeReview(review)
+        check(
+            app.prefs.edit()
+                .putString(reviewKey, json.toString())
+                .remove(pendingJobKey)
+                .commit()
+        ) {
+            tr(R.string.acq_pending_save_failed)
+        }
+        pendingReview = review
+        state.value = state.value.copy(pendingJob = null, review = review.review())
+    }
+
+    private fun clearReviewJournal() {
+        check(app.prefs.edit().remove(reviewKey).remove(pendingJobKey).commit()) {
+            tr(R.string.acq_pending_clear_failed)
+        }
+        pendingReview = null
+        state.value = state.value.copy(review = null, pendingJob = null)
+    }
+
+    /** Retire the review and optionally persist its retry job in a single preferences commit. */
+    private fun finishReviewJournal(retry: PendingAcquisitionJob?) {
+        check(
+            AcquisitionJournal.handoff(
+                app.prefs.edit(),
+                reviewKey,
+                pendingJobKey,
+                retry,
+            )
+        ) {
+            tr(R.string.acq_pending_save_failed)
+        }
+        pendingReview = null
+        state.value = state.value.copy(review = null, pendingJob = retry)
+    }
+
+    private fun PendingReview.review(): AcquisitionReview =
+        AcquisitionReview(
+            id = id,
+            tracks =
+                completed.flatMap { item ->
+                    item.tracks.map { track ->
+                        AcquisitionReviewTrack(
+                            id = track.id,
+                            title = track.title,
+                            artist = track.artist,
+                            optionNumber = item.option.number,
+                            optionTitle = item.option.title,
+                            imported = track.id in item.importedIds,
+                        )
+                    }
+                },
+            destinationTitle = destinationTitle,
+            failedTitles = failedTitles,
+        )
 
     fun discardPending() {
         // Pending jobs can be discarded after any MCat completion condition;
@@ -1211,13 +1413,19 @@ class MusicAcquisition(private val app: SpotygramApp) {
         val botChatId = session.botChatId
         // Do not skip an entire collection because its first track already exists.
         // Partial retries must still fetch missing tracks and release the bot turn.
+        // ACQ-02: destination-only is the default. A duplicate that exists only
+        // in another source is therefore not reused; it is forwarded into the
+        // destination as a copy. Cross-source reuse remains an explicit opt-out.
         val allowedDedupChats =
-            if (app.prefs.getBoolean("dedup_destination_only", false)) {
-                mutableSetOf(destinationChatId)
-            } else {
-                app.library.state.value.sources.mapTo(mutableSetOf()) { it.id }
-                    .apply { add(destinationChatId) }
-            }
+            MusicAcquisitionRules.dedupChats(
+                destinationOnly =
+                    app.prefs.getBoolean(
+                        "dedup_destination_only",
+                        MusicAcquisitionRules.DEFAULT_DEDUP_DESTINATION_ONLY,
+                    ),
+                destinationChatId = destinationChatId,
+                sourceIds = app.library.state.value.sources.map { it.id },
+            )
         val latestBeforeSelection = latestMessageId(botChatId)
         val searchMessage = request(
             json("getMessage", "chat_id" to botChatId, "message_id" to session.resultMessageId)
@@ -1798,4 +2006,316 @@ class MusicAcquisition(private val app: SpotygramApp) {
 
     private fun friendly(error: Throwable): String =
         error.message?.takeIf { it.isNotBlank() }?.take(240) ?: tr(R.string.acq_failed)
+}
+/**
+ * Durable JSON form of the acquisition review. It is stored before the pending
+ * journal is removed so a process death cannot orphan forwarded audio (ACQ-01)
+ * or lose the retry set for partial failures (ACQ-04).
+ */
+internal object AcquisitionJournal {
+    private const val VERSION = 1
+
+    fun deletionConfirmed(response: JSONObject): Boolean = response.kind() == "ok"
+
+    /**
+     * Atomically retires the review and optionally installs its retry job. A crash can
+     * never observe "review gone, retry not written" because both changes share one commit.
+     */
+    fun handoff(
+        editor: Preferences.Editor,
+        reviewKey: String,
+        pendingJobKey: String,
+        retry: PendingAcquisitionJob?,
+    ): Boolean {
+        editor.remove(reviewKey)
+        if (retry == null) {
+            editor.remove(pendingJobKey)
+        } else {
+            editor.putString(pendingJobKey, encodePendingJob(retry).toString())
+        }
+        return editor.commit()
+    }
+
+    fun encodePendingJob(job: PendingAcquisitionJob): JSONObject =
+        JSONObject()
+            .put("query", job.query)
+            .put("content_type", job.contentType.name)
+            .put("provider", job.provider.name)
+            .put("selected_titles", JSONArray(job.selectedTitles))
+            .put("destination_chat_id", job.destinationChatId)
+            .put("telegram_user_id", job.telegramUserId)
+            .put("target_album_id", job.targetAlbumId ?: JSONObject.NULL)
+            .put("awaiting_bot_completion", job.awaitingBotCompletion)
+            .put("bot_chat_id", job.botChatId)
+            .put("bot_message_cursor", job.botMessageCursor)
+            .put("updated_at", job.updatedAt)
+
+    fun decodePendingJob(json: JSONObject): PendingAcquisitionJob {
+        val titles = json.optJSONArray("selected_titles") ?: JSONArray()
+        return PendingAcquisitionJob(
+            query = json.getString("query"),
+            contentType = contentType(json.optString("content_type")),
+            provider = provider(json.optString("provider")),
+            selectedTitles = (0 until titles.length()).map { titles.getString(it) },
+            destinationChatId = json.getLong("destination_chat_id"),
+            telegramUserId = json.optLong("telegram_user_id"),
+            targetAlbumId = json.opt("target_album_id")
+                ?.takeUnless { it == JSONObject.NULL }
+                ?.toString()
+                ?.takeIf(String::isNotBlank),
+            updatedAt = json.optLong("updated_at", System.currentTimeMillis()),
+            awaitingBotCompletion = json.optBoolean("awaiting_bot_completion", false),
+            botChatId = json.optLong("bot_chat_id", 0L),
+            botMessageCursor = json.optLong("bot_message_cursor", 0L),
+        )
+    }
+
+    fun encodeReview(review: PendingReview): JSONObject =
+        JSONObject()
+            .put("version", VERSION)
+            .put("id", review.id)
+            .put("session", encodeSession(review.session))
+            .put("completed", JSONArray().apply { review.completed.forEach { put(encodeItem(it)) } })
+            .put("destination", encodeChoice(review.destinationChoice))
+            .put("destination_title", review.destinationTitle)
+            .put("job_id", review.jobId)
+            .put("pending", encodePendingJob(review.pending))
+            .put("bot_turn_finished", review.botTurnFinished)
+            .put("failed_titles", JSONArray(review.failedTitles))
+            .put("updated_at", System.currentTimeMillis())
+
+    fun decodeReview(raw: String): PendingReview? =
+        runCatching { decodeReview(JSONObject(raw)) }.getOrNull()
+
+    fun decodeReview(json: JSONObject): PendingReview {
+        val completed = mutableListOf<AcquiredItem>()
+        json.optJSONArray("completed")?.let { items ->
+            for (index in 0 until items.length()) {
+                items.optJSONObject(index)?.let { completed += decodeItem(it) }
+            }
+        }
+        val storedFailed = mutableListOf<String>()
+        json.optJSONArray("failed_titles")?.let { titles ->
+            for (index in 0 until titles.length()) storedFailed += titles.optString(index)
+        }
+        val failedTitles =
+            storedFailed.filter(String::isNotBlank).ifEmpty {
+                completed.filter { it.error.isNotBlank() }.map { it.option.title }.distinct()
+            }
+        return PendingReview(
+            id = json.getString("id"),
+            session = decodeSession(json.getJSONObject("session")),
+            completed = completed,
+            destinationChoice = decodeChoice(json.getJSONObject("destination")),
+            destinationTitle = json.optString("destination_title"),
+            jobId = json.getString("job_id"),
+            pending = decodePendingJob(json.getJSONObject("pending")),
+            botTurnFinished = json.optBoolean("bot_turn_finished", true),
+            failedTitles = failedTitles,
+        )
+    }
+
+    private fun encodeSession(session: SearchSession): JSONObject {
+        val search = session.search
+        return JSONObject()
+            .put(
+                "search",
+                JSONObject()
+                    .put("id", search.id)
+                    .put("query", search.query)
+                    .put("content_type", search.contentType.name)
+                    .put("provider", search.provider.name)
+                    .put(
+                        "results",
+                        JSONArray().apply {
+                            search.results.forEach { option ->
+                                put(
+                                    JSONObject()
+                                        .put("number", option.number)
+                                        .put("title", option.title)
+                                )
+                            }
+                        },
+                    )
+                    .put("expires_at", search.expiresAt)
+                    .put(
+                        "cached_messages",
+                        JSONObject().apply {
+                            search.cachedMessages.forEach { (number, ids) ->
+                                put(number.toString(), JSONArray(ids))
+                            }
+                        },
+                    )
+                    .put("from_history", search.fromHistory),
+            )
+            .put("bot_chat_id", session.botChatId)
+            .put("result_message_id", session.resultMessageId)
+            .put("target_album_id", session.targetAlbumId ?: JSONObject.NULL)
+    }
+
+    private fun decodeSession(json: JSONObject): SearchSession {
+        val search = json.getJSONObject("search")
+        val results = mutableListOf<AcquisitionOption>()
+        search.optJSONArray("results")?.let { array ->
+            for (index in 0 until array.length()) {
+                array.optJSONObject(index)?.let { option ->
+                    results += AcquisitionOption(option.optInt("number"), option.optString("title"))
+                }
+            }
+        }
+        val cached = linkedMapOf<Int, List<Long>>()
+        search.optJSONObject("cached_messages")?.let { messages ->
+            messages.keys().forEach { key ->
+                val number = key.toIntOrNull() ?: return@forEach
+                val array = messages.optJSONArray(key) ?: return@forEach
+                cached[number] = (0 until array.length()).map { array.optLong(it) }
+            }
+        }
+        return SearchSession(
+            search =
+                AcquisitionSearch(
+                    id = search.optString("id"),
+                    query = search.optString("query"),
+                    contentType = contentType(search.optString("content_type")),
+                    provider = provider(search.optString("provider")),
+                    results = results,
+                    expiresAt = search.optLong("expires_at"),
+                    cachedMessages = cached,
+                    fromHistory = search.optBoolean("from_history", false),
+                ),
+            botChatId = json.optLong("bot_chat_id"),
+            resultMessageId = json.optLong("result_message_id"),
+            targetAlbumId = json.opt("target_album_id")
+                ?.takeUnless { it == JSONObject.NULL }
+                ?.toString()
+                ?.takeIf(String::isNotBlank),
+        )
+    }
+
+    private fun encodeItem(item: AcquiredItem): JSONObject =
+        JSONObject()
+            .put("option", JSONObject().put("number", item.option.number).put("title", item.option.title))
+            .put("tracks", JSONArray().apply { item.tracks.forEach { put(encodeTrack(it)) } })
+            .put("imported_ids", JSONArray(item.importedIds.toList()))
+            .put("error", item.error)
+            .put("skipped_duplicate", item.skippedDuplicate)
+            .put("partial", item.partial)
+            .put("bot_finished", item.botFinished)
+            .put("bot_chat_id", item.botChatId)
+            .put("bot_message_cursor", item.botMessageCursor)
+
+    private fun decodeItem(json: JSONObject): AcquiredItem {
+        val option = json.optJSONObject("option")
+        val tracks = mutableListOf<Track>()
+        json.optJSONArray("tracks")?.let { array ->
+            for (index in 0 until array.length()) {
+                array.optJSONObject(index)?.let { track -> decodeTrack(track)?.let(tracks::add) }
+            }
+        }
+        val imported = mutableSetOf<String>()
+        json.optJSONArray("imported_ids")?.let { array ->
+            for (index in 0 until array.length()) imported += array.optString(index)
+        }
+        return AcquiredItem(
+            option =
+                AcquisitionOption(
+                    number = option?.optInt("number") ?: 0,
+                    title = option?.optString("title").orEmpty(),
+                ),
+            tracks = tracks,
+            importedIds = imported,
+            error = json.optString("error"),
+            skippedDuplicate = json.optBoolean("skipped_duplicate", false),
+            partial = json.optBoolean("partial", false),
+            botFinished = json.optBoolean("bot_finished", true),
+            botChatId = json.optLong("bot_chat_id", 0L),
+            botMessageCursor = json.optLong("bot_message_cursor", 0L),
+        )
+    }
+
+    private fun encodeChoice(choice: ChatChoice): JSONObject =
+        JSONObject()
+            .put("id", choice.id)
+            .put("title", choice.title)
+            .put("can_post", choice.canPost)
+            .put("group_or_channel", choice.groupOrChannel)
+            .put("is_channel", choice.isChannel)
+
+    private fun decodeChoice(json: JSONObject): ChatChoice =
+        ChatChoice(
+            id = json.optLong("id"),
+            title = json.optString("title"),
+            canPost = json.optBoolean("can_post", true),
+            groupOrChannel = json.optBoolean("group_or_channel", false),
+            isChannel = json.optBoolean("is_channel", false),
+        )
+
+    /**
+     * File ids and TDLib client state die with the process. Keep the message
+     * coordinates and metadata, but rebind the audio file lazily after restart.
+     */
+    private fun encodeTrack(track: Track): JSONObject =
+        JSONObject()
+            .put("id", track.id)
+            .put("chat_id", track.chatId)
+            .put("message_id", track.messageId)
+            .put("title", track.title)
+            .put("artist", track.artist)
+            .put("duration", track.duration)
+            .put("size", track.size)
+            .put("source", track.source)
+            .put("date", track.date)
+            .put("art", track.art)
+            .put("path", track.path)
+            .put("liked", track.liked)
+            .put("available", track.available)
+            .put("document", track.document)
+            .put("file_key", track.fileKey)
+            .put("remote_id", track.remoteId)
+            .put("saved", track.saved)
+            .put("temporary", track.temporary)
+            .put("profile_user_id", track.profileUserId)
+            .put("profile_position", track.profilePosition)
+            .put("in_library", track.inLibrary)
+
+    private fun decodeTrack(json: JSONObject): Track? {
+        val chatId = json.optLong("chat_id")
+        val messageId = json.optLong("message_id")
+        val id = json.optString("id").ifBlank { "$chatId:$messageId" }
+        if (id.isBlank()) return null
+        return Track(
+            id = id,
+            chatId = chatId,
+            messageId = messageId,
+            fileId = 0,
+            title = json.optString("title"),
+            artist = json.optString("artist"),
+            duration = json.optInt("duration"),
+            size = json.optLong("size"),
+            source = json.optString("source"),
+            date = json.optLong("date"),
+            art = json.optString("art"),
+            path = json.optString("path"),
+            liked = json.optBoolean("liked", false),
+            available = json.optBoolean("available", true),
+            document = json.optBoolean("document", false),
+            fileKey = json.optString("file_key"),
+            remoteId = json.optString("remote_id"),
+            saved = json.optBoolean("saved", chatId == 0L),
+            temporary = json.optBoolean("temporary", false),
+            profileUserId = json.optLong("profile_user_id"),
+            profilePosition = json.optInt("profile_position", -1),
+            inLibrary = json.optBoolean("in_library", true),
+        )
+    }
+
+    private fun contentType(value: String): AcquisitionContentType =
+        AcquisitionContentType.entries.firstOrNull {
+            it.name == value || it.wireValue == value
+        } ?: AcquisitionContentType.TRACK
+
+    private fun provider(value: String): AcquisitionProvider =
+        AcquisitionProvider.entries.firstOrNull {
+            it.name == value || it.wireValue == value
+        } ?: AcquisitionProvider.DEEZER
 }

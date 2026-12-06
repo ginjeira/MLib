@@ -1,5 +1,7 @@
 # MLib — portabilidade da lógica de aquisição MCat / MCat Player
 
+> **HISTÓRICO:** documento de 15-16-11-2026. O schema SQLite indicado abaixo (11) é o do baseline histórico dessa data; o HEAD actual usa schema **13** (ver `PERSISTENCE-AND-SYNC.md`). Não interpretar o schema 11 como estado actual.
+
 **Actualizado:** 15-11-2026  
 **Âmbito:** auditoria estática dos repositórios `ginjeira/MCat` e `ginjeira/MCat-Player`, mais implementação inicial no MLib.  
 **Decisão vinculativa:** MLib incorpora a lógica funcional; não utiliza o serviço, a API, a sessão ou a infraestrutura do MCat.
@@ -162,7 +164,7 @@ A auditoria detalhada e o contrato funcional versionado estão em `PORTABILITY-G
 
 - MLib baseline: `7231aa08022863a5a3f22138ff881fcf4045c340`, branch `feat/mlib-independent-identity`.
 - MCat Player baseline: `a41cf5ceeea023d7b86484cf5c7bf5a7ae7b2132`.
-- SQLite schema: **11**, confirmado directamente em `Library.kt`; qualquer referência anterior a schema 8 está obsoleta.
+- SQLite schema: **11** no baseline histórico de 16-11-2026, confirmado directamente em `Library.kt` nesse HEAD; o HEAD actual usa schema **13** (ver `PERSISTENCE-AND-SYNC.md`). Qualquer referência a schema 8 ou 11 como estado actual está obsoleta.
 - Código presente, paridade de fonte e teste live aprovado são estados distintos.
 
 **Actualização de 20-11-2026:** ACQ-01/ACQ-02 estão fechados ao nível de código e testes no HEAD actual. O worker usa contagem esperada, sinais textuais, primeira faixa em pedido simples, silêncio de 9 segundos e deadlines de 45/240 segundos; `artist` só é multi quando a contagem esperada é superior a um. Falta validação live. Ver [MCAT-PLAYER-PORT-STATUS.md](MCAT-PLAYER-PORT-STATUS.md).

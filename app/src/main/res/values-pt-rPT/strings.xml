@@ -1,0 +1,7 @@
+<resources>
+    <string name="share_audio_rejected">O MLib só aceita ficheiros de áudio partilhados com acesso de leitura.</string>
+    <string name="app_lock_insecure_device">O bloqueio da aplicação está ativo, mas este dispositivo não tem bloqueio de ecrã. Defina um PIN, padrão ou palavra-passe para continuar.</string>
+    <string name="app_lock_open_security">Abrir definições de segurança</string>
+    <string name="app_lock_unavailable">Não foi possível confirmar o bloqueio da aplicação, por isso o MLib mantém-se bloqueado.</string>
+    <string name="import_quota_exceeded">O limite de importação foi atingido. Remova faixas importadas ou liberte espaço e tente novamente.</string>
+</resources>

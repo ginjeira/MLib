@@ -11,6 +11,21 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
+private fun versionParts(value: String): List<Int>? {
+    if (!Regex("[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}").matches(value)) return null
+    return value.split('.').map { it.toInt() }
+}
+
+/** Only a strictly newer version may replace the running installation. */
+internal fun isStrictlyNewer(candidate: String, installed: String): Boolean {
+    val next = versionParts(candidate) ?: return false
+    val current = versionParts(installed) ?: return false
+    for (i in 0..2) {
+        if (next[i] != current[i]) return next[i] > current[i]
+    }
+    return false
+}
+
 /** The helper runs from cache, so Windows releases every file in the old installation. */
 object DesktopUpdater {
     data class Helper(val directory: File, val process: Process)
@@ -44,6 +59,9 @@ object DesktopUpdater {
     }
     fun launchHelper(app: SpotygramApp, staging: File, installed: File, asset: UpdateAsset): Helper {
         require(isInstallation(installed))
+        require(isStrictlyNewer(asset.version, BuildConfig.VERSION_NAME)) {
+            "Refusing to install ${asset.version} over ${BuildConfig.VERSION_NAME}"
+        }
         val job = File(app.cacheDir, "updates/helper-${UUID.randomUUID()}").apply { check(mkdirs()) }
         val description = JSONObject().put("pid", ProcessHandle.current().pid())
             .put("staging", staging.absolutePath).put("installed", installed.absolutePath)
@@ -98,6 +116,9 @@ object DesktopUpdater {
         val version = description.getString("version")
         val target = description.getString("target")
         require(target == DesktopTarget.id)
+        require(isStrictlyNewer(version, BuildConfig.VERSION_NAME)) {
+            "Refusing to install $version over ${BuildConfig.VERSION_NAME}"
+        }
         SignedBundle.verify(staging, version, target)
         File(job, "ready").writeText("ready")
         ProcessHandle.of(description.getLong("pid")).ifPresent { process ->

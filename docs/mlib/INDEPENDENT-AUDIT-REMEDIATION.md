@@ -1,10 +1,14 @@
 # Independent audit remediation — 20 Nov 2026
 
+> **HISTÓRICO / HISTORICAL (20-11-2026).** This record is implementation evidence from that date, not a description of the current HEAD. Statements below such as “format 5”, automatic publication being intentional, or schema-era details are historical. Current truth is recorded in the README, `docs/build.md`, `docs/mlib/PERSISTENCE-AND-SYNC.md` and `docs/mlib/IMPLEMENTATION-AUDIT.md`.
+
 This record maps the independent audit findings to the changes made in the source tree. It is implementation evidence, not device acceptance.
 
 ## Release model
 
-Automatic publication from `main` is intentional: the owner is the only user and uses each patch as an evaluation build. The automatic workflow was not removed. Its documentation now states explicitly that these are evaluation releases, not a stable production channel, and that releases are produced after a successful baseline.
+**HISTÓRICO (20-11-2026):** at the time of this remediation, automatic publication from `main` was considered intentional for the owner's evaluation builds. That is no longer the project policy.
+
+**Current state (RC2):** automatic version bumps/releases from `main` are disabled by default and require `MLIB_AUTO_RELEASE=true`. Publication is manual and gated by the protected `release` environment with reviewers: a `v*` tag push does not publish. A maintainer dispatches the workflow with an existing tag; a read-only job builds and verifies unsigned APKs, and the publish job signs and publishes. If the attempt fails before a release exists, a guarded cleanup job deletes the tag.
 
 ## Fixes
 

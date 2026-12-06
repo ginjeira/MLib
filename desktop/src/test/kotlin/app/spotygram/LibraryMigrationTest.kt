@@ -156,6 +156,86 @@ class LibraryMigrationTest {
     }
 
     @Test
+    fun albumDeduplicationDoesNotBridgeEditionsThroughBlankYear() = runBlocking {
+        // LIB-01: 1998 -> blank -> 2024 must remain three groups. A missing year
+        // is its own group and must never act as a bridge between known years.
+        val root = Files.createTempDirectory("mlib-album-bridge").toFile()
+        var account = 0L
+        val library = library(root)
+        try {
+            library.reload()
+            library.createOrUpdateAlbum("Greatest Hits", "Example Artist", emptyList(), year = "1998")
+            library.createOrUpdateAlbum("Greatest Hits", "Example Artist", emptyList(), year = "2024")
+            account = library.sync.account
+        } finally {
+            library.close()
+        }
+        DesktopDatabase(File(root, "library.db")).use { db ->
+            db.execSQL(
+                "INSERT INTO albums(id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at,account) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                arrayOf<Any?>(
+                    "blank-year",
+                    "Greatest Hits",
+                    "Example Artist",
+                    "",
+                    "",
+                    "",
+                    0,
+                    1L,
+                    1L,
+                    account,
+                ),
+            )
+        }
+        val reopened = library(root)
+        try {
+            reopened.reload()
+            assertEquals(3, reopened.state.value.albums.size)
+            reopened.deduplicateAlbums()
+            assertEquals(3, reopened.state.value.albums.size)
+            assertEquals(
+                setOf("1998", "", "2024"),
+                reopened.state.value.albums.map { it.year }.toSet(),
+            )
+        } finally {
+            reopened.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun upgradingExistingAlbumsTableAddsMissingAccountColumn() = runBlocking {
+        // MIG-01: schema 9 could already have an albums table without `account`.
+        // The upgrade must add and backfill it instead of failing every query.
+        val root = Files.createTempDirectory("mlib-album-account").toFile()
+        val initial = library(root)
+        try {
+            initial.reload()
+        } finally {
+            initial.close()
+        }
+        DesktopDatabase(File(root, "library.db")).use { db ->
+            db.execSQL("ALTER TABLE albums DROP COLUMN account")
+            db.execSQL(
+                "INSERT INTO albums(id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                arrayOf<Any>("legacy-album", "Legacy", "Artist", "1998", "", "", 0, 1L, 1L),
+            )
+            db.execSQL("PRAGMA user_version=9")
+        }
+
+        val upgraded = library(root)
+        try {
+            upgraded.reload()
+            val album = upgraded.state.value.albums.firstOrNull { it.id == "legacy-album" }
+            assertEquals("Legacy", album?.title)
+            assertEquals("1998", album?.year)
+        } finally {
+            upgraded.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun albumDeduplicationDoesNotMergeSimilarTitles() = runBlocking {
         val root = Files.createTempDirectory("mlib-album-dedup").toFile()
         val library = library(root)

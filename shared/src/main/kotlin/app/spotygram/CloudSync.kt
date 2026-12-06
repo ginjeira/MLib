@@ -29,10 +29,96 @@ internal fun mergeIgnoredChannels(value: String, added: Collection<Long>): Strin
         .sorted()
         .joinToString(",")
 
+internal const val SYNC_MAX_COMPRESSED = 32 * 1024 * 1024
+internal const val SYNC_MAX_EXPANDED = 128 * 1024 * 1024
+
 /**
  * One event-driven worker uses the existing TDLib connection; Telegram owns transport and storage.
  */
-private class SyncPayloadTooLargeException(message: String) : Exception(message)
+internal class SyncPayloadTooLargeException(message: String) : Exception(message)
+
+/** Global receive-side ceilings; a single packet is already bounded by its own decoder. */
+internal const val SYNC_MAX_INCOMING_RECORDS = 300_000
+internal const val SYNC_MAX_INCOMING_BYTES = 128 * 1024 * 1024
+
+/**
+ * Accumulates records from every incoming packet for one room. It enforces a global
+ * count/byte ceiling so several individually valid snapshots cannot amplify memory use.
+ */
+internal class SyncIncomingBuffer(
+    private val maxRecords: Int = SYNC_MAX_INCOMING_RECORDS,
+    private val maxBytes: Int = SYNC_MAX_INCOMING_BYTES,
+) {
+    private val records = linkedMapOf<String, LibrarySync.Record>()
+    private var bytes = 0L
+
+    val size: Int
+        get() = records.size
+
+    fun offer(record: LibrarySync.Record) {
+        val existing = records[record.key]
+        if (!record.supersedes(existing)) return
+        val nextBytes =
+            bytes - encodedSize(existing) + encodedSize(record)
+        if (records.size + (if (existing == null) 1 else 0) > maxRecords)
+            throw SyncPayloadTooLargeException("Sync payload too large")
+        if (nextBytes > maxBytes) throw SyncPayloadTooLargeException("Sync payload too large")
+        records[record.key] = record
+        bytes = nextBytes
+    }
+
+    fun values(): Collection<LibrarySync.Record> = records.values
+
+    private fun encodedSize(record: LibrarySync.Record?): Long =
+        record?.let { (it.key.length + it.value.length).toLong() } ?: 0L
+}
+
+/**
+ * Encodes a packet incrementally and aborts as soon as the plain JSON would exceed
+ * [maxPlain]. This avoids materialising a full expanded JSONArray/string before checking.
+ */
+internal fun encodeSyncPacket(
+    account: Long,
+    kind: String,
+    through: Long,
+    records: List<LibrarySync.Record>,
+    maxPlain: Int = SYNC_MAX_EXPANDED,
+): ByteArray {
+    val output = ByteArrayOutputStream(minOf(maxPlain, 64 * 1024))
+    var size = 0
+    fun write(text: String) {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        if (size + bytes.size > maxPlain) {
+            throw SyncPayloadTooLargeException("Sync payload too large")
+        }
+        output.write(bytes)
+        size += bytes.size
+    }
+    write(
+        "{\"format\":${SyncProtocol.FORMAT},\"account\":$account," +
+            "\"kind\":${JSONObject.quote(kind)},\"through\":$through,\"records\":["
+    )
+    LibrarySync.sanitizeRecords(records).forEachIndexed { index, record ->
+        if (index > 0) write(",")
+        write(record.json().toString())
+    }
+    write("]}")
+    return output.toByteArray()
+}
+
+/** Rejects compressed output as soon as it exceeds the protocol ceiling. */
+private class LimitedByteArrayOutputStream(private val limit: Int) :
+    ByteArrayOutputStream(minOf(limit, 64 * 1024)) {
+    override fun write(b: Int) {
+        if (size() + 1 > limit) throw SyncPayloadTooLargeException("Sync payload too large")
+        super.write(b)
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        if (size() + len > limit) throw SyncPayloadTooLargeException("Sync payload too large")
+        super.write(b, off, len)
+    }
+}
 
 /** The channel exists but was written with a different 256-bit key. */
 private class SyncKeyMismatchException(message: String) : Exception(message)
@@ -59,7 +145,7 @@ class CloudSync(private val app: SpotygramApp) {
     private val telegram
         get() = app.telegram
 
-    private val prefix = "mlib-sync/${LibrarySync.FORMAT}"
+    private val prefix = "${SyncProtocol.CAPTION_PREFIX}/${SyncProtocol.FORMAT}"
     private val marker = "mlib-storage/1"
     private val settleMillis = 60_000L
     private val maxTail = 16
@@ -67,8 +153,8 @@ class CloudSync(private val app: SpotygramApp) {
     // A full library snapshot is one message. Keep a generous ceiling for large libraries,
     // while still bounding memory and decompression. Libraries that exceed it need a future
     // chunked-snapshot protocol revision rather than an unbounded retry loop.
-    private val maxCompressed = 32 * 1024 * 1024
-    private val maxExpanded = 128 * 1024 * 1024
+    private val maxCompressed = SYNC_MAX_COMPRESSED
+    private val maxExpanded = SYNC_MAX_EXPANDED
 
     init {
         scope.launch { for (ignored in store.changes) signal() }
@@ -114,7 +200,10 @@ class CloudSync(private val app: SpotygramApp) {
                             } catch (e: SyncPayloadTooLargeException) {
                                 initialized = false
                                 state.value =
-                                    state.value.copy(phase = "error", error = e.message.orEmpty())
+                                    state.value.copy(
+                                        phase = "error",
+                                        error = tr(R.string.sync_payload_too_large),
+                                    )
                                 retry?.cancel()
                                 retry = null
                                 // Do not spin on a library that cannot fit the protocol bound.
@@ -197,7 +286,7 @@ class CloudSync(private val app: SpotygramApp) {
         app.platform.syncEncryptionKey() ?: error(tr(R.string.sync_key_not_configured))
 
     private fun associatedData(kind: String, through: Long): ByteArray =
-        "mlib-sync/4|${store.account}|$kind|$through".toByteArray(Charsets.UTF_8)
+        SyncProtocol.associatedData(store.account, kind, through)
 
     private suspend fun ignoredChannels(): Set<Long> =
         ignoredChannelIds(store.meta("ignored-channels"))
@@ -387,8 +476,8 @@ class CloudSync(private val app: SpotygramApp) {
     private fun protocol(message: JSONObject): Boolean {
         val caption =
             message.getJSONObject("content").optJSONObject("caption")?.optString("text").orEmpty()
-        return (1..LibrarySync.FORMAT).any {
-            caption.startsWith("mlib-sync/$it ${store.account} ")
+        return (SyncProtocol.MIN_FORMAT..SyncProtocol.FORMAT).any {
+            caption.startsWith("${SyncProtocol.CAPTION_PREFIX}/$it ${store.account} ")
         }
     }
 
@@ -526,7 +615,7 @@ class CloudSync(private val app: SpotygramApp) {
         var stalled = 0
         var latestSnapshot = 0L
         var snapshotThrough = 0L
-        val incoming = linkedMapOf<String, LibrarySync.Record>()
+        val incoming = SyncIncomingBuffer()
         history@ while (true) {
             val messages =
                 telegram
@@ -555,10 +644,13 @@ class CloudSync(private val app: SpotygramApp) {
                 val content = message.getJSONObject("content")
                 if (content.kind() == "messageSupergroupChatCreate") break@history
                 val caption = content.optJSONObject("caption")?.optString("text").orEmpty()
-                if (!caption.startsWith("mlib-sync/")) continue
+                if (!caption.startsWith("${SyncProtocol.CAPTION_PREFIX}/")) continue
                 val format =
-                    caption.substringBefore(' ').removePrefix("mlib-sync/").toIntOrNull()
-                require(format != null && format in 1..LibrarySync.FORMAT) {
+                    caption
+                        .substringBefore(' ')
+                        .removePrefix("${SyncProtocol.CAPTION_PREFIX}/")
+                        .toIntOrNull()
+                require(format != null && format in SyncProtocol.MIN_FORMAT..SyncProtocol.FORMAT) {
                     tr(R.string.sync_newer_version)
                 }
                 val (packet, records) =
@@ -567,23 +659,26 @@ class CloudSync(private val app: SpotygramApp) {
                         val through = packet.getLong("through")
                         require(through >= 0 && through < id)
                         require(packet.getString("kind") == "snapshot" || through == 0L)
+                        val rows = packet.getJSONArray("records")
                         packet to
-                            LibrarySync.decode(packet.getJSONArray("records"), legacy = format == 1)
+                            LibrarySync.decodeLenient(
+                                rows,
+                                legacy = format == 1,
+                            )
                     } catch (e: Exception) {
                         if (
                             e is CancellationException ||
                                 e is TelegramException ||
-                                e is SyncKeyMismatchException
+                                e is SyncKeyMismatchException ||
+                                e is SyncPayloadTooLargeException
                         )
                             throw e
                         throw IllegalArgumentException(tr(R.string.sync_invalid_data), e)
                     }
-                for (r in records) {
-                    if (r.supersedes(incoming[r.key])) incoming[r.key] = r
-                }
+                for (r in records) incoming.offer(r)
                 if (packet.getString("kind") == "snapshot") {
                     covered = maxOf(covered, packet.getLong("through"))
-                    if (format == LibrarySync.FORMAT) {
+                    if (format == SyncProtocol.FORMAT) {
                         latestSnapshot = maxOf(latestSnapshot, id)
                         snapshotThrough = maxOf(snapshotThrough, packet.getLong("through"))
                     }
@@ -597,7 +692,7 @@ class CloudSync(private val app: SpotygramApp) {
                 stalled = 0
             }
         }
-        val changed = store.merge(incoming.values.toList())
+        val changed = store.merge(incoming.values().toList())
         if (latestSnapshot != 0L) checkpoint(room, latestSnapshot, snapshotThrough)
         store.meta("cursor/$room", newest.toString())
         return changed
@@ -605,11 +700,11 @@ class CloudSync(private val app: SpotygramApp) {
 
     private suspend fun download(content: JSONObject, caption: String): JSONObject {
         val parts = caption.split(' ')
-        val format = parts.firstOrNull()?.substringAfter("mlib-sync/")?.toIntOrNull()
+        val format = parts.firstOrNull()?.removePrefix("${SyncProtocol.CAPTION_PREFIX}/")?.toIntOrNull()
         require(
             parts.size == 6 &&
                 format != null &&
-                format in 1..LibrarySync.FORMAT &&
+                format in SyncProtocol.MIN_FORMAT..SyncProtocol.FORMAT &&
                 parts[1].toLong() == store.account &&
                 parts[2] in listOf("delta", "snapshot")
         )
@@ -685,17 +780,9 @@ class CloudSync(private val app: SpotygramApp) {
     ): JSONObject {
         val kind = if (snapshot) "snapshot" else "delta"
         val token = UUID.randomUUID().toString()
-        val packet =
-            JSONObject()
-                .put("format", LibrarySync.FORMAT)
-                .put("account", store.account)
-                .put("kind", kind)
-                .put("through", through)
-                .put("records", JSONArray().apply { for (r in records) put(r.json()) })
-        val plain = packet.toString().toByteArray(Charsets.UTF_8)
-        if (plain.size > maxExpanded) throw SyncPayloadTooLargeException(tr(R.string.sync_payload_too_large))
+        val plain = encodeSyncPacket(store.account, kind, through, records)
         val compressed =
-            ByteArrayOutputStream()
+            LimitedByteArrayOutputStream(maxCompressed)
                 .also { output -> GZIPOutputStream(output).use { it.write(plain) } }
                 .toByteArray()
         val bytes = SyncCrypto.encrypt(compressed, requireSyncKey(), associatedData(kind, through))

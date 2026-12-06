@@ -30,6 +30,11 @@ class LibrarySync(
             }
         }
 
+        /**
+         * Tombstones (playlist/album deletion, track deleted=true) are permanent by design:
+         * once an identity is removed, even a live value with a newer clock cannot resurrect
+         * it. A future resurrection feature would need an explicit new protocol operation.
+         */
         fun supersedes(old: Record?): Boolean =
             old == null ||
                 if (removesIdentity() != old.removesIdentity()) removesIdentity()
@@ -37,7 +42,17 @@ class LibrarySync(
     }
 
     companion object {
-        const val FORMAT = 6
+        /** Wire-format version written by this build. Historical formats 1..FORMAT stay readable. */
+        const val FORMAT = SyncProtocol.FORMAT
+        private const val MAX_ART = 400_000
+        private const val MAX_TEXT = 8192
+        private const val MAX_USERNAME = 64
+        private const val MAX_ALBUM_TEXT = 256
+        private const val MAX_YEAR = 16
+        private const val MAX_GENRE = 128
+        private const val MAX_DESCRIPTION = 512
+        private const val MAX_PLAYLIST_NAME = 80
+        private val artSchemes = listOf("https://", "http://", "data:image/")
         private val localPlaybackSettings =
             setOf("setting/speed", "setting/order", "setting/repeat")
         val settings =
@@ -76,25 +91,139 @@ class LibrarySync(
 
         private fun wrapped(value: Any?) = "{\"v\":${encoded(value)}}"
 
+        /**
+         * Re-applies the outbound sanitizer to a stored record. Older builds wrote local
+         * artwork and cover paths without sanitizing them, so a snapshot must not trust the
+         * already-persisted value.
+         */
+        internal fun sanitizeRecord(record: Record): Record {
+            val value = runCatching { JSONObject(record.value).opt("v") }.getOrNull() ?: return record
+            return record.copy(value = wrapped(sanitize(record.key, value)))
+        }
+
+        internal fun sanitizeRecords(records: List<Record>): List<Record> =
+            records.map(::sanitizeRecord)
+
+        /** Sanitizes artwork/cover references before they can leave the device. */
+        internal fun sanitizeArt(value: String?): String {
+            val art = value.orEmpty()
+            return if (art.length <= MAX_ART && artSchemes.any { art.startsWith(it) }) art else ""
+        }
+
+        private fun sanitizeTrack(value: JSONObject): JSONObject =
+            JSONObject(value.toString()).apply {
+                for (field in listOf("title", "artist", "source", "key", "remote"))
+                    put(field, optString(field).take(MAX_TEXT))
+                put("username", optString("username").take(MAX_USERNAME))
+                put("art", sanitizeArt(optString("art")))
+            }
+
+        private fun sanitizeAlbumMetadata(value: JSONObject): JSONObject =
+            JSONObject(value.toString()).apply {
+                put("title", optString("title").take(MAX_ALBUM_TEXT))
+                put("artist", optString("artist").take(MAX_ALBUM_TEXT))
+                put("year", optString("year").take(MAX_YEAR))
+                put("cover", sanitizeArt(optString("cover")))
+                put("genre", optString("genre").take(MAX_GENRE))
+            }
+
+        private fun sanitizePlaylistMetadata(value: JSONObject): JSONObject =
+            JSONObject(value.toString()).apply {
+                put("description", optString("description").take(MAX_DESCRIPTION))
+                put("cover", sanitizeArt(optString("cover")))
+            }
+
+        private fun sanitizeOrder(value: JSONArray): JSONArray =
+            JSONArray().apply {
+                for (i in 0 until minOf(value.length(), 100_000)) {
+                    val id = value.optString(i)
+                    if (trackId.matches(id)) put(id)
+                }
+            }
+
+        /**
+         * One outbound choke point: every synced key receives the same limits and artwork
+         * scheme allowlist the receiver enforces. Invalid or oversized artwork is omitted
+         * (empty) rather than poisoning a whole batch; text is truncated.
+         */
+        private fun sanitize(key: String, value: Any?): Any? {
+            val parts = key.split('/')
+            return when (parts.firstOrNull()) {
+                "track" -> (value as? JSONObject)?.let(::sanitizeTrack) ?: value
+                "album" ->
+                    when (parts.getOrNull(2)) {
+                        "metadata" ->
+                            (value as? JSONObject)?.let(::sanitizeAlbumMetadata) ?: value
+                        "order" -> (value as? JSONArray)?.let(::sanitizeOrder) ?: value
+                        else -> value
+                    }
+                "playlist" ->
+                    when (parts.getOrNull(2)) {
+                        "metadata" ->
+                            (value as? JSONObject)?.let(::sanitizePlaylistMetadata) ?: value
+                        "name" ->
+                            (value as? String)?.let {
+                                if (it.isBlank()) it else it.take(MAX_PLAYLIST_NAME)
+                            } ?: value
+                        "order" -> (value as? JSONArray)?.let(::sanitizeOrder) ?: value
+                        else -> value
+                    }
+                "source", "profile" ->
+                    (value as? JSONObject)?.let { source ->
+                        JSONObject(source.toString()).apply {
+                            put("title", optString("title").take(MAX_ALBUM_TEXT))
+                            put("username", optString("username").take(MAX_USERNAME))
+                        }
+                    } ?: value
+                else -> value
+            }
+        }
+
+        private fun decodeRow(
+            row: JSONArray,
+            legacy: Boolean,
+            seen: MutableSet<String>,
+        ): Record? {
+            require(row.length() == 4)
+            val key = row.getString(0)
+            val clock = row.getLong(1)
+            val writer = row.getString(2)
+            val value = row.get(3)
+            require(clock in 1..Long.MAX_VALUE / 4 && uuid.matches(writer) && key !in seen)
+            if (
+                key in localPlaybackSettings ||
+                    legacy && (key == "queue" || key.startsWith("progress/"))
+            ) {
+                seen += key
+                return null
+            }
+            validate(key, value)
+            seen += key
+            return Record(key, clock, writer, wrapped(value))
+        }
+
         fun decode(array: JSONArray, legacy: Boolean = false): List<Record> {
             require(array.length() <= 300_000) { "Sync collection is too large" }
             val seen = HashSet<String>()
             return buildList {
+                for (i in 0 until array.length())
+                    decodeRow(array.getJSONArray(i), legacy, seen)?.let(::add)
+            }
+        }
+
+        /**
+         * Receiver-side leniency: a single malformed record is dropped while the rest of a
+         * packet is still applied. Row-level validation is unchanged, so this does not weaken
+         * the security checks; packet identity (format/account/through) stays fatal upstream.
+         */
+        fun decodeLenient(array: JSONArray, legacy: Boolean = false): List<Record> {
+            require(array.length() <= 300_000) { "Sync collection is too large" }
+            val seen = HashSet<String>()
+            return buildList {
                 for (i in 0 until array.length()) {
-                    val row = array.getJSONArray(i)
-                    require(row.length() == 4)
-                    val key = row.getString(0)
-                    val clock = row.getLong(1)
-                    val writer = row.getString(2)
-                    val value = row.get(3)
-                    require(clock in 1..Long.MAX_VALUE / 4 && uuid.matches(writer) && seen.add(key))
-                    if (
-                        key in localPlaybackSettings ||
-                            legacy && (key == "queue" || key.startsWith("progress/"))
-                    )
-                        continue
-                    validate(key, value)
-                    add(Record(key, clock, writer, wrapped(value)))
+                    val record =
+                        runCatching { decodeRow(array.getJSONArray(i), legacy, seen) }.getOrNull()
+                    if (record != null) add(record)
                 }
             }
         }
@@ -130,8 +259,7 @@ class LibrarySync(
                     require(value.optLong("size") >= 0 && value.optInt("duration") >= 0)
                     require(value.optString("username").length <= 64)
                     val art = value.optString("art")
-                    require(art.length <= 400_000)
-                    require(art.isEmpty() || art.startsWith("https://") || art.startsWith("http://") || art.startsWith("data:image/"))
+                    require(sanitizeArt(art) == art)
                 }
                 "favorite" ->
                     require(parts.size == 2 && trackId.matches(parts[1]) && value is Boolean)
@@ -167,7 +295,8 @@ class LibrarySync(
                         "metadata" -> {
                             require(parts.size == 3 && value is JSONObject)
                             require(value.optString("description").length <= 512)
-                            require(value.optString("cover").length <= 400_000)
+                            val cover = value.optString("cover")
+                            require(sanitizeArt(cover) == cover)
                         }
                         "deleted" -> require(parts.size == 3 && value is Boolean)
                         "member" ->
@@ -189,7 +318,8 @@ class LibrarySync(
                             require(value.getString("title").isNotBlank() && value.getString("title").length <= 256)
                             require(value.getString("artist").length <= 256)
                             require(value.optString("year").length <= 16)
-                            require(value.optString("cover").length <= 400_000)
+                            val cover = value.optString("cover")
+                            require(sanitizeArt(cover) == cover)
                             require(value.optString("genre").length <= 128)
                             require(value.get("auto") is Boolean)
                             require(value.getLong("created") > 0 && value.getLong("updated") > 0)
@@ -345,26 +475,42 @@ class LibrarySync(
             all.filter { it.key.startsWith("playlist/") && it.removesIdentity() }
                 .map { it.key.split('/')[1] }
                 .toSet()
-        val referenced =
-            all.mapNotNull { r ->
-                    when {
-                        r.key.startsWith("favorite/") && JSONObject(r.value).get("v") == true ->
-                            r.key.removePrefix("favorite/")
-                        r.key.startsWith("playlist/") &&
-                            r.key.split('/').let {
-                                it.size == 4 && it[2] == "member" && it[1] !in deleted
-                            } &&
-                            JSONObject(r.value).get("v") == true -> r.key.split('/')[3]
-                        r.key.startsWith("album/") &&
-                            r.key.split('/').let {
-                                it.size == 4 && it[2] == "member" &&
-                                    valueIsNotDeletedAlbum(all, it[1])
-                            } &&
-                            JSONObject(r.value).get("v") == true -> r.key.split('/')[3]
-                        else -> null
-                    }
-                }
-                .toSet()
+        fun ordered(value: Any?): List<String> {
+            val array = value as? JSONArray ?: return emptyList()
+            return List(array.length()) { array.optString(it) }.filter { trackId.matches(it) }
+        }
+        val referenced = mutableSetOf<String>()
+        for (r in all) {
+            val parts = r.key.split('/')
+            when {
+                r.key.startsWith("favorite/") && JSONObject(r.value).get("v") == true ->
+                    referenced += r.key.removePrefix("favorite/")
+                parts.size == 4 &&
+                    parts.first() == "playlist" &&
+                    parts[2] == "member" &&
+                    parts[1] !in deleted &&
+                    JSONObject(r.value).get("v") == true ->
+                    referenced += parts[3]
+                parts.size == 4 &&
+                    parts.first() == "album" &&
+                    parts[2] == "member" &&
+                    valueIsNotDeletedAlbum(all, parts[1]) &&
+                    JSONObject(r.value).get("v") == true ->
+                    referenced += parts[3]
+                // An order array is an authoritative reference even when member rows are
+                // missing from an older packet; retain its track descriptors.
+                parts.size == 3 &&
+                    parts.first() == "playlist" &&
+                    parts[2] == "order" &&
+                    parts[1] !in deleted ->
+                    referenced += ordered(JSONObject(r.value).get("v"))
+                parts.size == 3 &&
+                    parts.first() == "album" &&
+                    parts[2] == "order" &&
+                    valueIsNotDeletedAlbum(all, parts[1]) ->
+                    referenced += ordered(JSONObject(r.value).get("v"))
+            }
+        }
         return all.filter { r ->
             val keep =
                 !r.key.startsWith("track/") ||
@@ -384,13 +530,15 @@ class LibrarySync(
 
     suspend fun snapshotRecords(): List<Record> =
         withContext(Dispatchers.IO) {
-            database().transaction { portable(this, records(this, false), account) }
+            database().transaction {
+                sanitizeRecords(portable(this, records(this, false), account))
+            }
         }
 
     /** Must share the caller's transaction with the local user action. */
     fun edit(db: SqlDatabase, values: Map<String, Any?>) {
         if (values.isEmpty()) return
-        val encoded = values.mapValues { wrapped(it.value) }.toMutableMap()
+        val encoded = values.mapValues { (key, value) -> wrapped(sanitize(key, value)) }.toMutableMap()
         for (chunk in encoded.keys.toList().chunked(400)) {
             db.rawQuery(
                     "SELECT key,value FROM sync_values WHERE account=? AND key IN(${chunk.joinToString(",") { "?" }})",
@@ -400,6 +548,7 @@ class LibrarySync(
                     while (c.moveToNext()) {
                         val key = c.getString(0)
                         val old = c.getString(1)
+                        // Permanent tombstones: a local live edit never overwrites one.
                         if (encoded[key] == old || Record(key, 0, "", old).removesIdentity())
                             encoded.remove(key)
                     }
@@ -449,8 +598,8 @@ class LibrarySync(
             .put("key", c.getString(10))
             .put("remote", c.getString(11))
             .put("profile", c.getLong(12))
-            .put("username", c.getString(13))
-            .put("art", c.getString(14).take(400_000))
+            .put("username", c.getString(13).take(MAX_USERNAME))
+            .put("art", sanitizeArt(c.getString(14)))
 
     fun references(db: SqlDatabase, ids: Collection<String>, values: MutableMap<String, Any?>) {
         for (chunk in ids.distinct().chunked(400)) db.rawQuery(
@@ -541,28 +690,51 @@ class LibrarySync(
                     val array = JSONObject(raw).opt("v") as? JSONArray ?: return null
                     return List(array.length()) { array.getString(it) }
                 }
-                fun storedMembers(prefix: String): List<String> =
+                fun storedMemberStates(prefix: String): Map<String, Boolean> =
                     db.rawQuery(
                         "SELECT key,value FROM sync_values WHERE account=? AND key LIKE ?",
                         arrayOf(user.toString(), "$prefix%"),
                     ).use { c ->
-                        buildList {
+                        buildMap {
                             while (c.moveToNext()) {
-                                if (JSONObject(c.getString(1)).optBoolean("v")) {
-                                    add(c.getString(0).removePrefix(prefix))
-                                }
+                                put(
+                                    c.getString(0).removePrefix(prefix),
+                                    JSONObject(c.getString(1)).optBoolean("v"),
+                                )
                             }
                         }
                     }
+                // A stale order array may still list members that a newer record removed.
+                // Tombstoned tracks are removed identities and must never be rebuilt either.
+                val tombstones =
+                    db.rawQuery(
+                        "SELECT key,value FROM sync_values WHERE account=? AND key LIKE 'track/%'",
+                        arrayOf(user.toString()),
+                    ).use { c ->
+                        buildSet {
+                            while (c.moveToNext()) {
+                                val record =
+                                    Record(c.getString(0), 0, "", c.getString(1))
+                                if (record.removesIdentity())
+                                    add(record.key.removePrefix("track/"))
+                            }
+                        }
+                    }
+                fun rebuildable(orderKey: String, memberPrefix: String): List<String> {
+                    val states = storedMemberStates(memberPrefix)
+                    val removed = states.filterValues { !it }.keys
+                    val source = storedOrder(orderKey) ?: states.filterValues { it }.keys.toList()
+                    return source.distinct().filter {
+                        it in tracks && it !in removed && it !in tombstones
+                    }
+                }
                 val albumIds =
                     db.rawQuery(
                         "SELECT a.id FROM albums a WHERE a.account=? AND NOT EXISTS(SELECT 1 FROM album_tracks t WHERE t.album_id=a.id)",
                         arrayOf(user.toString()),
                     ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
                 for (uid in albumIds) {
-                    val source =
-                        storedOrder("album/$uid/order") ?: storedMembers("album/$uid/member/")
-                    val ordered = source.distinct().filter { it in tracks }
+                    val ordered = rebuildable("album/$uid/order", "album/$uid/member/")
                     if (ordered.isEmpty()) continue
                     db.execSQL("DELETE FROM album_tracks WHERE album_id=?", arrayOf(uid))
                     db.compileStatement(
@@ -586,9 +758,7 @@ class LibrarySync(
                         buildList { while (c.moveToNext()) add(c.getLong(0) to c.getString(1)) }
                     }
                 for ((id, uid) in playlistIds) {
-                    val source =
-                        storedOrder("playlist/$uid/order") ?: storedMembers("playlist/$uid/member/")
-                    val ordered = source.distinct().filter { it in tracks }
+                    val ordered = rebuildable("playlist/$uid/order", "playlist/$uid/member/")
                     if (ordered.isEmpty()) continue
                     db.execSQL("DELETE FROM playlist_tracks WHERE playlist=?", arrayOf(id.toString()))
                     db.compileStatement(
@@ -616,6 +786,7 @@ class LibrarySync(
                     putMeta(this, "account", "0")
                     account = 0L
                     execSQL("UPDATE albums SET account=0 WHERE account=?", arrayOf(previousAccount))
+                    execSQL("UPDATE playlists SET account=0 WHERE account=?", arrayOf(previousAccount))
                     execSQL("UPDATE tracks SET liked=0")
                     materialize(this, records(this, false).map { it.key }.toSet())
                 }
@@ -758,7 +929,7 @@ class LibrarySync(
                 "UPDATE tracks SET liked=? WHERE id=?",
                 arrayOf<Any>(if (value("favorite/$id") == true) 1 else 0, id),
             )
-            if (t.has("art")) {
+            if (t.has("art") && t.optString("art").isNotBlank()) {
                 db.execSQL("UPDATE tracks SET art=? WHERE id=?", arrayOf(t.optString("art"), id))
             }
         }
@@ -796,6 +967,9 @@ class LibrarySync(
                 ),
             )
         }
+        val existingTracks =
+            db.rawQuery("SELECT id FROM tracks", emptyArray<String>())
+                .use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
         val albums = changed.filter { it.startsWith("album/") }.map { it.split('/')[1] }.toSet()
         val albumRows = rows.values.filter { it.key.startsWith("album/") }.groupBy { it.key.split('/')[1] }
         for (uid in albums) {
@@ -816,9 +990,10 @@ class LibrarySync(
                     "INSERT OR IGNORE INTO albums(id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at,account) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     arrayOf<Any>(uid, metadata.getString("title"), metadata.getString("artist"), metadata.optString("year"), metadata.optString("cover"), metadata.optString("genre"), if (metadata.optBoolean("auto")) 1 else 0, metadata.getLong("created"), metadata.getLong("updated"), account),
                 )
+                // Blank year/cover/genre must not erase a value another device already has.
                 db.execSQL(
-                    "UPDATE albums SET title=?,artist=?,year=?,cover_url=?,genre=?,auto_detected=?,updated_at=? WHERE id=? AND account=?",
-                    arrayOf<Any>(metadata.getString("title"), metadata.getString("artist"), metadata.optString("year"), metadata.optString("cover"), metadata.optString("genre"), if (metadata.optBoolean("auto")) 1 else 0, metadata.getLong("updated"), uid, account),
+                    "UPDATE albums SET title=?,artist=?,year=CASE WHEN ?='' THEN year ELSE ? END,cover_url=CASE WHEN ?='' THEN cover_url ELSE ? END,genre=CASE WHEN ?='' THEN genre ELSE ? END,auto_detected=?,updated_at=? WHERE id=? AND account=?",
+                    arrayOf<Any>(metadata.getString("title"), metadata.getString("artist"), metadata.optString("year"), metadata.optString("year"), metadata.optString("cover"), metadata.optString("cover"), metadata.optString("genre"), metadata.optString("genre"), if (metadata.optBoolean("auto")) 1 else 0, metadata.getLong("updated"), uid, account),
                 )
             }
             val prefix = "album/$uid/member/"
@@ -828,6 +1003,7 @@ class LibrarySync(
             val additions =
                 memberRows.filter {
                     it.key.removePrefix(prefix) !in deletedTracks &&
+                        it.key.removePrefix(prefix) in existingTracks &&
                         JSONObject(it.value).optBoolean("v")
                 }.map { it.key.removePrefix(prefix) }
             val removals =
@@ -845,10 +1021,14 @@ class LibrarySync(
             val ordered =
                 if (order != null) {
                     List(order.length()) { order.getString(it) }.distinct()
-                        .filter { it !in deletedTracks }
+                        .filter {
+                            it !in deletedTracks && it !in removals && it in existingTracks
+                        }
                 } else {
                     val current =
-                        existing.filter { it !in removals && it !in deletedTracks }.toMutableList()
+                        existing.filter {
+                            it !in removals && it !in deletedTracks && it in existingTracks
+                        }.toMutableList()
                     additions.forEach { if (it !in current) current += it }
                     current
                 }
@@ -904,8 +1084,8 @@ class LibrarySync(
             }
             val metadata = value("playlist/$uid/metadata") as? JSONObject
             if (metadata != null) db.execSQL(
-                "UPDATE playlists SET description=?,cover_url=?,updated_at=? WHERE id=?",
-                arrayOf<Any>(metadata.optString("description"), metadata.optString("cover"), System.currentTimeMillis(), local),
+                "UPDATE playlists SET description=?,cover_url=CASE WHEN ?='' THEN cover_url ELSE ? END,updated_at=? WHERE id=?",
+                arrayOf<Any>(metadata.optString("description"), metadata.optString("cover"), metadata.optString("cover"), System.currentTimeMillis(), local),
             )
             val prefix = "playlist/$uid/member/"
             val memberRows = playlistRows[uid].orEmpty().filter { it.key.startsWith(prefix) }
@@ -914,6 +1094,7 @@ class LibrarySync(
             val additions =
                 memberRows.filter {
                     it.key.removePrefix(prefix) !in deletedTracks &&
+                        it.key.removePrefix(prefix) in existingTracks &&
                         JSONObject(it.value).optBoolean("v")
                 }.map { it.key.removePrefix(prefix) }
             val removals =
@@ -931,10 +1112,14 @@ class LibrarySync(
             val ordered =
                 if (order != null) {
                     List(order.length()) { order.getString(it) }.distinct()
-                        .filter { it !in deletedTracks }
+                        .filter {
+                            it !in deletedTracks && it !in removals && it in existingTracks
+                        }
                 } else {
                     val current =
-                        existing.filter { it !in removals && it !in deletedTracks }.toMutableList()
+                        existing.filter {
+                            it !in removals && it !in deletedTracks && it in existingTracks
+                        }.toMutableList()
                     additions.forEach { if (it !in current) current += it }
                     current
                 }
@@ -951,6 +1136,9 @@ class LibrarySync(
                     }
                 }
         }
+        // Older packets could leave membership rows pointing at tracks that no longer exist.
+        db.execSQL("DELETE FROM album_tracks WHERE track NOT IN(SELECT id FROM tracks)")
+        db.execSQL("DELETE FROM playlist_tracks WHERE track NOT IN(SELECT id FROM tracks)")
     }
 
     suspend fun preferences(): Map<String, Any> =

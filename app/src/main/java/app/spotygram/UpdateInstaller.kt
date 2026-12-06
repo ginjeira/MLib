@@ -2,15 +2,15 @@ package app.spotygram
 
 import android.app.Activity
 import android.app.DownloadManager
-import android.content.ClipData
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.core.content.FileProvider
 import java.io.File
 import java.lang.ref.WeakReference
 import java.security.MessageDigest
@@ -30,6 +30,10 @@ class UpdateInstaller(private val app: AndroidApplication) : UpdateInstallation 
     private var restored = false
     private var installAfterDownload = false
     override val state = MutableStateFlow(InstallState())
+
+    init {
+        cleanupStaleFiles()
+    }
 
     fun resume(owner: Activity) {
         activity = WeakReference(owner)
@@ -278,18 +282,92 @@ class UpdateInstaller(private val app: AndroidApplication) : UpdateInstallation 
                 } else state.value = state.value.copy(error = R.string.update_permission_needed)
                 return
             }
-            val uri = FileProvider.getUriForFile(app, "${app.packageName}.updates", apk)
-            owner.startActivity(
-                Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, "application/vnd.android.package-archive")
-                    .apply {
-                        clipData = ClipData.newRawUri("MLib update", uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-            )
+            installWithPackageInstaller()
         } catch (_: Exception) {
             prefs.edit().remove("awaiting_permission").apply()
+            runCatching { clearFiles() }
             state.value = state.value.copy(error = R.string.update_installer_failed)
+        }
+    }
+
+    /**
+     * Uses an explicit PackageInstaller session instead of an implicit ACTION_VIEW, so
+     * only the platform installer can consume the verified APK (AND-06).
+     */
+    private fun installWithPackageInstaller() {
+        val installer = app.packageManager.packageInstaller
+        val params =
+            PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                .apply {
+                    setAppPackageName(app.packageName)
+                    setSize(apk.length())
+                }
+        val sessionId = installer.createSession(params)
+        try {
+            installer.openSession(sessionId).use { session ->
+                apk.inputStream().use { input ->
+                    session.openWrite("base.apk", 0, apk.length()).use { output ->
+                        input.copyTo(output)
+                        session.fsync(output)
+                    }
+                }
+                val callback =
+                    Intent(app, UpdateInstallReceiver::class.java)
+                        .setAction(UpdateInstallReceiver.ACTION_INSTALL_STATUS)
+                        .putExtra(UpdateInstallReceiver.EXTRA_SESSION_ID, sessionId)
+                val flags =
+                    PendingIntent.FLAG_UPDATE_CURRENT or
+                        (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                session.commit(PendingIntent.getBroadcast(app, sessionId, callback, flags).intentSender)
+            }
+        } catch (e: Exception) {
+            runCatching { installer.abandonSession(sessionId) }
+            throw e
+        }
+    }
+
+    /** Called by [UpdateInstallReceiver] after PackageInstaller reports a terminal result. */
+    fun onPackageResult(status: Int) {
+        if (status == PackageInstaller.STATUS_SUCCESS) {
+            clearFiles()
+            state.value = InstallState()
+        } else {
+            installAfterDownload = false
+            runCatching { clearFiles() }
+            state.value = InstallState(error = R.string.update_installer_failed)
+        }
+    }
+
+    private fun cleanupStaleFiles() {
+        cleanupStale(app)
+    }
+
+    companion object {
+        /** Removes abandoned update files even when the app-lock screen has not loaded updates. */
+        fun cleanupStale(context: Context) {
+            runCatching {
+                val prefs = context.getSharedPreferences("update_install", Context.MODE_PRIVATE)
+                val directory = File(context.cacheDir, "updates")
+                if (!directory.isDirectory) return
+                File(directory, "update.part.apk").delete()
+                val installedAsset = UpdateAsset.fromJson(prefs.getString("asset", null))
+                if (installedAsset != null && installedAsset.version == BuildConfig.VERSION_NAME) {
+                    directory.deleteRecursively()
+                    prefs.edit().clear().commit()
+                    return
+                }
+                val active = prefs.getLong("download_id", 0) != 0L
+                val hasAsset = prefs.getString("asset", null) != null
+                if (!active && !hasAsset) {
+                    directory.listFiles()?.forEach { it.delete() }
+                } else {
+                    directory.listFiles()?.forEach { candidate ->
+                        if (candidate.name != "update.apk" && candidate.name != "update.part.apk") {
+                            candidate.delete()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -315,10 +393,13 @@ class UpdateInstaller(private val app: AndroidApplication) : UpdateInstallation 
         val code =
             if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode
             else archive.versionCode.toLong()
+        val expected = expectedVersionCode(asset.version)
         check(
-            archive.packageName == app.packageName &&
+            expected != null &&
+                archive.packageName == app.packageName &&
                 archive.versionName == asset.version &&
-                code > BuildConfig.VERSION_CODE
+                expected > BuildConfig.VERSION_CODE.toLong() &&
+                code == expected
         )
         fun certificates(info: PackageInfo): Set<String> {
             val signatures =
@@ -353,5 +434,14 @@ class UpdateInstaller(private val app: AndroidApplication) : UpdateInstallation 
         apk.delete()
         partial.delete()
         prefs.edit().clear().commit()
+    }
+
+    /** Mirrors the MAJOR.MINOR.PATCH mapping in app/build.gradle.kts. */
+    private fun expectedVersionCode(version: String): Long? {
+        val parts = version.split('.').map { it.toIntOrNull() ?: return null }
+        if (parts.size != 3 || parts[0] !in 0..2099 || parts[1] !in 0..999 || parts[2] !in 0..999) {
+            return null
+        }
+        return parts[0].toLong() * 1_000_000 + parts[1].toLong() * 1_000 + parts[2].toLong()
     }
 }

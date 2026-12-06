@@ -1,5 +1,7 @@
 # MLib — architecture
 
+> **HISTÓRICO / HISTORICAL (05-12-2026).** This document records the inherited Spotygram architecture and early MLib proposals. Current facts: installed application `pt.ginjeira.mlib` (debug `.dev`), inherited source namespace `app.spotygram`, version **0.1.43**, SQLite schema **13**, CloudSync wire format **6** (`mlib-sync/6`) and build state `MLIB_STATE`. Statements that use `app.spotygram` as the installed identity describe the inherited baseline, not the current package.
+
 **Status:** baseline observations plus proposed boundaries. This is not an implementation claim.
 
 ## 1. Starting point
@@ -14,7 +16,7 @@ MLib is a fork of Spotygram. The repository contains a Kotlin / Compose applicat
 - **TDLib:** Telegram client integration.
 - **Media3 / libmpv:** Android / desktop playback engines.
 
-The checked-in Gradle settings still name the root project **spotygram** and include the desktop module and, unless desktop-only mode is selected, the Android app module. The Android module declares namespace and application ID **app.spotygram**. These are inherited identifiers, not the final MLib identity.
+The Gradle root project is **MLib** and includes the desktop and, unless desktop-only mode is selected, Android app modules. The Android module declares the inherited source namespace **app.spotygram**, while its installed application IDs are **pt.ginjeira.mlib** (release) and **pt.ginjeira.mlib.dev** (debug). The namespace is not the installed MLib identity.
 
 The upstream architecture describes a local-first application with no central backend, local HTTP proxy or WebView. Android directly uses TDLib. Library synchronisation uses the user's Telegram account. This is the baseline to preserve, not a reason to add a server.
 
@@ -131,7 +133,7 @@ These are deferred platform clients:
 
 Inventory inherited namespace, application ID, signing configuration, update channels, package names, release assets and stored-data paths before changing product identity.
 
-Changing **app.spotygram** may make Android treat MLib as a different app and prevent an in-place update from the Spotygram package. Do not change application ID, signing identity, update endpoint or data paths casually. Decide whether MLib is a separate install or a migration/continuation before the first distributable MLib build.
+Changing the installed application ID may make Android treat MLib as a different app and prevent an in-place update from the Spotygram package. Do not change application ID, signing identity, update endpoint or data paths casually. Decide whether MLib is a separate install or a migration/continuation before the first distributable MLib build.
 
 Review inherited artwork and notices. The upstream third-party notice states that the Takopi character/photo is not covered by the software's MIT licence. A differentiated MLib identity must not reuse artwork without confirming rights.
 

@@ -8,7 +8,11 @@ import androidx.media3.common.Player as NativePlayer
 import androidx.media3.common.MediaItem as NativeItem
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-class AndroidPlayer(val native: NativePlayer) : Player {
+class AndroidPlayer(
+    val native: NativePlayer,
+    private val allowedArtworkRoots: List<File> = emptyList(),
+    private val contentAuthority: String? = null,
+) : Player {
     private val listeners = mutableMapOf<Player.Listener, NativePlayer.Listener>()
     override val isConnected get() = (native as? MediaController)?.isConnected ?: true
     override val currentMediaItem get() = native.currentMediaItem?.shared()
@@ -80,15 +84,83 @@ class AndroidPlayer(val native: NativePlayer) : Player {
         listeners.clear()
         native.release()
     }
+
+    private fun MediaItem.native(): NativeItem {
+        val metadata =
+            MediaMetadata.Builder()
+                .setTitle(title)
+                .setArtist(artist)
+        when (val art = artworkOf(artwork, allowedArtworkRoots, contentAuthority)) {
+            null -> {}
+            else ->
+                if (art.data != null) {
+                    metadata.setArtworkData(art.data)
+                } else if (art.uri != null) {
+                    metadata.setArtworkUri(art.uri)
+                }
+        }
+        return NativeItem.Builder()
+            .setMediaId(mediaId)
+            .setUri(Uri.parse("spotygram://track/${Uri.encode(mediaId)}"))
+            .setMediaMetadata(metadata.build())
+            .build()
+    }
 }
 
+private data class Artwork(val data: ByteArray? = null, val uri: Uri? = null)
+
+private const val MAX_ARTWORK_BYTES = 512 * 1024
+private const val MAX_ARTWORK_URI_CHARS = 4 * 1024
+private const val MAX_ARTWORK_DATA_URI_CHARS = 700 * 1024
+
+/**
+ * Readers of synced covers accept only http(s), data:image, app-owned content URIs and
+ * confined local files (AND-11). Local files must sit below an app-owned root; the only
+ * accepted `content://` authority is MLib's own FileProvider, so a synced or crafted row
+ * cannot make the platform controller read another app's documents. Everything else is
+ * dropped instead of being handed to the platform controller as a file:// URI (AND-05).
+ */
+private fun artworkOf(
+    art: String,
+    allowedRoots: List<File>,
+    contentAuthority: String?,
+): Artwork? {
+    if (art.isBlank()) return null
+    return when {
+        art.startsWith("data:image/") ->
+            if (art.length > MAX_ARTWORK_DATA_URI_CHARS) null
+            else
+                AutoLibrary.decodeDataUri(art)
+                    ?.takeIf { it.size <= MAX_ARTWORK_BYTES }
+                    ?.let { Artwork(data = it) }
+        art.startsWith("https://") || art.startsWith("http://") ->
+            if (art.length > MAX_ARTWORK_URI_CHARS) null else Artwork(uri = Uri.parse(art))
+        art.startsWith("content://") -> {
+            if (art.length > MAX_ARTWORK_URI_CHARS) null
+            else {
+                val uri = Uri.parse(art)
+                val authority = contentAuthority
+                if (authority != null && uri.authority == authority) Artwork(uri = uri) else null
+            }
+        }
+        else -> {
+            val file = File(art.removePrefix("file://"))
+            if (!file.isFile || file.length() !in 1..MAX_ARTWORK_BYTES.toLong()) return null
+            if (!confined(file, allowedRoots)) return null
+            runCatching { file.readBytes() }.getOrNull()?.let { Artwork(data = it) }
+        }
+    }
+}
+
+private fun confined(file: File, allowedRoots: List<File>): Boolean =
+    allowedRoots.any { root ->
+        runCatching {
+                file.canonicalFile.toPath().startsWith(root.canonicalFile.toPath())
+            }
+            .getOrDefault(false)
+    }
+
 private fun NativeItem.shared() = MediaItem(mediaId, mediaMetadata.title?.toString().orEmpty(),
-    mediaMetadata.artist?.toString().orEmpty(), mediaMetadata.artworkUri?.path.orEmpty())
+    mediaMetadata.artist?.toString().orEmpty(), mediaMetadata.artworkUri?.toString().orEmpty())
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun NativePlayer.PositionInfo.shared() = Player.PositionInfo(mediaItemIndex, mediaItem?.shared(), positionMs)
-private fun MediaItem.native(): NativeItem = NativeItem.Builder()
-    .setMediaId(mediaId)
-    .setUri(Uri.parse("spotygram://track/${Uri.encode(mediaId)}"))
-    .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist)
-        .setArtworkUri(artwork.takeIf { it.isNotEmpty() }?.let { Uri.fromFile(File(it)) }).build())
-    .build()

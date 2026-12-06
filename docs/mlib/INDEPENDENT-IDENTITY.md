@@ -1,5 +1,7 @@
 # MLib independent application identity
 
+> **HISTÓRICO / HISTORICAL (05-12-2026).** This document records the identity decision and its first implementation. Current MLib version is **0.1.43** and CloudSync uses wire format **6** (`mlib-sync/6`); references below to version `0.1.0` and `mlib-sync/5` are the historical starting point. The installed package remains `pt.ginjeira.mlib` (debug `.dev`).
+
 ## Decision
 
 MLib is a separate application that coexists with the third-party Spotygram installation. It is not an in-place successor update and must never read, migrate, overwrite or delete Spotygram's private application data.
@@ -11,7 +13,7 @@ The owner does not possess Spotygram's Android or desktop release-signing privat
 - Release application ID: `pt.ginjeira.mlib`.
 - Debug application ID: `pt.ginjeira.mlib.dev`.
 - The inherited Kotlin/Android namespace remains `app.spotygram` temporarily. It is a source-code namespace, not the installed application identity; retaining it avoids a broad generated-`R` and manifest-class refactor in the same change.
-- MLib starts with versionName `0.1.0`. Android `versionCode` is derived monotonically from `MAJOR.MINOR.PATCH` as `MAJOR * 1,000,000 + MINOR * 1,000 + PATCH` (minor and patch must each be below 1000). It has no update relationship with Spotygram.
+- MLib started with versionName `0.1.0`; the current version is `0.1.43`. Android `versionCode` is derived monotonically from `MAJOR.MINOR.PATCH` as `MAJOR * 1,000,000 + MINOR * 1,000 + PATCH` (minor and patch must each be below 1000). It has no update relationship with Spotygram.
 - Android's per-package sandbox, SharedPreferences, databases, files, Android Keystore UID scope and FileProvider authority are now distinct from Spotygram.
 - The database encryption alias is MLib-specific.
 - Android release assets use `mlib-VERSION-arm64.apk` and `mlib-VERSION-x86_64.apk`; the updater and manual release workflow use the same naming contract.
@@ -56,7 +58,7 @@ The owner does not possess Spotygram's Android or desktop release-signing privat
 
 - Do not import, copy, open or mutate Spotygram's private database, TDLib files, keyring entries, preferences or media directories.
 - MLib may use the same Telegram account, but it must establish its own TDLib session and private data directory.
-- Keep the SQLite record/schema format compatible where practical, but use a distinct MLib CloudSync namespace: `mlib-sync/5`, `mlib-storage/1`, and `mlib-<id>` channel titles. MLib must never discover, parse, adopt, mute or write to Spotygram's `spotygram-sync/*` / `spotygram-storage/*` channel. It must not reuse that channel as an MCat destination.
+- Keep the SQLite record/schema format compatible where practical, but use a distinct MLib CloudSync namespace: `mlib-sync/6` (historical start: `mlib-sync/5`), `mlib-storage/1`, and `mlib-<id>` channel titles. MLib must never discover, parse, adopt, mute or write to Spotygram's `spotygram-sync/*` / `spotygram-storage/*` channel. It must not reuse that channel as an MCat destination.
 - MCat production remains untouched.
 - Release update checks target the MLib repository only. There must be no fallback to Spotygram releases.
 

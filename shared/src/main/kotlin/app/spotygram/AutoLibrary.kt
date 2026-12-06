@@ -52,15 +52,24 @@ object AutoLibrary {
     const val RECENT_LIMIT = 100
     const val SEARCH_LIMIT = 100
 
-    private const val TRACK_ART_LIMIT = 512 * 1024
-    private const val COLLECTION_ART_LIMIT = 2 * 1024 * 1024
+    const val TRACK_ART_LIMIT = 512 * 1024
+    const val COLLECTION_ART_LIMIT = 2 * 1024 * 1024
+    const val MAX_DATA_URI_BYTES = COLLECTION_ART_LIMIT
+    private const val MAX_ARTWORK_URL_CHARS = 4 * 1024
+    private const val ARTWORK_CACHE_MAX_ENTRIES = 64
+    internal const val ARTWORK_CACHE_MAX_BYTES = 8 * 1024 * 1024
+    private val WINDOWS_ABSOLUTE = Regex("^[A-Za-z]:[\\\\/].*")
 
-    private val artworkCache =
-        object : LinkedHashMap<String, ByteArray?>(32, 0.75f, true) {
-            override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<String, ByteArray?>
-            ): Boolean = size > 64
-        }
+    /**
+     * Local artwork is read only from these app-owned roots. Hosts set this once
+     * at startup; an empty list deliberately disables local file artwork (AND-11).
+     */
+    @Volatile
+    var allowedLocalRoots: List<File> = emptyList()
+
+    private val artworkCacheLock = Any()
+    private val artworkCache = LinkedHashMap<String, ByteArray?>()
+    private var artworkCacheBytes = 0L
 
     data class Labels(
         val home: String,
@@ -285,34 +294,104 @@ object AutoLibrary {
 
     private fun artworkOf(url: String, localLimit: Int): Pair<String, ByteArray?> =
         when {
-            url.startsWith("data:image/") -> "" to decodeDataUri(url)
-            url.startsWith("https://") || url.startsWith("http://") -> url to null
+            url.startsWith("data:image/") -> "" to decodeDataUri(url, localLimit)
+            url.startsWith("https://") || url.startsWith("http://") ->
+                if (url.length <= MAX_ARTWORK_URL_CHARS) url to null else "" to null
             else -> "" to localArtwork(url, localLimit)
         }
 
-    private fun localArtwork(path: String, limit: Int): ByteArray? {
+    private fun localFile(path: String): File? {
         if (path.isBlank()) return null
-        val file = File(path.removePrefix("file://"))
+        val raw =
+            when {
+                path.startsWith("file://") -> {
+                    val stripped = path.removePrefix("file://")
+                    if (stripped.length > 2 && stripped[0] == '/' && stripped[2] == ':') {
+                        stripped.substring(1)
+                    } else {
+                        stripped
+                    }
+                }
+                path.startsWith("/") || path.startsWith("\\\\") -> path
+                WINDOWS_ABSOLUTE.matches(path) -> path
+                else -> return null
+            }
+        return File(raw).takeIf { it.isAbsolute }
+    }
+
+    private fun confined(file: File, roots: List<File>): Boolean {
+        if (roots.isEmpty()) return false
+        return roots.any { root ->
+            runCatching {
+                file.canonicalFile.toPath().startsWith(root.canonicalFile.toPath())
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun localArtwork(path: String, limit: Int): ByteArray? {
+        val file = localFile(path) ?: return null
+        if (!confined(file, allowedLocalRoots)) return null
         if (!file.isFile) return null
         val length = file.length()
         if (length <= 0 || length > limit) return null
         val key = "${file.absolutePath}:$length:${file.lastModified()}"
-        synchronized(artworkCache) {
-            if (artworkCache.containsKey(key)) return artworkCache[key]
+        synchronized(artworkCacheLock) {
+            if (artworkCache.containsKey(key)) {
+                val cached = artworkCache.remove(key)
+                artworkCache[key] = cached
+                return cached
+            }
         }
-        val bytes = runCatching { file.readBytes() }.getOrNull()
-        synchronized(artworkCache) { artworkCache[key] = bytes }
+        val bytes = runCatching { file.readBytes() }.getOrNull()?.takeIf { it.size <= limit }
+        synchronized(artworkCacheLock) { putArtworkLocked(key, bytes) }
         return bytes
     }
 
-    /** Decodes the payload of a base64 data URI; other data URIs are ignored. */
-    fun decodeDataUri(url: String): ByteArray? {
+    private fun putArtworkLocked(key: String, bytes: ByteArray?) {
+        artworkCache.remove(key)?.let { previous ->
+            artworkCacheBytes -= previous.size
+        }
+        artworkCache[key] = bytes
+        if (bytes != null) artworkCacheBytes += bytes.size
+        val iterator = artworkCache.entries.iterator()
+        while (
+            iterator.hasNext() &&
+            (artworkCache.size > ARTWORK_CACHE_MAX_ENTRIES ||
+                artworkCacheBytes > ARTWORK_CACHE_MAX_BYTES)
+        ) {
+            val entry = iterator.next()
+            entry.value?.let { artworkCacheBytes -= it.size }
+            iterator.remove()
+        }
+    }
+
+    /** Releases embedded artwork memory when the media service is torn down. */
+    fun clearArtworkCache() {
+        synchronized(artworkCacheLock) {
+            artworkCache.clear()
+            artworkCacheBytes = 0
+        }
+    }
+
+    internal fun artworkCacheBytes(): Long = synchronized(artworkCacheLock) { artworkCacheBytes }
+
+    internal fun artworkCacheEntries(): Int = synchronized(artworkCacheLock) { artworkCache.size }
+
+    /**
+     * Decodes a base64 data URI only when the encoded payload cannot exceed
+     * [maxBytes]. The decoded result is checked again so a malformed encoder
+     * cannot allocate more than the caller's limit.
+     */
+    fun decodeDataUri(url: String, maxBytes: Int = MAX_DATA_URI_BYTES): ByteArray? {
+        if (maxBytes <= 0) return null
         val comma = url.indexOf(',')
         if (comma <= 0 || !url.substring(0, comma).contains(";base64")) return null
         val payload = url.substring(comma + 1)
         if (payload.isBlank()) return null
+        val maxEncoded = 4L * ((maxBytes.toLong() + 2L) / 3L)
+        if (payload.length.toLong() > maxEncoded) return null
         return try {
-            Base64.getDecoder().decode(payload).takeIf { it.isNotEmpty() }
+            Base64.getDecoder().decode(payload).takeIf { it.isNotEmpty() && it.size <= maxBytes }
         } catch (_: Exception) {
             null
         }

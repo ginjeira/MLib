@@ -10,14 +10,15 @@ on:
     paths:
       - 'app/**'
       - 'desktop/**'
+      - 'server/**'
       - 'shared/**'
       - 'build.gradle.kts'
       - 'settings.gradle.kts'
-      - 'tools/build*.sh'
-      - 'tools/build-desktop.py'
-      - 'tools/desktop-dependencies.py'
+      - 'tools/*.sh'
+      - 'tools/*.py'
       - 'gradle/**'
       - 'gradle.properties'
+      - '**/gradle.lockfile'
       - 'gradlew'
       - 'gradlew.bat'
       - '.github/workflows/*.yml'
@@ -25,14 +26,15 @@ on:
     paths:
       - 'app/**'
       - 'desktop/**'
+      - 'server/**'
       - 'shared/**'
       - 'build.gradle.kts'
       - 'settings.gradle.kts'
-      - 'tools/build*.sh'
-      - 'tools/build-desktop.py'
-      - 'tools/desktop-dependencies.py'
+      - 'tools/*.sh'
+      - 'tools/*.py'
       - 'gradle/**'
       - 'gradle.properties'
+      - '**/gradle.lockfile'
       - 'gradlew'
       - 'gradlew.bat'
       - '.github/workflows/*.yml'
@@ -46,11 +48,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-# Full APK packaging stays in the release workflow because it needs the native TDLib build.
-# A debug Kotlin/Compose compile still runs here so Android-only source errors fail before merge.
+# Full APK packaging and signing stay in the release workflow because they need the
+# native TDLib build and release secrets. The baseline still compiles the Android
+# debug variant, runs the server unit tests and runs Android lint so server and
+# Android-only regressions fail before merge.
 
-  android-compile:
-    name: Android debug compile
+  server-tests-and-android-build:
+    name: Server tests, Android debug build and lint
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -69,8 +73,27 @@ jobs:
       - name: Install pinned Android SDK components
         run: sdkmanager --install "platforms;android-37.0" "build-tools;36.0.0"
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
-      - name: Compile Android debug sources
-        run: ./gradlew :app:compileDebugKotlin --no-daemon --console=plain
+      # Gradle 9.3.1 has no `--locked` flag and does not fail when a lockfile is
+      # absent. Regenerate the committed locks and fail if they changed.
+      - name: Verify dependency lockfiles are current
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:dependencies :server:dependencies :desktop:dependencies \
+            --write-locks --no-daemon --console=plain
+          if [ -n "$(git status --porcelain -- '*/gradle.lockfile')" ]; then
+            git status --short -- '*/gradle.lockfile'
+            echo "::error::Committed Gradle lockfiles are missing or out of date. Run the write-locks command and commit the result."
+            exit 1
+          fi
+      - name: Run server tests with locked, verified dependencies
+        # Native license assets are only mandatory for release packaging; the
+        # baseline has no native build. Compilation and tests still run.
+        run: ./gradlew :server:test --dependency-verification=strict --no-daemon --console=plain
+      - name: Build debug APK and lint
+        # Android tooling (AAPT2/R8) cannot be fully verified without an SDK in
+        # the RC2 environment, so keep known artifacts verified in lenient mode.
+        run: ./gradlew -PmlibRequireNativeLicenses=false :app:assembleDebug :app:lintDebug --dependency-verification=lenient --no-daemon --console=plain
 
   desktop-linux-image:
     name: Desktop Linux application image
@@ -92,7 +115,10 @@ jobs:
           python-version: '3.12'
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
       - name: Run shared sync protocol unit tests
-        run: ./gradlew :desktop:test --no-daemon --console=plain
+        # Gradle 9.3.1 has no `--locked` flag; the committed desktop lockfile is
+        # used when present (drift is checked in the server job) and strict
+        # verification rejects unverified jars.
+        run: ./gradlew :desktop:test --dependency-verification=strict --no-daemon --console=plain
       - name: Install Linux packaging prerequisites
         run: |
           sudo apt-get update

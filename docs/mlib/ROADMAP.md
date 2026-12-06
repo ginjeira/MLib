@@ -1,6 +1,8 @@
 # MLib — implementation roadmap (histórico)
 
 > **Plano de execução corrente:** [`roadmap.md`](../../roadmap.md), dividido em waves. Este documento mantém o histórico detalhado e a rastreabilidade das fases anteriores.
+>
+> **HISTÓRICO / HISTORICAL (05-12-2026).** As referências abaixo, incluindo o schema **11** da Wave 0, registam o estado dessa fase. O MLib atual usa SQLite schema **13**, CloudSync wire format **6** (`mlib-sync/6`), versão **0.1.43** e aplicação instalada `pt.ginjeira.mlib` (debug `.dev`). Ver [README](../../README.md) e [PERSISTENCE-AND-SYNC](PERSISTENCE-AND-SYNC.md).
 
 **Status:** planned sequence. A phase is complete only when its acceptance criteria have evidence.
 
@@ -285,7 +287,7 @@ Do not mark the port complete until CI and live Telegram acceptance have passed.
 
 ## MCat Player portability — controlled wave plan (16 Nov 2026)
 
-The detailed, binding gap register and acceptance criteria are maintained in `docs/mlib/PORTABILITY-GAPS-REPORT.md`. Wave 0 baseline: MLib `7231aa08022863a5a3f22138ff881fcf4045c340` on `feat/mlib-independent-identity`; MCat Player `a41cf5ceeea023d7b86484cf5c7bf5a7ae7b2132`; SQLite schema **11** (confirmed in `Library.kt`). The old schema-8 statement in persistence documentation is superseded by the 16-Nov addendum.
+The detailed, binding gap register and acceptance criteria are maintained in `docs/mlib/PORTABILITY-GAPS-REPORT.md`. Wave 0 baseline: MLib `7231aa08022863a5a3f22138ff881fcf4045c340` on `feat/mlib-independent-identity`; MCat Player `a41cf5ceeea023d7b86484cf5c7bf5a7ae7b2132`; SQLite schema **11** at that Wave 0 baseline (current schema: **13**). The old schema-8 statement in persistence documentation is superseded by the 16-Nov addendum.
 
 Do not interpret earlier roadmap statements that acquisition is “implemented” as proof of MCat parity. Record separately: code present, source parity (golden tests), automated test result, and live Telegram/device acceptance. ACQ-01/02 remain P0 and block Wave 2+ progression until Wave 1 is closed. The report's Wave 0–7 sequence is authoritative for the MCat Player port; this broader product roadmap remains historical context.
 

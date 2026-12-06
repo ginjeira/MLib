@@ -1,0 +1,7 @@
+<resources>
+    <string name="share_audio_rejected">MLib only accepts audio files shared with read access.</string>
+    <string name="app_lock_insecure_device">App lock is enabled, but this device has no screen lock. Set a PIN, pattern or password to continue.</string>
+    <string name="app_lock_open_security">Open security settings</string>
+    <string name="app_lock_unavailable">App lock could not be verified, so MLib stays locked.</string>
+    <string name="import_quota_exceeded">The import limit was reached. Remove imported tracks or free storage, then try again.</string>
+</resources>

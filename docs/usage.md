@@ -2,6 +2,8 @@
 
 [Documentation](README.md) · **English**
 
+> **HISTÓRICO / HISTORICAL (05-12-2026).** This is the inherited Spotygram user guide (0.28.x era). It is reference material only and does not describe the current MLib build. Current MLib facts: app `MLib`, package `pt.ginjeira.mlib` (debug `.dev`), version `0.1.43`; CloudSync channel titles start with `mlib-` and use wire format `mlib-sync/6` with a recovery-key-encrypted payload; SQLite schema 13; sync limits 32 MiB compressed / 128 MiB expanded; desktop packaging is disabled and desktop update verification is fail-closed. Where this guide describes working signed desktop updates, that is historical. See the [README](../README.md) and [build guide](build.md).
+
 Spotygram plays audio from Telegram chats, music pinned to user profiles and local
 files. Favorites, playlists and selected sources sync through your account;
 audio copies and playback stay on each device.
@@ -317,6 +319,8 @@ creates or finds a private channel named `spotygram-` followed by random charact
 mutes it and moves it to Telegram's archive. It stays out of the music-source picker.
 You do not need to choose files or start a sync manually.
 
+> **Nota RC0b:** no MLib actual o canal usa o prefixo `mlib-` e o formato `mlib-sync/6`, com payload cifrado e chave de recuperação. Esta secção descreve o Spotygram 0.28.x.
+
 Playlists, their song order, favorites, selected chats and profiles, library preferences,
 appearance and language sync automatically. Each device keeps its own queue,
 last track and listening positions. Playback itself does not send sync documents.
@@ -458,6 +462,8 @@ the APK on the next launch. **View release** remains available for reading the
 changes on GitHub. Automatic checks only offer updates: they never start a
 download or installer by themselves.
 
+> **Nota RC0b:** o empacotamento desktop e as actualizações assinadas estão desactivados no MLib; a verificação falha fechada até existir uma chave MLib provisionada. Os parágrafos seguintes sobre EXE/DMG/DEB são históricos.
+
 Installed desktop copies download the matching EXE, DMG or DEB and verify its digest
 and release signature. **Close and open installer** hands it to the OS. Complete
 installation, then launch Spotygram normally. Linux needs a software installer
@@ -508,7 +514,7 @@ The Telegram database key stays in the OS credential store and is not included
 in that folder copy. A profile backup is therefore not a portable Telegram
 session, and cannot recover a session whose credential-store key is lost.
 Keep your original imported files too: library sync does not upload their audio.
-`SPOTYGRAM_STATE` controls developer build files, not this user profile.
+`MLIB_STATE` controls developer build files, not this user profile.
 
 ## When something goes wrong
 

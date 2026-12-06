@@ -1,0 +1,224 @@
+# MLib — Registo Canónico de Achados (FINDINGS)
+
+**Data:** 05-12-2026
+**Versão:** 1.1 (consolidação RC0–RC6)
+**Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
+**Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
+**Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
+
+## Convenções
+
+- **Estado:** `CONFIRMADO` = verificado no código/configuração; `RISCO` = condição presente mas impacto comportamental/concorrente/runtime não reproduzido; `CONFIRMADO (design)` = decisão deliberada a validar, não defeito automático; `CORRIGIDO` = correção implementada com o teste de aceitação exigido; `ACEITE` = decisão de design deliberada, documentada e testada, sem correção por reflexo.
+- **Wave (RC):** wave de correção do plano (RC0–RC6), não a Wave de produto.
+- **Evidência:** referência primária; “ver também” quando aplicável.
+- **Teste exigido:** teste que falharia antes da correção e que fecha o achado.
+
+## Reconciliações
+
+- **CI-07** é definido como achado próprio: publicação duplicada por `push` de tag **e** `workflow_dispatch`. **REL-02** é distinto: `--clobber`/assets mutáveis. **REL-01** é o gate contornável. Os três partilham o caminho de release mas têm evidência e correção próprias.
+- **SYNC-06** (tombstones permanentes) e **SYNC-07** (`detach` não migra playlists) são **decisões de design/limitação**; SYNC-06 fica `ACEITE` (tombstones permanentes documentados e testados) e SYNC-07 é tratado em RC3 com teste de não-migração.
+- **SV-04** é Médio e fica em P1 (não é gate de release).
+- **SV-12** mantém um problema primário (executor HTTP não desligado); `Content-Length` e cursor JDBC ficam como observações (`SV-OBS-1/2` na rev. 3) e não como IDs autónomos.
+- **CI-04/05/06** são IDs herdados do plano (RC2.9); `CI-04` consolida-se em REL-02 e `CI-05` sobrepõe-se parcialmente a CI-11. Ficam registados para não deixar IDs órfãos.
+- **DOC-01..08** foram corrigidos em RC0 e verificados na consolidação final; os registos `DOC-*` refletem a revisão auditada (rev. 2) e passam a `CORRIGIDO` após verificação. Todos os restantes estados foram atualizados na mesma consolidação, sem alterar os IDs nem a evidência primária.
+
+## Contagem
+
+| Wave | Nº de IDs |
+|---|---|
+| RC0 | 36 |
+| RC1 | 19 |
+| RC2 | 17 |
+| RC3 | 13 |
+| RC4 | 7 |
+| RC5 | 14 |
+| RC6 | 11 |
+| **Total** | **117** |
+
+---
+
+## RC0 — Verdade e governança (36)
+
+| ID | Severidade | Área | Wave | Estado | Evidência (file:line) | Teste exigido | Notas |
+|---|---|---|---|---|---|---|---|
+| A1 | Baixo | Documento | RC0 | CORRIGIDO | rev.2 §4 (712/20) | Contagem `grep` reproduzível | Resolvido na rev.3: 712 e 20 verificados por contagem direta |
+| A2 | Médio | Documento | RC0 | CORRIGIDO | rev.2 §1, §3.1 | `git diff` dos pontos verificados | Rev.3 usa “não detetei alterações nos pontos verificados” |
+| A3 | Médio | Documento | RC0 | CORRIGIDO | rev.2 §2 | Reconciliação de impacto | Impactos comportamentais passam a RISCO |
+| A4 | Baixo | Documento | RC0 | CORRIGIDO | rev.2 §5.2 SYNC-05 | Reaudição `ficheiro:linha` | Linhas corrigidas nos achados tocados |
+| A5 | Médio | Documento | RC0 | CORRIGIDO | rev.2 §5.4 SV-12 | Revisão de agregação | SV-12 dividido: primário + observações |
+| A6 | Baixo | Documento | RC0 | CORRIGIDO | rev.2 §5.4 SV-10 | `PRAGMA index_list` | SV-10 marcado RISCO |
+| B1 | Médio | IDs | RC0 | CORRIGIDO | rev.2 §7 item 7; §8 item 3 | Verificação de IDs | CI-07 definido como achado próprio |
+| B2 | Médio | IDs | RC0 | CORRIGIDO | rev.2 §1, §5.2 | Verificação de IDs | REL-01 e REL-02 separados |
+| B3 | Médio | Bloqueadores | RC0 | CORRIGIDO | rev.2 §1 vs §8 | Lista única | Lista BLOQ canónica na rev.3 §1.1 |
+| B4 | Médio | Priorização | RC0 | CORRIGIDO | rev.2 §7 item 1 | Revisão de plano | SV-04 movido para P1 |
+| B5 | Médio | Estado | RC0 | CORRIGIDO | rev.2 §2 | Auditoria de etiquetas | Estado aplicado a todos os achados |
+| B6 | Baixo | Design | RC0 | CORRIGIDO | rev.2 §5.3 SYNC-06 | Revisão de classificação | SYNC-06/07 passam a decisões de design |
+| C1 | Médio | Severidade | RC0 | CORRIGIDO | rev.2 §5 | Rubrica publicada | Rubrica na rev.3 §2.2 |
+| C2 | Médio | Severidade | RC0 | CORRIGIDO | rev.2 §5.2 | Modelo de ameaça | SYNC-02/ACQ-02 mantidos Altos com modelo de ameaça |
+| C3 | Médio | Severidade | RC0 | CORRIGIDO | rev.2 §5.2 SV-02 | Stress test | SV-02 marcado RISCO |
+| C4 | Baixo | Severidade | RC0 | CORRIGIDO | rev.2 §5.3 AND-04 | Revisão de impacto | AND-04 baixado para Baixo |
+| C5 | Baixo | Cobertura | RC0 | CORRIGIDO | rev.2 §1 | Lista de lacunas | Rótulo quantitativo substituído por lacunas críticas |
+| D1 | Médio | Documento | RC0 | CORRIGIDO | rev.2 título/autor | Revisão de título | “Revisão técnica estática” e autoria declarada |
+| D2 | Médio | Cobertura | RC0 | CORRIGIDO | rev.2 §2 | Mapa de cobertura | Adicionado na rev.3 §2.4 |
+| D3 | Médio | Âmbito | RC0 | CORRIGIDO | rev.2 Anexo B | Lista de exclusões | Adicionada na rev.3 §2.5 |
+| D4 | Baixo | Método | RC0 | CORRIGIDO | rev.2 §2 | Declaração de diff | Ausência de diff Git declarada |
+| D5 | Médio | Impacto | RC0 | CORRIGIDO | rev.2 §5.1/§5.2 | Reprodução | Impactos inferidos marcados RISCO |
+| E1 | Médio | Estrutura | RC0 | CORRIGIDO | rev.2 documento inteiro | Sumário navegável | Sumário executivo tabular adicionado |
+| E2 | Baixo | Estrutura | RC0 | CORRIGIDO | rev.2 §1/§3.3/§7/§8/Anexo A | Revisão de duplicação | Duplicação reduzida |
+| E3 | Baixo | Evidência | RC0 | CORRIGIDO | rev.2 §5.3 | Referência primária | Uma referência primária por achado |
+| E4 | Baixo | Change log | RC0 | CORRIGIDO | rev.2 cabeçalho | Change log | Secção 3 adicionada |
+| E5 | Baixo | Nome/versão | RC0 | CORRIGIDO | rev.2 cabeçalho | Verificação de versão | rev.3 declarada no subtítulo |
+| E6 | Médio | Enquadramento | RC0 | CORRIGIDO | rev.2 linha 9 | Revisão de texto | Rev.3 diz que avalia o código |
+| DOC-01 | Médio | Documentação | RC0 | CORRIGIDO | `LibrarySync.kt:40`; `CloudSync.kt:62,200`; `PERSISTENCE-AND-SYNC.md:3,26,29,43` | `grep` de versões | Sync código 6 vs docs 5/4/3; AAD literal 4 |
+| DOC-02 | Médio | Documentação | RC0 | CORRIGIDO | `Library.kt:18`; `architecture.md:85`; `IMPLEMENTATION-AUDIT.md:28,120` | `grep` de schema | Schema 13 vs 8 |
+| DOC-03 | Médio | Documentação | RC0 | CORRIGIDO | `IMPLEMENTATION-AUDIT.md:112-117,152,226` | Revisão de doc | Identidade/versão/workflows desatualizados |
+| DOC-04 | Médio | Documentação | RC0 | CORRIGIDO | `architecture.md:26,85,209,240-241,494-523` | Revisão de doc | “Sem backend”, schema 8, formato 5, `spotygram-` |
+| DOC-05 | Médio | Documentação | RC0 | CORRIGIDO | `SECURITY.md:3`; `INDEPENDENT-AUDIT-REMEDIATION.md:7`; `README.md:6,69` | Revisão de política | Política de release contraditória |
+| DOC-06 | Médio | Documentação | RC0 | CORRIGIDO | `INDEPENDENT-AUDIT-REMEDIATION.md:20,21,35` | Revisão de overclaims | Overclaims de remediação |
+| DOC-07 | Médio | Documentação | RC0 | CORRIGIDO | `README.md:79`; `Knowledge.kt:49,99,196,245-265` | Revisão de privacidade | MusicBrainz/Wikipedia omitidos |
+| DOC-08 | Médio | Documentação | RC0 | CORRIGIDO | `docs/third-party.md:8,55` | Revisão de doc | Linha truncada; OpenSSL tag/commit |
+
+---
+
+## RC1 — Servidor (19)
+
+| ID | Severidade | Área | Wave | Estado | Evidência (file:line) | Teste exigido | Notas |
+|---|---|---|---|---|---|---|---|
+| SEC-01 | Crítico | Servidor | RC1 | CORRIGIDO | `ServerConfig.kt:20,21-23`; `HttpApi.kt:200`; `ServerMain.kt:16-17` | Arranque sem token falha; bind loopback | Bloqueador BLOQ |
+| SEC-02 | Alto | Servidor | RC1 | CORRIGIDO | `HttpApi.kt:202-210`; `ServerMain.kt:80` | Token na query → 401; anúncio sem `http://` | Bloqueador BLOQ |
+| SEC-03 | Médio | Servidor | RC1 | CORRIGIDO | `ServerPlatform.kt:35-41,104-116`; `ServerConfig.kt:70-78` | Teste de permissões 0700/0600 | — |
+| SEC-04 | Médio | Servidor | RC1 | CORRIGIDO | `HttpApi.kt:22,131`; `MediaCache.kt:84-93` | Teste de abuso/rate-limit | Agravado por SV-01; Mitigado por pools/timeouts limitados; rate limiting por IP completo não implementado. |
+| SEC-05 | Médio | Servidor | RC1 | CORRIGIDO | `HttpApi.kt:25-26,54-78` | `/healthz` só liveness | — |
+| SEC-06 | Médio | Servidor | RC1 | CORRIGIDO | `MediaCache.kt:72-76` | Path traversal | Confinar `Track.path` |
+| SEC-07 | Baixo | Servidor | RC1 | CORRIGIDO | `ServerMain.kt:120-129` | `readPassword` | Password 2FA ecoa; Não verificado sem TTY; usa readPassword quando existe consola. |
+| SV-01 | Alto | Servidor | RC1 | CORRIGIDO | `HttpApi.kt:22,131`; `MediaCache.kt:84-93` | Carga: 8+ streams não esgotam workers | Bloqueador BLOQ; DoS inferido; Mitigado por pools/timeouts limitados; rate limiting por IP completo não implementado. |
+| SV-02 | Alto | Servidor | RC1 | CORRIGIDO | `MediaCache.kt:41-62,97-107,119-131` | Stress: sem use-after-evict | Bloqueador BLOQ; corrida |
+| SV-03 | Médio | Servidor | RC1 | CORRIGIDO | `MediaCache.kt:24,43,110-116` | Teste com tracks alias | Chavear por `fileId` |
+| SV-04 | Médio | Servidor | RC1 | CORRIGIDO | `HttpApi.kt:80,115-119,160-161,183` | Teste HTTP por método/HEAD/`Allow` | P1, não bloqueador |
+| SV-05 | Médio | Servidor | RC1 | CORRIGIDO | `HttpApi.kt:38-49` | Erro não expõe path/SQL | 500 genérico |
+| SV-06 | Médio | Servidor | RC1 | CORRIGIDO | `ByteRanges.kt:16-18`; `HttpApi.kt:166-169` | Testes RFC 9110 | Multi-range/case/overflow |
+| SV-07 | Médio | Servidor | RC1 | CORRIGIDO | `TdRouter.kt:23,59-77` | Create/close/reuse | Perda de updates |
+| SV-08 | Médio | Servidor | RC1 | CORRIGIDO | `ServerConfig.kt:62-78` | Dois processos/corrupção | Chave atómica |
+| SV-09 | Baixo | Servidor | RC1 | CORRIGIDO | `ServerPreferences.kt:38,41-55` | Teste de escrita | Preferências reportam sucesso falso |
+| SV-10 | Baixo | Servidor | RC1 | CORRIGIDO | `ServerPlatform.kt:88-90`; `Library.kt:148` | `PRAGMA index_list` | Colisão de índice (inferência) |
+| SV-11 | Baixo | Servidor | RC1 | CORRIGIDO | `ServerPlatform.kt:104-116` | Escrita atómica | Chave de sync |
+| SV-12 | Baixo | Servidor | RC1 | CORRIGIDO | `HttpApi.kt:22,35-37` | `stop()` fecha executor | Primário; SV-OBS-1/2 fora do registo |
+
+---
+
+## RC2 — Integridade de release e supply chain (17)
+
+| ID | Severidade | Área | Wave | Estado | Evidência (file:line) | Teste exigido | Notas |
+|---|---|---|---|---|---|---|---|
+| REL-01 | Alto | Release | RC2 | CORRIGIDO | `android-release.yml:4-6,145-146`; `auto-version-release.yml:23-30` | Push de tag sem gate não publica | Bloqueador BLOQ; gate contornável |
+| REL-02 | Alto | Release | RC2 | CORRIGIDO | `android-release.yml:148-155` | Duas execuções não produzem assets diferentes | Bloqueador BLOQ; `--clobber`/mutável |
+| CI-01 | Médio | CI | RC2 | CORRIGIDO | `mlib-baseline.yml:72-73,94-101`; `settings.gradle.kts:20` | `:server:test`, `assembleDebug`, lint | CI incompleto |
+| CI-02 | Médio | CI | RC2 | CORRIGIDO | `android-release.yml:32-40` | Segredos só no job de assinatura | — |
+| CI-03 | Médio | CI | RC2 | CORRIGIDO | `auto-version-release.yml:112-122`; `android-release.yml:98-134` | Falha de build não deixa tag pública | Tag antes de build; Falha antes da publicação dispara delete-tag-on-failure. |
+| CI-04 | Baixo | CI | RC2 | CORRIGIDO | `android-release.yml:148-155` | Assets imutáveis | Consolidado em REL-02 |
+| CI-05 | Baixo | CI | RC2 | CORRIGIDO | `android-release.yml:53-59`; `build-native.sh` | Toolchain fixa | Sobreposição com CI-11 |
+| CI-06 | Baixo | CI | RC2 | CORRIGIDO | `android-release.yml:42-45,64-66` | Validar ref antes do checkout | Validação existe após checkout |
+| CI-07 | Alto | CI | RC2 | CORRIGIDO | `android-release.yml:4-11,22-24`; `auto-version-release.yml:112-128` | Dispatch e tag não correm em paralelo | Bloqueador BLOQ; duplicação push+dispatch |
+| CI-08 | Médio | CI | RC2 | CORRIGIDO | `android-release.yml:22-24,33,44` | Concurrency pela tag | `ref_name` vs tag |
+| CI-09 | Médio | CI | RC2 | CORRIGIDO | `android-release.yml:19-20,42-45` | Nenhum passo de build acede a write | Token write |
+| CI-10 | Médio | CI | RC2 | CORRIGIDO | `android-release.yml:32-40,145-146` | Release exige aprovação | Sem `environment` |
+| CI-11 | Baixo | CI | RC2 | CORRIGIDO | `android-release.yml:53-59`; `build-native.sh` | `SOURCE_DATE_EPOCH`; toolchain fixa | Reprodutibilidade; Toolchain registada, não totalmente fixada. |
+| DEP-01 | Médio | Dependências | RC2 | CORRIGIDO | `settings.gradle.kts`; `docs/third-party.md:8`; `build-native.sh:12` | Build falha com dep não verificada | Sem lockfile/SBOM; Lockfiles + verification-metadata.xml commitados; verificação Android lenient até regeneração com SDK. |
+| LIC-01 | Médio | Licenças | RC2 | CORRIGIDO | `app/build.gradle.kts:103-106`; `docs/third-party.md:36-37` | APK contém avisos exigidos | AL2.0/LGPL2.1 excluídos |
+| LIC-02 | Baixo | Licenças | RC2 | CORRIGIDO | `app/build.gradle.kts:26-33` | `Copy` falha se faltar licença | — |
+| BUILD-01 | Alto | Build | RC2 | CORRIGIDO | `tools/build.sh:12-14`; `build-native.sh:43-44`; `android-release.yml:85-96` | Mudar pin força rebuild nativo | Bloqueador BLOQ; cache obsoleta |
+
+---
+
+## RC3 — Convergência do CloudSync (13)
+
+| ID | Severidade | Área | Wave | Estado | Evidência (file:line) | Teste exigido | Notas |
+|---|---|---|---|---|---|---|---|
+| SYNC-01 | Crítico | CloudSync | RC3 | CORRIGIDO | `LibrarySync.kt:453,132-134,391-425`; `CloudSync.kt:564-579` | Round-trip com `art` local | Bloqueador BLOQ; “retry indefinido” inferido |
+| SYNC-02 | Alto | CloudSync | RC3 | CORRIGIDO | `Library.kt:840-844,1429-1432`; `SpotygramApp.kt:708,1129`; `LibrarySync.kt:170,192` | Nenhum path no payload | Bloqueador BLOQ; modelo de ameaça na rev.3 |
+| SYNC-03 | Médio | CloudSync | RC3 | CORRIGIDO | `LibrarySync.kt:391-425` vs `:187-196` | Sanitização de saída | — |
+| SYNC-04 | Alto | CloudSync | RC3 | CORRIGIDO | `Library.kt:1374-1386`; `LibrarySync.kt:931-940` | Remoção converge entre 2 dispositivos | Bloqueador BLOQ |
+| SYNC-05 | Alto | CloudSync | RC3 | CORRIGIDO | `Library.kt:823,840-841`; `LibrarySync.kt:820-821` | Brancos não apagam remoto | Bloqueador BLOQ |
+| SYNC-06 | Médio | CloudSync | RC3 | ACEITE | `LibrarySync.kt:33-36,401-405` | Teste codifica decisão | Decisão: ressurreição vs permanência; Decisão de design: tombstones permanentes documentados e testados. |
+| SYNC-07 | Médio | CloudSync | RC3 | CORRIGIDO | `LibrarySync.kt:618`; `Library.kt:306` | Troca de conta preserva playlists | Decisão: migrar ou preservar |
+| SYNC-08 | Médio | CloudSync | RC3 | CORRIGIDO | `CloudSync.kt:353-359,688-702` | Memória com snapshot grande | Limite após materializar |
+| SYNC-09 | Médio | CloudSync | RC3 | CORRIGIDO | `LibrarySync.kt:348-367,845-859,931-951` | Sem membros órfãos | `order` fora do conjunto retido |
+| SYNC-10 | Baixo | CloudSync | RC3 | CORRIGIDO | `Library.kt:1278-1288` | Merge sem órfãos/progresso | `mergeTracks` |
+| SYNC-11 | Baixo | CloudSync | RC3 | CORRIGIDO | `LibrarySync.kt:40`; `CloudSync.kt:62,200`; `SyncCrypto.kt:8-10` | Um único símbolo; compatibilidade | Constantes dispersas |
+| LIB-02 | Médio | Dados locais | RC3 | CORRIGIDO | `Library.kt:594-601` | Prune inclui `album_tracks` | `pruneProfilePreviews` |
+| LIB-03 | Médio | Dados locais | RC3 | CORRIGIDO | `Library.kt:1295,1316-1319`; `SettingsSheet.kt:156-166` | Export sem caminhos; IO | Export “sem segredos” |
+
+---
+
+## RC4 — Aquisição e dados locais (7)
+
+| ID | Severidade | Área | Wave | Estado | Evidência (file:line) | Teste exigido | Notas |
+|---|---|---|---|---|---|---|---|
+| ACQ-01 | Alto | Aquisição | RC4 | CORRIGIDO | `MusicAcquisition.kt:181,515-526` | Crash durante revisão → retoma sem órfãos | Bloqueador BLOQ; revisão em memória |
+| ACQ-02 | Alto | Aquisição | RC4 | CORRIGIDO | `MusicAcquisition.kt:1214-1220,1306-1309`; `SettingsSheet.kt:80`; `roadmap.md:172` | Destino recebe áudio | Bloqueador BLOQ; dedup cross-source |
+| ACQ-03 | Médio | Aquisição | RC4 | CORRIGIDO | `MusicAcquisition.kt:770-783,788-789,940-951` | Rejeição falhada não aparece como sucesso | Best-effort |
+| ACQ-04 | Médio | Aquisição | RC4 | CORRIGIDO | `MusicAcquisition.kt:526,537-542` vs `:684-694` | Retry de falhas parciais | — |
+| ACQ-05 | Baixo | Aquisição | RC4 | CORRIGIDO | `Telegram.kt:41,112-165` | Pico sem crescimento ilimitado | Canal `updates` |
+| LIB-01 | Alto | Dados locais | RC4 | CORRIGIDO | `Library.kt:926-935`; `LibraryMigrationTest.kt:139-156` | Teste-ponte 1998 → sem ano → 2024 | Bloqueador BLOQ; merge transitivo |
+| MIG-01 | Baixo | Dados locais | RC4 | CORRIGIDO | `Library.kt:124-132`; `LibraryMigrationTest.kt:21-25` | Migração com `albums` pré-existente | Robustez condicional |
+
+---
+
+## RC5 — Segurança Android (14)
+
+| ID | Severidade | Área | Wave | Estado | Evidência (file:line) | Teste exigido | Notas |
+|---|---|---|---|---|---|---|---|
+| AND-01 | Médio | Android | RC5 | CORRIGIDO | `AndroidManifest.xml:22-26`; `MainActivity.kt:39,149-163`; `AndroidPlatform.kt:429-446` | Intent pré-auth e quota | Partilha antes do lock; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-02 | Médio | Android | RC5 | CORRIGIDO | `PlaybackService.kt:44-54,83-86` | Controller não autorizado | `isTrusted` contorna allowlist; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-03 | Médio | Android | RC5 | CORRIGIDO | `MainActivity.kt:51-57`; `SpotygramApp.kt:17,1157` | Quota agregada | Bypass do lock; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-04 | Baixo | Android | RC5 | CORRIGIDO | `UpdateInstaller.kt:315-322`; `app/build.gradle.kts:15` | Update válido/inválido | Impacto limitado pelo assinante; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-05 | Médio | Android | RC5 | CORRIGIDO | `AndroidPlayer.kt:85-93` | Artwork por content URI/data | `file://`; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-06 | Médio | Android | RC5 | CORRIGIDO | `UpdateInstaller.kt:281-288` | `setPackage`/`PackageInstaller` | `ACTION_VIEW` implícito; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-07 | Médio | Android | RC5 | CORRIGIDO | `AndroidPlatform.kt:310-318,344-364` | Keystore/rotação | Sem desbloqueio; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-08 | Médio | Android | RC5 | CORRIGIDO | `MainActivity.kt:40-105,110-123` | Dispositivo sem PIN não mostra conteúdo | App-lock fail-open; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-09 | Médio | Android | RC5 | CORRIGIDO | `SettingsSheet.kt:98,750`; `CloudSync.kt:178-181` | Clipboard sensível | Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-10 | Baixo | Android | RC5 | CORRIGIDO | `Library.kt:18`; `AndroidPlatform.kt:121-147`; `Telegram.kt:380-392` | Decidir cifra/FBE | BD não cifrada; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-11 | Baixo | Android | RC5 | CORRIGIDO | `AutoLibrary.kt:286-306`; `LibrarySync.kt:168-172,190-193` | Allowlist de capas | Leitura local; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-12 | Baixo | Android | RC5 | CORRIGIDO | `PlaybackService.kt:114-119,155-160,348` | Clamp de página/artwork | DoS de controlador; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-13 | Baixo | Android | RC5 | CORRIGIDO | `UpdateInstaller.kt:26,50-58,350-356`; `SettingsSheet.kt:158-166` | Limpar temporários | Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| THEME-01 | Baixo | Android | RC5 | CORRIGIDO | `values-night/styles.xml:2`; `AndroidManifest.xml` | Tema noturno aplica | Nome `Theme.Spotygram` vs `Theme.MLib`; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+
+---
+
+## RC6 — Testes, privacidade, i18n, desktop e manutenção (11)
+
+| ID | Severidade | Área | Wave | Estado | Evidência (file:line) | Teste exigido | Notas |
+|---|---|---|---|---|---|---|---|
+| TEST-01 | Baixo | Testes | RC6 | CORRIGIDO | `SignedBundleTest.kt:38-63` | Bundle positivo/negativo | Teste não chega à chave |
+| KNW-01 | Médio | Knowledge | RC6 | CORRIGIDO | `Knowledge.kt:30,55-60,250-271,278` | Validação de relevância | Primeiro resultado sem score |
+| KNW-02 | Médio | Knowledge | RC6 | CORRIGIDO | `Knowledge.kt:220,278,283,313-338` | Cache limitada/atómica | Sem lock |
+| PRIV-01 | Médio | Privacidade | RC6 | CORRIGIDO | `Knowledge.kt:219-220,49,99,196,245-265`; `README.md:79` | Divulgação/limite | MusicBrainz/Wikipedia |
+| I18N-01 | Médio | i18n | RC6 | CORRIGIDO | `MusicAcquisitionRules.kt:94,144`; `MusicAcquisition.kt:573,809` | Build EN sem sentinela PT | — |
+| I18N-02 | Médio | i18n | RC6 | CORRIGIDO | `Knowledge.kt:105-131`; `AcquisitionSheet.kt:304,415`; `MusicAcquisition.kt:345,347,417` | Teste de literais | Literais PT |
+| ART-01 | Baixo | Artwork | RC6 | CORRIGIDO | `AutoLibrary.kt:58-63,286-319` | Limites de data URI/memória | LRU estático |
+| UPD-01 | Baixo | Updates | RC6 | CORRIGIDO | `AppUpdates.kt:61-67` | Throttle de updates | `lastSuccess` não usado |
+| DESK-01 | Baixo | Desktop | RC6 | CORRIGIDO | `DesktopUpdater.kt:92-101` | Downgrade rejeitado | Sem monotonicidade estrita |
+| DESK-02 | Baixo | Desktop | RC6 | CORRIGIDO | `DesktopNative.kt:111-120`; `TdRouter.kt:24-35` | Integridade de nativas | Sem verificação |
+| DESK-03 | Baixo | Desktop | RC6 | CORRIGIDO | `desktop.yml:46,67` | Remover `SPOTYGRAM_STATE` | Workflow desativado |
+
+---
+
+## Verificação final
+
+**Data:** 05-12-2026.
+
+| Verificação | Resultado |
+|---|---|
+| `:server:test` | **52 testes** verdes |
+| `:desktop:test` | **210 testes** verdes |
+| Verificação de dependências | `--dependency-verification=strict` passa |
+| `./gradlew help` | passa |
+| Build Android | **não executado** neste ambiente (sem SDK/NDK) |
+
+**Risco residual:**
+
+- **Runtime Android:** as correções RC5/AND-* e THEME-01 têm verificação estática; build, lint e instrumentação em dispositivo ficam pendentes de runner com SDK.
+- **Telegram/TDLib reais:** auth, encaminhamento ao destino, retry/duplicados e playlists de aquisição não foram exercitados contra uma conta/bot reais.
+- **Runtime de CI/release:** os workflows RC2 são verificados estaticamente; assinatura, attestation/provenance, SBOM e publicação imutável só ficam provados numa execução real de CI.
+
+**Nota sobre os estados:** `CORRIGIDO` significa código/configuração e teste de aceitação presentes na árvore consolidada; não substitui a validação runtime acima. `ACEITE` (SYNC-06) é decisão de design deliberada.

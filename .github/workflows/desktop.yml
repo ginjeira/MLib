@@ -43,7 +43,7 @@ jobs:
           import os
           from pathlib import Path
           with open(os.environ['GITHUB_ENV'], 'a') as environment:
-              environment.write('SPOTYGRAM_STATE=' + str(Path(os.environ['RUNNER_TEMP']) / 'spotygram-state') + '\n')
+              environment.write('MLIB_STATE=' + str(Path(os.environ['RUNNER_TEMP']) / 'mlib-state') + '\n')
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
       - name: Prepare Linux packaging
         if: runner.os == 'Linux'
@@ -55,7 +55,7 @@ jobs:
           $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.4.3.exe'
           Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe' -OutFile $setup
           if ((Get-FileHash $setup).Hash -ne 'F3C42116542C4CC57263C5BA6C4FEABFC49FE771F2F98A79D2F7628B8762723B') { throw 'Inno Setup checksum mismatch' }
-          $tools = Join-Path $env:SPOTYGRAM_STATE 'desktop/tools/inno-6.4.3'
+          $tools = Join-Path $env:MLIB_STATE 'desktop/tools/inno-6.4.3'
           $process = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$tools`"") -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Inno Setup preparation failed: $($process.ExitCode)" }
           "INNO_SETUP_COMPILER=$tools\ISCC.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -64,6 +64,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: spotygram-${{ matrix.target }}
-          path: ${{ env.SPOTYGRAM_STATE }}/releases/*/*
+          path: ${{ env.MLIB_STATE }}/releases/*/*
           if-no-files-found: error
           retention-days: 7

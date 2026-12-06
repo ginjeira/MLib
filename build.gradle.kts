@@ -6,7 +6,23 @@ plugins {
     id("org.jetbrains.compose") version "1.12.0" apply false
 }
 
-version = "0.1.42"
+version = "0.1.43"
+
+// Supply-chain baseline for Dependency-Track/SBOM work (DEP-01):
+// - Dependency locking is enabled for every configuration. The app, desktop and
+//   server lockfiles are generated with
+//   `./gradlew :app:dependencies :server:dependencies :desktop:dependencies --write-locks`
+//   and committed. CI fails if the committed locks drift.
+// - Gradle verification metadata is generated with
+//   `./gradlew --write-verification-metadata sha256 help` and committed as
+//   gradle/verification-metadata.xml. Android AAPT2/R8 tooling entries were
+//   added from the pinned AGP versions; the remaining Android tooling graph is
+//   exercised with the SDK in CI.
+allprojects {
+    dependencyLocking {
+        lockAllConfigurations()
+    }
+}
 
 subprojects {
     plugins.withId("org.jetbrains.kotlin.plugin.compose") {

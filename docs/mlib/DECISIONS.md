@@ -65,6 +65,7 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 ## D-011 — Application identity and update compatibility
 
 **Status:** Open — blocking before first distributable MLib APK  
+**Update:** Settled by [D-021](#d-021--settled-mlib-identity) for the current independent MLib identity.\
 **Question:** Should MLib install alongside Spotygram as a separate app, or replace/migrate an existing Spotygram installation?  
 **Impact:** Application ID, signing identity, update channel, package naming and data migration depend on this. Do not change inherited identity/signing until decided.
 
@@ -126,3 +127,25 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 **Decision:** Every library surface sorts by an explicit field and direction using a shared pure comparator module. The choice is persisted per surface in app preferences. Playlist track order and custom playlist order remain stored data; sorting is a view and must never mutate that order.  
 **Rationale:** Users expect Spotify-like ordering in every tab without risking destructive reorders or silent data changes. Locale-aware comparison and missing values last keep ordering predictable in PT/EN.  
 **Implementation constraints:** Sorting runs locally and is not part of CloudSync. Playlist `created_at`/`updated_at`/`position` are local columns (schema v13). The custom playlist order is local per account and is not synced.
+
+## D-021 — Settled MLib identity
+
+**Status:** Accepted\
+**Decision:** The application is `MLib`; Android release package `pt.ginjeira.mlib`, debug package `pt.ginjeira.mlib.dev`; build state uses `MLIB_STATE`; the current version is `0.1.43`. This settles the identity question in D-011.\
+**Rationale:** The independent identity is implemented and validated in the build and release configuration. It prevents coexistence and update conflicts with Spotygram.\
+**Implementation constraints:** The inherited Kotlin source namespace `app.spotygram` is retained temporarily; it is not the Android install identity. Do not reuse Spotygram data directories, keys, sessions or CloudSync channels.
+
+## D-022 — Release publication policy
+
+**Status:** Accepted — implemented in RC2\
+**Decision:** Publication is manual and gated by the protected GitHub `release` environment with reviewers. A `v*` tag push does not publish.\
+**Implementation:** `.github/workflows/android-release.yml` is dispatched (or called) with an existing `vMAJOR.MINOR.PATCH` tag. A read-only job builds and verifies unsigned APKs; a separate publish job in the `release` environment signs them, verifies the pinned signer certificate, generates the SBOM, attests provenance and creates an immutable release. If the build or publish job fails before a release exists, a guarded cleanup job deletes the tag. Automatic version bumps remain disabled by default and require `MLIB_AUTO_RELEASE=true`; they never tag or publish.\
+**Rationale:** Evaluation builds are not a stable production channel and must not become public merely because a tag was pushed.\
+**Implementation constraints:** Do not reintroduce tag-push publication, a manual publish toggle, or asset overwrite (`--clobber`). After a release is published, a correction requires a new tag.
+
+## D-023 — Desktop packaging and update trust
+
+**Status:** Accepted\
+**Decision:** Desktop packaging remains disabled and desktop update verification fails closed until the installer, manifest and updater identities are migrated to MLib and a new MLib Ed25519 key is provisioned. The inherited Spotygram public key has been removed.\
+**Rationale:** A stale Spotygram trust chain could accept the wrong identity. Fail-closed is safer than a signed-update claim that is not true.\
+**Implementation constraints:** `desktop.yml` is disabled, `package-desktop.py` refuses to run, `build-desktop.py` supports image-only builds, and `SignedBundle` requires a provisioned `update-key.pub`. Do not describe signed desktop auto-updates as working.

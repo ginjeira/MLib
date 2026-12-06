@@ -1,5 +1,9 @@
 # MLib implementation baseline audit
 
+> **HISTÓRICO / HISTORICAL (12-11-2026).** This document records the repository state observed during this audit and is kept as evidence. It does not describe the current HEAD. Where it says schema 8, `mlib-sync/3`, `app.spotygram` or Spotygram update endpoints, that is historical.
+>
+> **Current truth (RC2, 05-12-2026):** SQLite schema 13; CloudSync wire format 6 with caption `mlib-sync/6`, envelope magic `MLIB4`, and internal historical AAD literal `mlib-sync/4`; sync limits 32 MiB compressed / 128 MiB expanded; channel prefix `mlib-`; identity `pt.ginjeira.mlib` (debug `.dev`), state directory `MLIB_STATE`, version 0.1.43; desktop packaging disabled and desktop update verification fail-closed. Publication is manual and environment-gated: a `v*` tag push does not publish; the release workflow is dispatched with an existing tag, builds and verifies unsigned APKs in a read-only job, and signs/publishes only in the protected `release` environment. A failed attempt before publication deletes the tag.
+
 > **Current authoritative decision (12 Nov 2026):** MLib is an independent application that coexists with third-party Spotygram. The earlier in-place successor strategy described in the historical audit below is superseded. Follow [INDEPENDENT-IDENTITY.md](INDEPENDENT-IDENTITY.md) for current package, storage, signing, CloudSync and release decisions. No Spotygram private keys or private data are reused.
 
 **Audit date:** 2026-11-12  
@@ -22,7 +26,7 @@ The MLib upgrade should therefore be an **in-place product evolution of this cod
 | Android signing | Release alias `spotygram`, external `release.jks` and `signing.properties` | Reuse the existing private signing key; never generate a replacement for an update build. |
 | Android version | `versionCode = 50`; version name inherited from root version `0.28.0` | Keep versionCode monotonic for upgrades. |
 | Desktop identity | `app.spotygram` bundle/keyring identity; Spotygram installer/package naming | Preserve OS upgrade identities and credential lookup until migration is designed. |
-| Build state | `SPOTYGRAM_STATE`, default `~/.local/state/spotygram` | Preserve/locate existing native and signing state; do not silently move it. |
+| Build state | `MLIB_STATE`, default `~/.local/state/mlib` | Preserve/locate existing native and signing state; do not silently move it. |
 | Android user data | Private app storage | Same application ID is required to update in place and retain it. |
 | Desktop user data | Spotygram per-user profile paths | Keep paths stable during the first product rename. |
 | Database | SQLite schema 8, incremental migrations on both adapters | Never reset the catalogue; migrations must be additive and recoverable. |
@@ -114,7 +118,7 @@ The following identities were deliberately left unchanged in this slice: Android
 - Android compiles shared source at JVM 17, min SDK 26, target SDK 36, compile SDK 37, with arm64-v8a and x86_64 APK outputs.
 - Desktop compiles shared source at JVM 21 and packages native dependencies per OS/architecture.
 - Android debug uses app.spotygram.dev; release uses app.spotygram. Telegram API credentials are build-time application credentials, not the user's Telegram account session.
-- Build state defaults to ~/.local/state/spotygram via SPOTYGRAM_STATE. Caches, generated output, native TDLib libraries, credentials and signing material live outside the checkout.
+- Build state defaults to ~/.local/state/mlib via MLIB_STATE. Caches, generated output, native TDLib libraries, credentials and signing material live outside the checkout.
 
 ### Database and account state
 - Both platforms use the same logical library.db SQLite schema, currently version 8, through platform-specific adapters.
@@ -284,4 +288,4 @@ The following work was added to `feat/mlib-independent-identity` after the histo
 
 ## Independent audit remediation — 20 Nov 2026
 
-The independent audit findings were addressed in [INDEPENDENT-AUDIT-REMEDIATION.md](INDEPENDENT-AUDIT-REMEDIATION.md). Automatic evaluation releases from `main` remain intentional for the single-user workflow; all other audit findings have source fixes or explicit documentation. These changes still require the normal CI and device acceptance runs.
+The independent audit findings were addressed in [INDEPENDENT-AUDIT-REMEDIATION.md](INDEPENDENT-AUDIT-REMEDIATION.md). **HISTÓRICO:** at this date, automatic evaluation releases from `main` were considered intentional for the single-user workflow; that is no longer the policy (current state: automatic bumps are disabled by default with `MLIB_AUTO_RELEASE=true`; publication is manual and environment-gated, and a tag push alone does not publish). All other audit findings have source fixes or explicit documentation. These changes still require the normal CI and device acceptance runs.

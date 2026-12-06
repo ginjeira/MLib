@@ -1,6 +1,6 @@
 # MLib — persistence and multi-device synchronisation
 
-**Status:** persistence and sync source audit completed. Encrypted protocol v5 and recovery-key pairing are implemented in source. Automated CI and real two-device acceptance remain pending.
+**Status:** persistence and sync source audit completed. Encrypted protocol 6 (caption `mlib-sync/6`) and recovery-key pairing are implemented in source. Automated CI and real two-device acceptance remain pending.
 
 ## Decision
 
@@ -23,10 +23,10 @@ The synchronisation channel is not a music source, an MCat destination, or the S
 - Local changes are journalled transactionally. Pending records remain pending until Telegram confirms the send and the matching local revision is acknowledged.
 - A stable per-installation writer UUID and logical clock support deterministic conflict resolution.
 - `CloudSync` uses the already authenticated TDLib client. It does not create a second Telegram client or copy a TDLib session to another device.
-- The remote store is an MLib-owned private broadcast supergroup, identified by `mlib-storage/1` and the `mlib-sync/5` protocol. It is muted, archived and configured without message auto-deletion.
-- New snapshots and deltas are gzip-compressed and then encrypted with AES-256-GCM. A fresh 96-bit nonce is generated for each payload and protocol metadata (account, payload kind and snapshot cursor) is authenticated as additional data.
+- The remote store is an MLib-owned private broadcast supergroup, identified by `mlib-storage/1` and the `mlib-sync/6` protocol. It is muted, archived and configured without message auto-deletion.
+- New snapshots and deltas are gzip-compressed and then encrypted with AES-256-GCM. A fresh 96-bit nonce is generated for each payload and protocol metadata (account, payload kind and snapshot cursor) is authenticated as additional data. Encrypted envelopes start with the magic bytes `MLIB4`. The additional-authenticated-data string still begins with the historical internal literal `mlib-sync/4`; that literal is an AAD constant, not the wire-format version. The wire version is the caption `mlib-sync/6`.
 - The encrypted envelope is size-bounded and checked with SHA-256 before decryption. GCM authentication is mandatory; failed decryption is an error and is never treated as an empty library.
-- Protocol versions 1–3 remain readable for migration. All new writes use encrypted version 5. Once an encrypted snapshot is confirmed, normal snapshot compaction can remove covered legacy messages.
+- Protocol versions 1–6 remain readable for migration; the parser accepts any format from 1 to the current `LibrarySync.FORMAT` (6). All new writes use encrypted format 6. Once an encrypted snapshot is confirmed, normal snapshot compaction can remove covered legacy messages.
 - Payloads are bounded to 32 MiB compressed and 128 MiB after expansion. A library whose complete snapshot exceeds that ceiling needs a future chunked-snapshot protocol revision; MLib reports the failure instead of retrying unbounded data.
 - The catalogue (`library.db`) is protected by the application sandbox and is not separately encrypted. The TDLib database key protects the Telegram session; CloudSync encryption protects remote payloads.
 - The receiver merges records into its own SQLite database and materialises the resulting library state. It does not copy or replace the sender's database.
@@ -40,7 +40,7 @@ The synchronisation channel is not a music source, an MCat destination, or the S
 - Importing a recovery code validates its length and refuses to silently replace a different key already installed on that device.
 - Losing the recovery code and all devices holding the key means the encrypted remote data cannot be recovered. Export and store the code safely before adding devices or replacing hardware.
 - If the private channel is deleted or the device key becomes unavailable, Settings exposes an explicit repair action. It can forget the channel metadata and, optionally, the device key. The local library is preserved, but a new channel/new key does not migrate old remote data and other devices must be re-paired.
-- Every device must run a build that understands protocol v5 and import the same recovery code before encrypted sync is enabled. Older MLib builds cannot consume v5 messages.
+- Every device must run a build that understands protocol 6 and import the same recovery code before encrypted sync is enabled. Older MLib builds cannot consume format 6 messages.
 - The shared key provides confidentiality and integrity against parties that do not possess it. All paired devices share the same key; this is not per-device sender attribution or protection against a compromised paired device.
 - Telegram can still observe channel membership and message metadata such as timing, size, account identifier, payload kind and cursor. The payload contents are encrypted.
 
@@ -78,7 +78,7 @@ These rules still require concurrent real-device validation.
 
 The JVM test suite covers:
 - Record validation, canonical encoding, duplicate/unsupported keys, legacy-field exclusion, deterministic tie-breaking and tombstones.
-- Populated schema-7 to schema-8 database migration and preservation of library and sync journal.
+- Populated schema-7 and schema-9 database migrations and preservation of library and sync journal.
 - AES-GCM round-trip, fresh nonces, wrong-key rejection, ciphertext tampering, AAD mismatch, malformed envelope and invalid key length.
 
 These tests do not replace Telegram integration or physical-device acceptance.
@@ -87,7 +87,7 @@ These tests do not replace Telegram integration or physical-device acceptance.
 
 Use the same Telegram user account but separate MLib installations, TDLib sessions and local databases.
 
-1. Update both devices to a v4-capable build. Do not pair a device running an older protocol.
+1. Update both devices to a protocol-6-capable build (current `LibrarySync.FORMAT` is 6). Do not pair a device running an older protocol.
 2. On device A, connect Telegram, open Settings → Chave de cifragem e recuperação, create the first key and securely save the recovery code outside Telegram.
 3. On device B, connect Telegram and import the exact same recovery code before sync starts.
 4. Confirm both devices discover the same MLib storage and neither discovers or changes Spotygram's channel.
@@ -104,11 +104,13 @@ Use the same Telegram user account but separate MLib installations, TDLib sessio
 
 Do not declare multi-device support complete until CI passes, the encrypted protocol has passed review, and the two-device acceptance plan has been completed with recorded evidence. No merge or release is authorised by this implementation work.
 
-## Correcção de baseline documental — 16-11-2026
+## HISTÓRICO — Correcção de baseline documental — 16-11-2026
 
 **Schema SQLite actual no baseline auditado: 11.** A implementação em `shared/src/main/kotlin/app/spotygram/Library.kt` abre `library.db` com versão 11 e contém migrações até essa versão, incluindo metadata de playlists. A referência a schema version 8 no texto histórico acima está desactualizada e não deve ser usada para descrever o HEAD `7231aa08022863a5a3f22138ff881fcf4045c340`.
 
 Esta correcção não altera o protocolo CloudSync. A migração, preservação de dados e aceitação de dois dispositivos continuam sujeitas aos testes da matriz T18/T19 do relatório `PORTABILITY-GAPS-REPORT.md`.
+
+**Nota RC0b (05-12-2026):** a secção de 16-11-2026 é histórica. O schema actual é 13 e a fonte de verdade é `Library.kt`; ver a correcção de 05-12-2026 abaixo.
 
 ## Correcção de baseline documental — 05-12-2026
 

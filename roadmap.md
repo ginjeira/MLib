@@ -7,13 +7,14 @@
 
 Este é o plano de execução corrente. O histórico detalhado permanece em `docs/mlib/ROADMAP.md`.
 
-## 0. Estado das versões 0.1.27 a 0.1.42
+## 0. Estado das versões 0.1.27 a 0.1.43
 
 Verificado em **05-12-2026, 22:30 UTC**.
 
 | Item | Estado |
 |---|---|
 | Última release pública | **v0.1.42** (publicada em 05-12-2026 20:13:09) |
+| Versão corrente (local, não publicada) | **v0.1.43** (RC0–RC6 consolidadas; tag local, sem push/publicação) |
 | Tag `v0.1.27` | **Criada** (`fda3eb0`); build `45039489724` |
 | Tag `v0.1.28` | **Criada** (`6ccff1b`); build `45043559683` |
 | Tag `v0.1.29` | **Criada** (`b8c5162`); build `45047965275` |
@@ -30,7 +31,7 @@ Verificado em **05-12-2026, 22:30 UTC**.
 | Tag `v0.1.40` | **Criada** (`41b950c`); build `47379064887` |
 | Tag `v0.1.41` | **Criada** (`a7d3b85`); build `47387165799` (attempt 2 após HTTP 429 do Maven Central) |
 | Tag `v0.1.42` | **Criada** (`836c79a`); build `47559324488` |
-| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035, 0.1.36 / 1036, 0.1.37 / 1037, 0.1.38 / 1038, 0.1.39 / 1039, 0.1.40 / 1040, 0.1.41 / 1041 e 0.1.42 / 1042 |
+| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035, 0.1.36 / 1036, 0.1.37 / 1037, 0.1.38 / 1038, 0.1.39 / 1039, 0.1.40 / 1040, 0.1.41 / 1041, 0.1.42 / 1042 e 0.1.43 / 1043 |
 | Assinatura | `6e8fc1d09b55e70c6183b8cbbebad96d935f01a24558af356b697a942541e200` |
 | Publicação automática | **Desativada**; cada versão é acordada com o owner |
 | Próxima versão | **A acordar**; Wave 1 do servidor em validação; **Google TV congelada** |
@@ -149,6 +150,7 @@ Verificado em **05-12-2026, 22:30 UTC**.
 - **0.1.40:** ordenação em todos os separadores da Biblioteca — Faixas, Favoritos, Playlists, Álbuns, Artistas e Origens — com campo + direção, comparação sensível ao locale, valores em falta no fim e escolha persistida por separador; menu de ordenação reutilizável.
 - **0.1.41:** a obtenção de música continua em segundo plano quando o painel é fechado ou perde o foco; o progresso passa a ocupar o lugar da zona de escolha e há aviso de continuidade; o estado deixa de ficar preso em cancelamento.
 - **0.1.42:** playlists ordenáveis por data de criação/última alteração, faixas ordenáveis por álbum e ordem personalizada de playlists com arrastar; BD v13 com `created_at`/`updated_at`/`position`.
+- **0.1.43:** consolidação RC0–RC6 — servidor seguro por omissão com pools/timeouts limitados, convergência do CloudSync, aquisição recuperável, endurecimento Android, integridade de CI/release e supply chain (lockfiles + verificação de dependências), com testes de servidor/desktop alargados. Versão local; publicação depende de build Android em CI com SDK.
 
 ## 0.1 Entregue em `main` depois da tag `v0.1.26` (não publicado)
 
@@ -189,8 +191,9 @@ Verificado em **05-12-2026, 22:30 UTC**.
 - Alterações destrutivas exigem pré-visualização, confirmação e undo.
 - Não se misturam refactors amplos com correcções de release.
 - Android é a prioridade; desktop continua congelado e fail-closed.
-- A publicação automática de releases de avaliação foi usada até `v0.1.25` e fica **desativada por omissão**; novas versões exigem concordância do owner (`MLIB_AUTO_RELEASE=true` ou release manual).
+- A publicação automática a partir de `main` foi usada até `v0.1.25` e fica **desativada por omissão**; o bump automático exige `MLIB_AUTO_RELEASE=true`. **Estado atual (RC2):** a publicação é manual e com gate (environment `release` com reviewers); um push de tag `v*`, por si só, não publica. O maintainer faz dispatch do workflow com uma tag existente; o job de build verifica os APKs e o job de publicação assina e publica. Se o build ou a publicação falhar antes de existir uma release, um job de limpeza guardado apaga a tag. Novas versões exigem concordância do owner.
 - Cada release tem notas com: objectivo, alterações, limitações, testes e riscos.
+- **Cada nova versão obriga a atualizar a documentação no mesmo ciclo:** `roadmap.md` (última release, tag/build, package/versionCode, hashes SHA-256 e conteúdo por versão); `docs/mlib/PERSISTENCE-AND-SYNC.md` quando o schema/migrações mudam; `docs/mlib/PRODUCT-UX-PROPOSAL.md` e/ou `docs/mlib/DECISIONS.md` quando o comportamento ou as decisões mudam. O ciclo só fecha depois do commit de documentação (tipicamente `docs: record X.Y.Z release and hashes`, após os assets existirem).
 
 ## 2. Waves
 
@@ -548,8 +551,8 @@ Estes itens deixam de bloquear a Wave 1 e passam para a próxima fase de robuste
 - **Privacidade:** sem analytics SDK; scrobbling/estatísticas opt-in; fontes ocultas.
 - **Acessibilidade:** TalkBack, contraste, dynamic type, foco, alvos.
 - **Performance:** startup, jank, memória, bateria, tamanho APK.
-- **Documentação:** cada wave actualiza README, roadmap, screenshots, release notes e limitações.
-- **Release:** versão, tag, APKs, checksums, fingerprint, notas e migração.
+- **Documentação:** cada wave e cada nova versão actualiza README, roadmap (versão/tag/build/pacotes/hashes/conteúdo), persistência/schema, UX/decisões e limitações.
+- **Release:** versão, tag, APKs, checksums, fingerprint, notas, migração e **commit de documentação obrigatório**.
 
 ## 5. Ordem de execução recomendada
 
@@ -622,7 +625,7 @@ Ideias registadas, por amadurecer; não estão comprometidas em nenhuma versão.
 - Caminhos locais (`path`), estado de download/offline, `available`, ficheiros importados.
 
 **Requisitos técnicos:**
-- `FORMAT` 5 → 6, com leitura retrocompatível de pacotes antigos (sem `art`).
+- **Estado atual:** `LibrarySync.FORMAT` = 6 e o parser aceita pacotes 1–6; o descritor de faixa já inclui `art`. O requisito original registado era `FORMAT` 5 → 6 com leitura retrocompatível de pacotes antigos.
 - Validação estrita dos novos campos no protocolo.
 - Testes: ida-e-volta de favoritas e capas; payload nunca contém segredos nem caminhos.
 - Merge por último escritor por campo, como no resto do sync.

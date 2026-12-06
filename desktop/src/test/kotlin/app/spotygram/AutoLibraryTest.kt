@@ -3,6 +3,7 @@ package app.spotygram
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,6 +19,12 @@ class AutoLibraryTest {
             offline = "Offline",
             recent = "Recent",
         )
+
+    @After
+    fun clearArtworkState() {
+        AutoLibrary.allowedLocalRoots = emptyList()
+        AutoLibrary.clearArtworkCache()
+    }
 
     private fun track(
         id: String,
@@ -147,12 +154,75 @@ class AutoLibraryTest {
     fun localArtworkFilesAreEmbeddedForTheCar() {
         val file = java.io.File.createTempFile("mlib-art", ".jpg")
         file.writeBytes(byteArrayOf(1, 2, 3))
+        AutoLibrary.allowedLocalRoots = listOf(file.parentFile)
         try {
             val state = library(tracks = listOf(track("1", art = file.absolutePath)))
             val node = AutoLibrary.children(AutoLibrary.ALL_TRACKS, state, labels).single()
             assertArrayEquals(byteArrayOf(1, 2, 3), node.artworkData)
         } finally {
             file.delete()
+        }
+    }
+
+    @Test
+    fun localArtworkOutsideAnAllowedRootIsNotRead() {
+        val root = java.nio.file.Files.createTempDirectory("mlib-art-root").toFile()
+        val allowed = java.io.File(root, "allowed").apply { mkdirs() }
+        val outside = java.io.File(root, "outside.jpg").apply { writeBytes(byteArrayOf(9, 9)) }
+        AutoLibrary.allowedLocalRoots = listOf(allowed)
+        try {
+            val state =
+                library(
+                    tracks = listOf(
+                        track("1", art = outside.absolutePath),
+                        track("2", art = "javascript:alert(1)"),
+                        track("3", art = "relative/cover.jpg"),
+                        track("4", art = "content://attacker/cover"),
+                    )
+                )
+            val items = AutoLibrary.children(AutoLibrary.ALL_TRACKS, state, labels)
+            assertTrue(items.all { it.artworkData == null && it.artworkUrl.isBlank() })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun dataUriLimitIsEnforcedBeforeBase64Decode() {
+        val bytes = ByteArray(3_000) { 1 }
+        val encoded = java.util.Base64.getEncoder().encodeToString(bytes)
+        val uri = "data:image/png;base64,$encoded"
+        assertNull(AutoLibrary.decodeDataUri(uri, maxBytes = 100))
+        assertArrayEquals(bytes, AutoLibrary.decodeDataUri(uri, maxBytes = bytes.size))
+    }
+
+    @Test
+    fun artworkCacheIsBoundedByBytesAndCanBeCleared() {
+        val root = java.nio.file.Files.createTempDirectory("mlib-art-cache").toFile()
+        AutoLibrary.allowedLocalRoots = listOf(root)
+        try {
+            val payload = ByteArray(1_500_000) { 7 }
+            val albums =
+                (1..8).map { index ->
+                    val file = java.io.File(root, "cover-$index.jpg").apply { writeBytes(payload) }
+                    Album(
+                        id = "a$index",
+                        title = "Album $index",
+                        artist = "Artist",
+                        coverUrl = file.absolutePath,
+                        createdAt = 1,
+                        updatedAt = 2,
+                    )
+                }
+            AutoLibrary.children(AutoLibrary.ALBUMS, library(albums = albums), labels)
+            assertTrue(AutoLibrary.artworkCacheEntries() <= 64)
+            assertTrue(AutoLibrary.artworkCacheBytes() <= AutoLibrary.ARTWORK_CACHE_MAX_BYTES)
+            assertTrue(AutoLibrary.artworkCacheBytes() < payload.size.toLong() * albums.size)
+            AutoLibrary.clearArtworkCache()
+            assertEquals(0L, AutoLibrary.artworkCacheBytes())
+            assertEquals(0, AutoLibrary.artworkCacheEntries())
+        } finally {
+            root.deleteRecursively()
         }
     }
 

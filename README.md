@@ -3,7 +3,7 @@
 **MLib is an independent music library for Telegram.** It is being developed from the Spotygram codebase, with native Telegram-bot music acquisition inspired by the MCat and MCat Player projects.
 
 <blockquote>
-<strong>Development status:</strong> MLib is not yet ready for general use. Automatic evaluation releases were used through <code>v0.1.25</code> only. New versions now require explicit owner agreement; automatic publication is disabled unless the repository variable <code>MLIB_AUTO_RELEASE=true</code> is set. These builds are not a stable production channel. The Android application has a separate package identity and private storage from Spotygram.
+<strong>Development status:</strong> MLib is not yet ready for general use. Automatic version bumps and releases from <code>main</code> were used through <code>v0.1.25</code> and are now disabled unless the repository variable <code>MLIB_AUTO_RELEASE=true</code> is set. Publication is now strictly manual and gated: a <code>v*</code> tag push does not publish. A maintainer dispatches the Android release workflow with an existing tag; the read-only build job builds and verifies the APKs, and the separate publish job signs and publishes only in the protected <code>release</code> environment with reviewers. If an attempt fails before a release is created, a guarded cleanup job deletes the tag. These builds are not a stable production channel. Current version: <code>0.1.43</code>. The Android application has a separate package identity and private storage from Spotygram.
 </blockquote>
 
 ## Product
@@ -66,17 +66,25 @@ The project has a separate Android application ID:
 - Release: `pt.ginjeira.mlib`
 - Debug: `pt.ginjeira.mlib.dev`
 
-The Android release workflow requires MLib-owned Telegram application credentials and the MLib signing key. Each successful baseline run on <code>main</code> bumps the patch version, creates a tag and publishes a public evaluation release automatically. The workflow pins the expected signer certificate SHA-256 so a wrong keystore fails instead of silently breaking updates.
+The Android release workflow requires MLib-owned Telegram application credentials and the MLib signing key. Automatic patch bumps and evaluation releases from <code>main</code> are disabled by default and need <code>MLIB_AUTO_RELEASE=true</code>. Publication is manual and gated: a <code>v*</code> tag push does not publish. A maintainer dispatches the workflow with an existing tag; the read-only build job builds and verifies unsigned APKs, and the publish job runs in the protected <code>release</code> environment with reviewers, signs the APKs and creates the release. If the build or publish job fails before a release exists, a guarded cleanup job deletes the tag. The workflow pins the expected signer certificate SHA-256 so a wrong keystore fails instead of silently breaking updates.
 
 Desktop release packaging remains disabled until its installer, manifest and update trust chain are migrated to the MLib identity. The inherited Spotygram update public key has been removed, so desktop updates fail closed.
 
 Do not install an upstream Spotygram APK as MLib. Do not use the Spotygram signing key, data directory, Telegram session or CloudSync channel for MLib. Security reports should follow [SECURITY.md](SECURITY.md).
 
-There is no stable production release. Evaluation builds are published under the automatic release workflow and may change without notice. Follow the [implementation audit](docs/mlib/IMPLEMENTATION-AUDIT.md), [independent audit remediation](docs/mlib/INDEPENDENT-AUDIT-REMEDIATION.md) and [roadmap](docs/mlib/ROADMAP.md) for status and acceptance evidence.
+There is no stable production release. Evaluation builds are published by the manually dispatched, environment-gated release workflow described above and may change without notice. Follow the [implementation audit](docs/mlib/IMPLEMENTATION-AUDIT.md), [independent audit remediation](docs/mlib/INDEPENDENT-AUDIT-REMEDIATION.md) and [roadmap](docs/mlib/ROADMAP.md) for status and acceptance evidence.
 
 ## Third-party bot and privacy
 
-Music acquisition uses the third-party Telegram bot workflow referenced by MCat. MLib is not affiliated with that bot, Telegram or the music providers, and users are responsible for complying with their terms and applicable copyright law. Album-cover suggestions send the album title and artist to Apple iTunes Search and Deezer over HTTPS. CloudSync stores encrypted library payloads in a private Telegram channel; Telegram can still observe channel and message metadata. Desktop update checks contact GitHub. No analytics or advertising SDK is included.
+Music acquisition uses the third-party Telegram bot workflow referenced by MCat. MLib is not affiliated with that bot, Telegram or the music providers, and users are responsible for complying with their terms and applicable copyright law. MLib makes no analytics or advertising calls and includes no analytics or advertising SDK.
+
+When the user invokes the relevant features, MLib sends the minimum query data over HTTPS:
+
+- album title, artist and, where applicable, track titles to Apple iTunes Search and Deezer for cover/metadata suggestions and album completion;
+- the album/artist/track terms being looked up to MusicBrainz and to Wikipedia (Portuguese or English) for music knowledge; these requests carry no Telegram account, library contents, file paths or device identifiers;
+- update and release checks to GitHub.
+
+CloudSync stores encrypted library payloads in a private Telegram channel; Telegram can still observe channel and message metadata.
 
 ## Licence
 

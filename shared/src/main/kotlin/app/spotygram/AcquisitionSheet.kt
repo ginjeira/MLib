@@ -301,7 +301,7 @@ internal fun AcquisitionSheet(
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "${search.provider.wireValue.uppercase()} · ${search.contentType.wireValue.uppercase()}",
+                    "${tr(acquisitionProviderLabel(search.provider))} · ${tr(acquisitionTypeLabel(search.contentType))}",
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
@@ -412,7 +412,7 @@ internal fun AcquisitionSheet(
                     ) {
                         Text(job.query, style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "${job.provider.wireValue.uppercase()} · ${job.contentType.wireValue.uppercase()} · ${job.destinationTitle}",
+                            "${tr(acquisitionProviderLabel(job.provider))} · ${tr(acquisitionTypeLabel(job.contentType))} · ${job.destinationTitle}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -529,6 +529,28 @@ internal fun AcquisitionSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
+                    if (review.failedTitles.isNotEmpty()) {
+                        // ACQ-04: the failed set is part of the persisted review and
+                        // can be retried after committing the selected tracks.
+                        HorizontalDivider()
+                        Text(
+                            tr(R.string.acq_partial),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Text(
+                            review.failedTitles.joinToString(", "),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextButton(
+                            onClick = {
+                                app.action {
+                                    app.acquisition.retryFailedReview(selectedReview.toSet())
+                                }
+                            },
+                            enabled = selectedReview.isNotEmpty() && !state.acquiring,
+                        ) { Text(tr(R.string.acquisition_retry_job)) }
+                    }
                     Column(
                         Modifier.heightIn(max = 360.dp)
                             .verticalScroll(rememberScrollState())
@@ -647,4 +669,10 @@ private fun acquisitionTypeLabel(type: AcquisitionContentType): Int =
         AcquisitionContentType.ALBUM -> R.string.acquisition_album
         AcquisitionContentType.PLAYLIST -> R.string.acquisition_playlist
         AcquisitionContentType.ARTIST -> R.string.acquisition_artist
+    }
+
+private fun acquisitionProviderLabel(provider: AcquisitionProvider): Int =
+    when (provider) {
+        AcquisitionProvider.DEEZER -> R.string.acquisition_deezer
+        AcquisitionProvider.SOUNDCLOUD -> R.string.acquisition_soundcloud
     }

@@ -1,5 +1,8 @@
-name: MLib automatic version and release tag
+name: MLib automatic version preparation
 
+# This workflow prepares the next patch version on main. It never creates a tag,
+# never dispatches the release workflow and never publishes. Creating the release
+# tag and publishing remain deliberate, reviewed human actions.
 on:
   workflow_run:
     workflows:
@@ -11,23 +14,22 @@ on:
 
 permissions:
   contents: write
-  actions: write
 
 concurrency:
   group: mlib-auto-version-main
   cancel-in-progress: false
 
 jobs:
-  bump-version-and-tag:
-    name: Bump patch version and create release tag
-    # Automatic releases are disabled until explicitly enabled with the repository
-    # variable MLIB_AUTO_RELEASE=true. A manual release still requires an agreed tag.
+  bump-version:
+    name: Prepare next patch version on main
+    # Automatic bumps are disabled until explicitly enabled with the repository
+    # variable MLIB_AUTO_RELEASE=true. Publication is never automatic.
     if: >-
       ${{ vars.MLIB_AUTO_RELEASE == 'true' &&
           github.event.workflow_run.conclusion == 'success' &&
           github.event.workflow_run.event == 'push' &&
           github.event.workflow_run.head_branch == 'main' &&
-          !startsWith(github.event.workflow_run.head_commit.message, 'chore(release): bump version to ') }}
+          !startsWith(github.event.workflow_run.head_commit.message, 'chore(release): prepare ') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -36,13 +38,17 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-          persist-credentials: true
+          persist-credentials: false
 
       - name: Calculate next patch version
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git config --local http.extraheader "AUTHORIZATION: basic ${AUTH}"
           CURRENT_VERSION=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' build.gradle.kts)
           test -n "$CURRENT_VERSION"
 
@@ -70,15 +76,17 @@ jobs:
           echo "next=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$NEXT_TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Update project version, commit and tag
+      - name: Update project version and commit
         env:
           NEXT_VERSION: ${{ steps.version.outputs.next }}
-          NEXT_TAG: ${{ steps.version.outputs.tag }}
           VALIDATED_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          # Do not release a newer main commit that was not the one validated.
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git config --local http.extraheader "AUTHORIZATION: basic ${AUTH}"
+          # Do not prepare a newer main commit that was not the one validated.
           git pull --ff-only origin main
           CURRENT_SHA=$(git rev-parse HEAD)
           if [[ "$CURRENT_SHA" != "$VALIDATED_SHA" ]]; then
@@ -108,12 +116,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add build.gradle.kts
-          git commit -m "chore(release): bump version to $NEXT_VERSION"
-          git tag -a "$NEXT_TAG" -m "MLib $NEXT_VERSION"
-          git push origin HEAD:main
+          git commit -m "chore(release): prepare $NEXT_VERSION"
           pushed=0
           for attempt in 1 2 3; do
-            if git push origin "$NEXT_TAG"; then
+            if git push origin HEAD:main; then
               pushed=1
               break
             fi
@@ -121,13 +127,8 @@ jobs:
           done
           test "$pushed" -eq 1
 
-      - name: Dispatch Android release workflow
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NEXT_TAG: ${{ steps.version.outputs.tag }}
-        run: gh workflow run android-release.yml --ref "$NEXT_TAG" -f "release_tag=$NEXT_TAG" -f "publish_release=true"
-
-      - name: Report release trigger
+      - name: Report preparation
         run: |
-          echo "Version incremented to ${{ steps.version.outputs.next }}."
-          echo "Tag ${{ steps.version.outputs.tag }} pushed. The Android release workflow will now build and publish the APKs."
+          echo "Prepared version ${{ steps.version.outputs.next }} on main."
+          echo "No tag was created and nothing was published."
+          echo "After review, create tag ${{ steps.version.outputs.tag }} and dispatch android-release.yml with release_tag=${{ steps.version.outputs.tag }}."

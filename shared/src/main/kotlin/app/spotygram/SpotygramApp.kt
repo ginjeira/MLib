@@ -115,6 +115,7 @@ class SpotygramApp(val platform: Platform) {
                     while (telegram.updates.tryReceive().isSuccess) {
                         /* Drop events from the closed client. */
                     }
+                    telegram.fileCompletions.clear()
                     val bound = resolvedFiles.isNotEmpty()
                     resolvedFiles.clear()
                     thumbnails.clear()
@@ -164,6 +165,21 @@ class SpotygramApp(val platform: Platform) {
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
+                }
+            }
+        }
+        scope.launch {
+            telegram.fileCompletions.state.collect { completions ->
+                for ((id, path) in completions) {
+                    if (!telegram.fileCompletions.take(id, path)) continue
+                    try {
+                        updating.withLock {
+                            awaitLibrary()
+                            handleFileComplete(id, path)
+                        }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                    }
                 }
             }
         }
@@ -665,6 +681,48 @@ class SpotygramApp(val platform: Platform) {
         )
     }
 
+    private suspend fun handleFileComplete(id: Int, path: String) {
+        val artwork = artworkFiles.remove(id)
+        if (artwork != null) {
+            library.art(artwork, path)
+            artworkChanges.trySend(Unit)
+        } else if (library.file(id, path)) {
+            listeningCache.signal()
+            withContext(Dispatchers.IO) {
+                val tracks =
+                    library.state.value.tracks.filter {
+                        it.fileId == id && it.document && it.duration == 0
+                    }
+                if (tracks.isNotEmpty()) {
+                    val metadata = platform.metadata(path)
+                    val updatedTracks = tracks.map {
+                        it.copy(
+                            duration = (metadata.duration / 1000).toInt(),
+                            title = metadata.title.takeIf { s -> s.isNotBlank() } ?: it.title,
+                            artist = metadata.artist.takeIf { s -> s.isNotBlank() } ?: it.artist,
+                        )
+                    }
+                    library.upsert(updatedTracks)
+                    if (metadata.album.isNotBlank()) {
+                        val albumArtist = metadata.artist.ifBlank { updatedTracks.first().artist }
+                        if (albumArtist.isNotBlank()) {
+                            library.createOrUpdateAlbum(
+                                title = metadata.album,
+                                artist = albumArtist,
+                                tracks = updatedTracks.map { it.id },
+                                year = metadata.year,
+                                coverUrl = updatedTracks.firstOrNull { it.art.isNotBlank() }?.art.orEmpty(),
+                                genre = metadata.genre,
+                                isAutoDetected = true,
+                            )
+                        }
+                    }
+                    library.reload()
+                }
+            }
+        }
+    }
+
     private suspend fun handleUpdate(update: JSONObject) {
         when (update.kind()) {
             "updateChatTitle" -> {
@@ -676,45 +734,7 @@ class SpotygramApp(val platform: Platform) {
             "spotygramFileComplete" -> {
                 val id = update.getInt("id")
                 val path = update.getString("path")
-                val artwork = artworkFiles.remove(id)
-                if (artwork != null) {
-                    library.art(artwork, path)
-                    artworkChanges.trySend(Unit)
-                } else if (library.file(id, path)) {
-                    listeningCache.signal()
-                    withContext(Dispatchers.IO) {
-                        val tracks =
-                            library.state.value.tracks.filter {
-                                it.fileId == id && it.document && it.duration == 0
-                            }
-                        if (tracks.isNotEmpty()) {
-                            val metadata = platform.metadata(path)
-                            val updatedTracks = tracks.map {
-                                it.copy(
-                                    duration = (metadata.duration / 1000).toInt(),
-                                    title = metadata.title.takeIf { s -> s.isNotBlank() } ?: it.title,
-                                    artist = metadata.artist.takeIf { s -> s.isNotBlank() } ?: it.artist,
-                                )
-                            }
-                            library.upsert(updatedTracks)
-                            if (metadata.album.isNotBlank()) {
-                                val albumArtist = metadata.artist.ifBlank { updatedTracks.first().artist }
-                                if (albumArtist.isNotBlank()) {
-                                    library.createOrUpdateAlbum(
-                                        title = metadata.album,
-                                        artist = albumArtist,
-                                        tracks = updatedTracks.map { it.id },
-                                        year = metadata.year,
-                                        coverUrl = updatedTracks.firstOrNull { it.art.isNotBlank() }?.art.orEmpty(),
-                                        genre = metadata.genre,
-                                        isAutoDetected = true,
-                                    )
-                                }
-                            }
-                            library.reload()
-                        }
-                    }
-                }
+                if (telegram.fileCompletions.take(id, path)) handleFileComplete(id, path)
             }
             "updateNewMessage" -> {
                 val message = update.getJSONObject("message")

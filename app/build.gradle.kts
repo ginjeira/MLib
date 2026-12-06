@@ -23,12 +23,115 @@ val credentials =
 fun credential(name: String) =
     (System.getenv(name) ?: credentials.getProperty(name, "")).trim().trim('"', '\'')
 
+// Release signing material stays outside the checkout. When it is absent (for
+// example in a read-only CI build job) Gradle emits unsigned release APKs that a
+// separate, reviewed signing job signs and verifies.
+val releaseSigningProperties = file("$buildState/signing.properties")
+val releaseKeystore = file("$buildState/mlib-release.jks")
+val hasReleaseSigning = releaseSigningProperties.isFile && releaseKeystore.isFile
+
+// Native license texts are mandatory for release packaging. Debug/compile-only
+// validation may opt out with -PmlibRequireNativeLicenses=false.
+val requireNativeLicenses =
+    providers.gradleProperty("mlibRequireNativeLicenses").map(String::toBoolean).orElse(true).get()
+val nativeLicenseFiles =
+    listOf(
+        file("$buildState/tdlib-src/LICENSE_1_0.txt"),
+        file("$buildState/native/openssl/LICENSE.txt"),
+    )
+val ossNoticeDirectory = layout.buildDirectory.dir("generated/ossNotice")
+// A resolved runtime inventory is mandatory for release packaging. Debug/dev
+// builds keep a placeholder notice when the graph cannot be resolved offline.
+// Override explicitly with -PmlibRequireOssInventory=true|false.
+val releaseTaskRequested =
+    gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
+val requireOssInventory =
+    providers.gradleProperty("mlibRequireOssInventory")
+        .map(String::toBoolean)
+        .orElse(releaseTaskRequested)
+        .get()
+val verifyNativeLicenses =
+    tasks.register("verifyNativeLicenses") {
+        // Always run: a missing native license must fail release packaging even
+        // when the Copy output itself is up to date.
+        doLast {
+            if (requireNativeLicenses) {
+                val missing = nativeLicenseFiles.filterNot { it.isFile }
+                require(missing.isEmpty()) {
+                    "Missing native license files required for release packaging: " +
+                        missing.joinToString(", ") { it.absolutePath }
+                }
+            }
+        }
+    }
+val generateOssNotice =
+    tasks.register("generateOssNotice") {
+        inputs.property("requireOssInventory", requireOssInventory)
+        inputs.files(nativeLicenseFiles)
+        outputs.dir(ossNoticeDirectory)
+        // Always regenerate: a stale notice must never be reused for a release.
+        outputs.upToDateWhen { false }
+        doLast {
+            val inventory =
+                try {
+                    configurations.getByName("releaseRuntimeClasspath")
+                        .incoming.resolutionResult.allComponents
+                        .mapNotNull { component ->
+                            if (component.id is org.gradle.api.artifacts.component.ProjectComponentIdentifier) {
+                                null
+                            } else {
+                                component.moduleVersion?.let { "${it.group}:${it.name}:${it.version}" }
+                            }
+                        }
+                        .distinct()
+                        .sorted()
+                } catch (failure: Exception) {
+                    if (requireOssInventory) {
+                        throw org.gradle.api.GradleException(
+                            "Could not resolve the release runtime dependency inventory required for release packaging.",
+                            failure,
+                        )
+                    }
+                    emptyList()
+                }
+            if (requireOssInventory && inventory.isEmpty()) {
+                throw org.gradle.api.GradleException(
+                    "The release runtime dependency inventory is empty; refusing to package a release OSS notice.",
+                )
+            }
+            val output = ossNoticeDirectory.get().asFile.apply { mkdirs() }
+            output.resolve("OSS-LICENSES.txt").writeText(
+                buildString {
+                    appendLine("MLib open-source software notices")
+                    appendLine()
+                    appendLine("MLib is distributed under the MIT License; see MLib-MIT.txt.")
+                    appendLine()
+                    appendLine("Native components:")
+                    appendLine("- TDLib: Boost Software License 1.0; see Boost-1.0.txt.")
+                    appendLine("- OpenSSL: Apache License 2.0; see Apache-2.0.txt.")
+                    appendLine("- Fluent Emoji artwork: MIT; see Fluent-Emoji-MIT.txt.")
+                    appendLine()
+                    appendLine("Resolved runtime dependencies (group:name:version):")
+                    if (inventory.isEmpty()) {
+                        appendLine("- Dependency resolution was unavailable; see THIRD-PARTY.md.")
+                    } else {
+                        inventory.forEach { appendLine("- $it") }
+                    }
+                    appendLine()
+                    appendLine("Full component versions and source links: THIRD-PARTY.md")
+                },
+            )
+        }
+    }
 val licenseAssets =
     tasks.register<Copy>("prepareLicenseAssets") {
+        dependsOn(verifyNativeLicenses, generateOssNotice)
         from(rootProject.file("LICENSE")) { rename { "MLib-MIT.txt" } }
         from(rootProject.file("shared/licenses/Fluent-Emoji-MIT.txt"))
+        from(rootProject.file("docs/third-party.md")) { rename { "THIRD-PARTY.md" } }
         from(file("$buildState/tdlib-src/LICENSE_1_0.txt")) { rename { "Boost-1.0.txt" } }
         from(file("$buildState/native/openssl/LICENSE.txt")) { rename { "Apache-2.0.txt" } }
+        from(ossNoticeDirectory)
         into(layout.buildDirectory.dir("generated/licenseAssets"))
     }
 
@@ -49,14 +152,15 @@ android {
         buildConfigField("boolean", "TELEGRAM_TEST_DC", "false")
     }
     signingConfigs {
-        create("release") {
-            val props = Properties()
-            val path = file("$buildState/signing.properties")
-            if (path.exists()) path.inputStream().use { props.load(it) }
-            storeFile = file("$buildState/mlib-release.jks")
-            storePassword = props.getProperty("storePassword", "")
-            keyAlias = props.getProperty("keyAlias", "mlib")
-            keyPassword = props.getProperty("keyPassword", "")
+        if (hasReleaseSigning) {
+            create("release") {
+                val props = Properties()
+                releaseSigningProperties.inputStream().use { props.load(it) }
+                storeFile = releaseKeystore
+                storePassword = props.getProperty("storePassword", "")
+                keyAlias = props.getProperty("keyAlias", "mlib")
+                keyPassword = props.getProperty("keyPassword", "")
+            }
         }
     }
     buildTypes {
@@ -73,7 +177,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("release")
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -102,7 +206,8 @@ android {
     }
     packaging {
         jniLibs.useLegacyPackaging = false
-        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // Keep META-INF/{AL2.0,LGPL2.1}. Those files are license notices required
+        // by Apache-2.0/LGPL dependencies and must remain in the APK.
     }
 }
 

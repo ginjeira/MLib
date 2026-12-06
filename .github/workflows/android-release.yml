@@ -1,163 +1,414 @@
 name: MLib Android release candidate
 
+# Publication is manual only. A pushed v* tag never publishes by itself.
+# The read-only build job produces unsigned APKs. The publish job runs in the
+# protected `release` environment (configure required reviewers in repository
+# settings), signs the APKs with the MLib key and creates an immutable release.
 'on':
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing MLib tag to build (must match build.gradle.kts version)
+        description: Existing MLib tag to build and publish (vMAJOR.MINOR.PATCH)
         required: true
         type: string
-      publish_release:
-        description: Publish a public GitHub release after signing and verifying both APKs
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Existing MLib tag to build and publish (vMAJOR.MINOR.PATCH)
         required: true
-        default: false
-        type: boolean
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: mlib-android-release-${{ github.ref_name }}
+  group: mlib-android-release-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
+env:
+  MLIB_JOBS: '2'
+
 jobs:
-  android-release:
-    name: Build and verify signed MLib APKs
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) }}
+  build:
+    name: Build and verify MLib APKs (read-only)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    permissions:
+      contents: read
     env:
-      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
-      MLIB_JOBS: '2'
-      TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
-      TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
-      MLIB_ANDROID_KEYSTORE_BASE64: ${{ secrets.MLIB_ANDROID_KEYSTORE_BASE64 }}
-      MLIB_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MLIB_ANDROID_KEYSTORE_PASSWORD }}
-      MLIB_ANDROID_KEY_ALIAS: ${{ secrets.MLIB_ANDROID_KEY_ALIAS }}
-      MLIB_ANDROID_KEY_PASSWORD: ${{ secrets.MLIB_ANDROID_KEY_PASSWORD }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
+      - name: Validate release tag before checkout
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -n "${RELEASE_TAG:-}"
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::release_tag must match vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          # Resolve the tag before any source is checked out. No credentials persist.
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          REFS=$(git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" ls-remote --tags \
+            "https://github.com/${GITHUB_REPOSITORY}.git" \
+            "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}") || {
+              echo "::error::Could not query the remote tag list"
+              exit 1
+            }
+          if [ -z "$REFS" ]; then
+            echo "::error::Tag ${RELEASE_TAG} does not exist"
+            exit 1
+          fi
+          echo "Resolved ${RELEASE_TAG}:"
+          printf '%s\n' "$REFS"
+
+      - name: Prepare isolated build state
+        shell: bash
+        run: |
+          set -euo pipefail
+          MLIB_STATE="$RUNNER_TEMP/mlib-release-state"
+          echo "MLIB_STATE=$MLIB_STATE" >> "$GITHUB_ENV"
+          mkdir -p "$MLIB_STATE"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+          ref: ${{ inputs.release_tag }}
           fetch-depth: 0
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-        with:
-          packages: platform-tools
-      - name: Install pinned Android SDK components
-        run: |
-          sdkmanager --install "platforms;android-37.0" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1" "platform-tools"
-      - name: Install native build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build gperf perl git
-      - name: Validate tag, Telegram app credentials and MLib signing secrets
+          persist-credentials: false
+
+      - name: Validate version and set reproducible timestamp
         shell: bash
         run: |
           set -euo pipefail
           VERSION=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' build.gradle.kts)
           test -n "$VERSION"
           test "$RELEASE_TAG" = "v$VERSION"
-          test -n "$TELEGRAM_API_ID"
-          test -n "$TELEGRAM_API_HASH"
-          test -n "$MLIB_ANDROID_KEYSTORE_BASE64"
-          test -n "$MLIB_ANDROID_KEYSTORE_PASSWORD"
-          test -n "$MLIB_ANDROID_KEY_ALIAS"
-          test -n "$MLIB_ANDROID_KEY_PASSWORD"
-          MLIB_STATE="$RUNNER_TEMP/mlib-release-state"
-          echo "MLIB_STATE=$MLIB_STATE" >> "$GITHUB_ENV"
-          mkdir -p "$MLIB_STATE"
-          printf '%s' "$MLIB_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$MLIB_STATE/mlib-release.jks"
-          chmod 600 "$MLIB_STATE/mlib-release.jks"
-          printf 'storePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
-            "$MLIB_ANDROID_KEYSTORE_PASSWORD" "$MLIB_ANDROID_KEY_ALIAS" "$MLIB_ANDROID_KEY_PASSWORD" \
-            > "$MLIB_STATE/signing.properties"
-          chmod 600 "$MLIB_STATE/signing.properties"
-          keytool -list -keystore "$MLIB_STATE/mlib-release.jks" \
-            -storepass "$MLIB_ANDROID_KEYSTORE_PASSWORD" -alias "$MLIB_ANDROID_KEY_ALIAS" >/dev/null
           echo "MLIB_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools
+
+      - name: Install pinned Android SDK components
+        run: |
+          sdkmanager --install "platforms;android-37.0" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1" "platform-tools"
+
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build gperf perl git
+
+      - name: Load pinned native versions for cache key
+        id: native
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=tools/native-versions.sh
+          source tools/native-versions.sh
+          {
+            echo "TD_COMMIT=$MLIB_TD_COMMIT"
+            echo "OPENSSL_COMMIT=$MLIB_OPENSSL_COMMIT"
+            echo "NDK_VERSION=$MLIB_NDK_VERSION"
+            echo "NATIVE_STAMP_VERSION=$MLIB_NATIVE_STAMP_VERSION"
+          } >> "$GITHUB_ENV"
+          {
+            echo "td=$MLIB_TD_COMMIT"
+            echo "openssl=$MLIB_OPENSSL_COMMIT"
+            echo "ndk=$MLIB_NDK_VERSION"
+            echo "stamp_version=$MLIB_NATIVE_STAMP_VERSION"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Record toolchain versions
+        id: toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "release_tag=$RELEASE_TAG"
+            echo "java=$(java -version 2>&1 | head -n1)"
+            echo "javac=$(javac -version 2>&1)"
+            echo "gradle_wrapper=$(sed -n 's/^distributionUrl=//p' gradle/wrapper/gradle-wrapper.properties)"
+            echo "cmake=$(cmake --version | head -n1)"
+            echo "ninja=$(ninja --version)"
+            echo "gperf=$(gperf --version | head -n1)"
+            echo "cc=$(cc --version | head -n1)"
+            echo "python=$(python3 --version 2>&1)"
+            echo "git=$(git --version)"
+            echo "sdkmanager=$(sdkmanager --version 2>/dev/null | head -n1)"
+            echo "ndk=$NDK_VERSION"
+            echo "td_commit=$TD_COMMIT"
+            echo "openssl_commit=$OPENSSL_COMMIT"
+            cat "$ANDROID_HOME/ndk/$NDK_VERSION/source.properties"
+          } > "$RUNNER_TEMP/toolchain.txt"
+          cat "$RUNNER_TEMP/toolchain.txt"
+          # Hash only the resolved toolchain versions. The release tag is recorded
+          # in TOOLCHAIN.txt for provenance but must not invalidate the native cache
+          # for every new version.
+          TOOLCHAIN_HASH=$(grep -v '^release_tag=' "$RUNNER_TEMP/toolchain.txt" \
+            | sha256sum | cut -d' ' -f1)
+          echo "hash=$TOOLCHAIN_HASH" >> "$GITHUB_OUTPUT"
+
       - name: Restore native TDLib/OpenSSL cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
-            ${{ env.MLIB_STATE }}/jniLibs
-            ${{ env.MLIB_STATE }}/tdlib-src
-            ${{ env.MLIB_STATE }}/native/openssl
-            ${{ env.MLIB_STATE }}/native/openssl-arm64-v8a
-            ${{ env.MLIB_STATE }}/native/openssl-x86_64
-          key: mlib-native-${{ runner.os }}-${{ hashFiles('tools/build-native.sh') }}
-          restore-keys: |
-            mlib-native-${{ runner.os }}-
+            ${{ runner.temp }}/mlib-release-state/jniLibs
+            ${{ runner.temp }}/mlib-release-state/tdlib-src
+            ${{ runner.temp }}/mlib-release-state/native/openssl
+            ${{ runner.temp }}/mlib-release-state/native/openssl-arm64-v8a
+            ${{ runner.temp }}/mlib-release-state/native/openssl-x86_64
+            ${{ runner.temp }}/mlib-release-state/native/build-stamp
+            ${{ runner.temp }}/mlib-release-state/native/td-commit-*
+            ${{ runner.temp }}/mlib-release-state/native/generate-td-commit
+          # Exact key only: no broad restore-keys, so a changed pin cannot reuse
+          # stale TDLib/OpenSSL/NDK output. The build stamp is cached with the
+          # libraries so tools/build.sh can prove the restored output matches.
+          key: mlib-native-${{ runner.os }}-v${{ steps.native.outputs.stamp_version }}-td-${{ steps.native.outputs.td }}-ssl-${{ steps.native.outputs.openssl }}-ndk-${{ steps.native.outputs.ndk }}-tools-${{ steps.toolchain.outputs.hash }}-${{ hashFiles('tools/build.sh', 'tools/build-native.sh', 'tools/native-versions.sh', '.github/workflows/android-release.yml') }}
+
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
-      - name: Build signed Android release APKs
-        run: bash tools/build.sh release
-      - name: Verify package, version, ABI and signing
+
+      - name: Build unsigned release APKs
+        shell: bash
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          set -euo pipefail
+          # Telegram application credentials are compile-time BuildConfig values,
+          # so they are scoped to this step only. Signing secrets stay out of the
+          # build job entirely.
+          test -n "$TELEGRAM_API_ID"
+          test -n "$TELEGRAM_API_HASH"
+          MLIB_UNSIGNED_RELEASE=1 bash tools/build.sh release
+
+      - name: Verify unsigned APKs and stage artifacts
+        id: stage
         shell: bash
         run: |
           set -euo pipefail
           APK_DIR="$MLIB_STATE/build/app/outputs/apk/release"
-          OUTPUT="$MLIB_STATE/releases/$MLIB_VERSION"
+          OUTPUT="$RUNNER_TEMP/staged/$MLIB_VERSION"
           mkdir -p "$OUTPUT"
+          echo "dir=$OUTPUT" >> "$GITHUB_OUTPUT"
           shopt -s nullglob
           APKS=("$APK_DIR"/*.apk)
           test "${#APKS[@]}" -eq 2
           AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
-          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-          # Continuity of the MLib release identity. Changing this value requires a key
-          # rotation plan because installed clients reject APKs signed by another key.
-          EXPECTED_SIGNER_SHA256="6e8fc1d09b55e70c6183b8cbbebad96d935f01a24558af356b697a942541e200"
           for APK in "${APKS[@]}"; do
             BADGING=$("$AAPT" dump badging "$APK")
             grep -F "package: name='pt.ginjeira.mlib'" <<< "$BADGING"
             grep -F "versionName='$MLIB_VERSION'" <<< "$BADGING"
-            SIGNER=$("$APKSIGNER" verify --verbose --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr -d '[:space:]')
-            test "$SIGNER" = "$EXPECTED_SIGNER_SHA256"
-            "$APKSIGNER" verify --verbose "$APK"
             if grep -q "native-code:.*arm64-v8a" <<< "$BADGING"; then
-              cp "$APK" "$OUTPUT/mlib-$MLIB_VERSION-arm64.apk"
+              ABI=arm64
             elif grep -q "native-code:.*x86_64" <<< "$BADGING"; then
-              cp "$APK" "$OUTPUT/mlib-$MLIB_VERSION-x86_64.apk"
+              ABI=x86_64
             else
               echo "Unexpected or missing ABI in $APK" >&2
               exit 1
             fi
+            cp "$APK" "$OUTPUT/mlib-$MLIB_VERSION-$ABI-unsigned.apk"
           done
-          test -s "$OUTPUT/mlib-$MLIB_VERSION-arm64.apk"
-          test -s "$OUTPUT/mlib-$MLIB_VERSION-x86_64.apk"
-          (cd "$OUTPUT" && sha256sum *.apk > SHA256SUMS.txt)
-          cat "$OUTPUT/SHA256SUMS.txt"
-      - name: Stage release assets for artifact upload
-        run: |
-          mkdir -p ".mlib-release-artifacts/$MLIB_VERSION"
-          cp "$MLIB_STATE/releases/$MLIB_VERSION/"* ".mlib-release-artifacts/$MLIB_VERSION/"
+          test -s "$OUTPUT/mlib-$MLIB_VERSION-arm64-unsigned.apk"
+          test -s "$OUTPUT/mlib-$MLIB_VERSION-x86_64-unsigned.apk"
+          cp "$RUNNER_TEMP/toolchain.txt" "$OUTPUT/TOOLCHAIN.txt"
+          (cd "$OUTPUT" && sha256sum *.apk > UNSIGNED-SHA256SUMS.txt)
+          cat "$OUTPUT/UNSIGNED-SHA256SUMS.txt"
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: mlib-android-${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
-          path: .mlib-release-artifacts/${{ env.MLIB_VERSION }}/*
+          name: mlib-android-unsigned-${{ inputs.release_tag }}
+          path: ${{ steps.stage.outputs.dir }}/*
           if-no-files-found: error
           retention-days: 30
-      - name: Publish GitHub release
-        if: ${{ github.event_name == 'push' || inputs.publish_release }}
+
+  publish:
+    name: Sign, attest and publish immutable release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # Configure this protected environment with required reviewers in repository
+    # settings. Secrets referenced below are only available after approval.
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::release_tag must match vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          echo "MLIB_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.release_tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set reproducible timestamp
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mlib-android-unsigned-${{ inputs.release_tag }}
+          path: ${{ runner.temp }}/unsigned
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools
+
+      - name: Install pinned Android build tools
+        run: sdkmanager --install "build-tools;36.0.0"
+
+      - name: Sign and verify release APKs
+        id: sign
+        shell: bash
+        env:
+          MLIB_ANDROID_KEYSTORE_BASE64: ${{ secrets.MLIB_ANDROID_KEYSTORE_BASE64 }}
+          MLIB_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MLIB_ANDROID_KEYSTORE_PASSWORD }}
+          MLIB_ANDROID_KEY_ALIAS: ${{ secrets.MLIB_ANDROID_KEY_ALIAS }}
+          MLIB_ANDROID_KEY_PASSWORD: ${{ secrets.MLIB_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$MLIB_ANDROID_KEYSTORE_BASE64"
+          test -n "$MLIB_ANDROID_KEYSTORE_PASSWORD"
+          test -n "$MLIB_ANDROID_KEY_ALIAS"
+          test -n "$MLIB_ANDROID_KEY_PASSWORD"
+          WORK="$RUNNER_TEMP/signed/$MLIB_VERSION"
+          mkdir -p "$WORK"
+          KEYSTORE="$RUNNER_TEMP/mlib-release.jks"
+          printf '%s' "$MLIB_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          chmod 600 "$KEYSTORE"
+          keytool -list -keystore "$KEYSTORE" \
+            -storepass "$MLIB_ANDROID_KEYSTORE_PASSWORD" -alias "$MLIB_ANDROID_KEY_ALIAS" >/dev/null
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          # Continuity of the MLib release identity. Changing this value requires a
+          # key rotation plan because installed clients reject APKs signed by another key.
+          EXPECTED_SIGNER_SHA256="6e8fc1d09b55e70c6183b8cbbebad96d935f01a24558af356b697a942541e200"
+          for ABI in arm64 x86_64; do
+            IN="$RUNNER_TEMP/unsigned/mlib-$MLIB_VERSION-$ABI-unsigned.apk"
+            OUT="$WORK/mlib-$MLIB_VERSION-$ABI.apk"
+            "$APKSIGNER" sign --ks "$KEYSTORE" \
+              --ks-pass env:MLIB_ANDROID_KEYSTORE_PASSWORD \
+              --ks-key-alias "$MLIB_ANDROID_KEY_ALIAS" \
+              --key-pass env:MLIB_ANDROID_KEY_PASSWORD \
+              --out "$OUT" "$IN"
+            "$APKSIGNER" verify --verbose "$OUT"
+            SIGNER=$("$APKSIGNER" verify --verbose --print-certs "$OUT" \
+              | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr -d '[:space:]')
+            test "$SIGNER" = "$EXPECTED_SIGNER_SHA256"
+          done
+          cp "$RUNNER_TEMP/unsigned/TOOLCHAIN.txt" "$WORK/TOOLCHAIN.txt"
+          (cd "$WORK" && sha256sum *.apk > SHA256SUMS.txt)
+          cat "$WORK/SHA256SUMS.txt"
+          echo "MLIB_SIGNED_DIR=$WORK" >> "$GITHUB_ENV"
+          echo "dir=$WORK" >> "$GITHUB_OUTPUT"
+          echo "version=$MLIB_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Generate SPDX SBOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/generate-sbom.py \
+            --version "$MLIB_VERSION" \
+            --platform android \
+            --output "$MLIB_SIGNED_DIR/mlib-$MLIB_VERSION.spdx.json" \
+            --artifact "$MLIB_SIGNED_DIR/mlib-$MLIB_VERSION-arm64.apk" \
+            --artifact "$MLIB_SIGNED_DIR/mlib-$MLIB_VERSION-x86_64.apk" \
+            --artifact "$MLIB_SIGNED_DIR/SHA256SUMS.txt"
+
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ steps.sign.outputs.dir }}/mlib-${{ steps.sign.outputs.version }}-arm64.apk
+            ${{ steps.sign.outputs.dir }}/mlib-${{ steps.sign.outputs.version }}-x86_64.apk
+            ${{ steps.sign.outputs.dir }}/SHA256SUMS.txt
+            ${{ steps.sign.outputs.dir }}/mlib-${{ steps.sign.outputs.version }}.spdx.json
+
+      - name: Publish immutable GitHub release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          ATTESTATION_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
+          set -euo pipefail
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" \
-              "$MLIB_STATE/releases/$MLIB_VERSION/mlib-$MLIB_VERSION-arm64.apk" \
-              "$MLIB_STATE/releases/$MLIB_VERSION/mlib-$MLIB_VERSION-x86_64.apk" \
-              "$MLIB_STATE/releases/$MLIB_VERSION/SHA256SUMS.txt" \
-              --clobber
+            echo "::error::Release $RELEASE_TAG already exists; published assets are immutable. Use a new tag."
+            exit 1
+          fi
+          ASSETS=(
+            "$MLIB_SIGNED_DIR/mlib-$MLIB_VERSION-arm64.apk"
+            "$MLIB_SIGNED_DIR/mlib-$MLIB_VERSION-x86_64.apk"
+            "$MLIB_SIGNED_DIR/SHA256SUMS.txt"
+            "$MLIB_SIGNED_DIR/mlib-$MLIB_VERSION.spdx.json"
+            "$MLIB_SIGNED_DIR/TOOLCHAIN.txt"
+          )
+          if [ -n "${ATTESTATION_BUNDLE:-}" ] && [ -f "$ATTESTATION_BUNDLE" ]; then
+            cp "$ATTESTATION_BUNDLE" "$MLIB_SIGNED_DIR/mlib-$MLIB_VERSION.attestation.jsonl"
+            ASSETS+=("$MLIB_SIGNED_DIR/mlib-$MLIB_VERSION.attestation.jsonl")
+          fi
+          # Never overwrite published assets. An existing release/tag must be
+          # superseded by a new tag.
+          gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+            --verify-tag \
+            --title "MLib $MLIB_VERSION" \
+            --notes "MLib Android release. Both APKs were checked for package identity, version, ABI, MLib signer certificate SHA-256 and SHA-256 checksums. Assets are immutable; publication requires approval on the protected release environment. An SPDX SBOM and build provenance attestation are attached. Desktop release is not included."
+
+  cleanup-tag-on-failure:
+    name: Delete unpublished tag after a failed release attempt
+    needs:
+      - build
+      - publish
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Delete tag only when no release was published
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::release_tag must match vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          # Published releases are immutable. Only remove the tag for a failed
+          # attempt that never produced a release, so a failed build does not
+          # leave a public tag for an unpublished version.
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG exists; retaining tag."
+            exit 0
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${RELEASE_TAG}"
+            echo "Deleted unpublished tag ${RELEASE_TAG} after a failed release attempt."
           else
-            gh release create "$RELEASE_TAG" \
-              "$MLIB_STATE/releases/$MLIB_VERSION/mlib-$MLIB_VERSION-arm64.apk" \
-              "$MLIB_STATE/releases/$MLIB_VERSION/mlib-$MLIB_VERSION-x86_64.apk" \
-              "$MLIB_STATE/releases/$MLIB_VERSION/SHA256SUMS.txt" \
-              --title "MLib $MLIB_VERSION" \
-              --notes "MLib Android release candidate. Both APKs were checked for package identity, version, ABI, APK signature and SHA-256. Desktop release is not included."
+            echo "Tag ${RELEASE_TAG} no longer exists; nothing to delete."
           fi
