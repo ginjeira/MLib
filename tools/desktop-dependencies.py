@@ -57,7 +57,7 @@ def digest(path, algorithm):
     with path.open("rb") as source:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             value.update(chunk)
-    return value.digest()
+    return value.hexdigest()
 
 
 def download(url, destination, algorithm, expected):
@@ -100,7 +100,7 @@ def write_sidecars(directory):
         if not path.exists():
             continue
         (directory / (path.name + ".sha256")).write_text(
-            digest(path, "sha256").hexdigest() + "\n", encoding="ascii")
+            digest(path, "sha256") + "\n", encoding="ascii")
 
 
 def prepare(target, state):
@@ -122,10 +122,10 @@ def prepare(target, state):
         raise RuntimeError("TDLib release integrity differs from the pinned value")
     td_archive = cache / f"tdlib-{target}-{TD_VERSION}.tar.gz"
     download(metadata["dist"]["tarball"], td_archive, "sha512",
-             base64.b64decode(td_integrity.removeprefix("sha512-")))
+             base64.b64decode(td_integrity.removeprefix("sha512-")).hex())
     mpv_archive = cache / mpv_name
     download(f"https://github.com/jason-yau/mpv-prebuilt/releases/download/{MPV_RELEASE}/{mpv_name}",
-             mpv_archive, "sha256", bytes.fromhex(mpv_sha))
+             mpv_archive, "sha256", mpv_sha)
     staging = state / "desktop" / "unpack" / target
     if staging.exists():
         shutil.rmtree(staging)

@@ -258,9 +258,12 @@ class MainActivity : ComponentActivity() {
             // Some senders provide only ClipData. Fall back to those items, keeping the
             // same content://, grant and audio MIME checks applied to EXTRA_STREAM.
             intent.clipData?.let { clip ->
+                val description = clip.description
+                val clipMime =
+                    if (description.mimeTypeCount > 0) description.getMimeType(0) else null
                 for (index in 0 until clip.itemCount) {
                     val item = clip.getItemAt(index)
-                    item.uri?.let { add(it to item.description?.getMimeType(0)) }
+                    item.uri?.let { add(it to clipMime) }
                 }
             }
         }

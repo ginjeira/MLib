@@ -872,6 +872,7 @@ fun SpotygramUI(
                                                             ).size
                                                         }
                                                     },
+                                                    hideDuplicates = hideDuplicates,
                                                 )
                                             tab == -2 ->
                                                 SearchScreen(

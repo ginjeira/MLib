@@ -47,9 +47,11 @@ fun HomeScreen(
     onOpenPlaylist: (Long) -> Unit,
     onSearchTelegram: (String) -> Unit,
     missingFor: (Album) -> Int? = { null },
+    hideDuplicates: Boolean = false,
 ) {
-    val playable = remember(library.tracks) {
-        library.tracks.filter { it.inLibrary && (it.local || it.available) }
+    val playable = remember(library.tracks, hideDuplicates) {
+        val base = library.tracks.filter { it.inLibrary && (it.local || it.available) }
+        if (hideDuplicates) library.duplicates.view(base) else base
     }
     val recent = remember(playable) { playable.sortedByDescending { it.date }.take(24) }
     val favorites = remember(playable) { playable.filter { it.liked }.take(24) }
@@ -126,7 +128,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(library.playlists, key = { "pl:${it.id}" }) { playlist ->
-                            PlaylistTile(playlist) { onOpenPlaylist(playlist.id) }
+                            PlaylistTile(playlist, library) { onOpenPlaylist(playlist.id) }
                         }
                     }
                 }
@@ -213,30 +215,33 @@ private fun TrackTile(track: Track, selected: Boolean = false, onClick: () -> Un
 }
 
 @Composable
-private fun PlaylistTile(playlist: Playlist, onClick: () -> Unit) {
+private fun PlaylistTile(playlist: Playlist, library: LibraryState, onClick: () -> Unit) {
     Column(
         Modifier.width(124.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
     ) {
         val cover = playlist.coverUrl
-        if (cover.startsWith("https://") || cover.startsWith("http://") || cover.startsWith("data:image/")) {
-            AsyncImage(
-                model = cover,
+        val first =
+            playlist.tracks.asSequence().mapNotNull(library.byId::get)
+                .firstOrNull { it.art.isNotBlank() }
+        val model: Any? =
+            when {
+                cover.startsWith("https://") ||
+                    cover.startsWith("http://") ||
+                    cover.startsWith("data:") -> cover
+                cover.isNotBlank() && File(cover).isFile -> File(cover)
+                else -> null
+            }
+        if (model != null) {
+            SubcomposeAsyncImage(
+                model = model,
                 contentDescription = null,
                 modifier = Modifier.size(124.dp).clip(RoundedCornerShape(14.dp)),
                 contentScale = ContentScale.Crop,
+                loading = { PlaylistArtwork(playlist, first) },
+                error = { PlaylistArtwork(playlist, first) },
             )
         } else {
-            Column(
-                Modifier.size(124.dp).clip(RoundedCornerShape(14.dp)).padding(8.dp),
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(
-                    playlist.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            PlaylistArtwork(playlist, first)
         }
         Text(
             playlist.name,
@@ -250,6 +255,20 @@ private fun PlaylistTile(playlist: Playlist, onClick: () -> Unit) {
             Modifier.padding(horizontal = 2.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun PlaylistArtwork(playlist: Playlist, first: Track?) {
+    if (first != null) {
+        Artwork(first, 124.dp)
+    } else {
+        AsyncImage(
+            model = MusicAcquisitionRules.genreCoverPreset(playlist.name),
+            contentDescription = null,
+            modifier = Modifier.size(124.dp).clip(RoundedCornerShape(14.dp)),
+            contentScale = ContentScale.Crop,
         )
     }
 }
