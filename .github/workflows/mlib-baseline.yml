@@ -108,16 +108,32 @@ jobs:
         run: ./gradlew -PmlibRequireNativeLicenses=false :app:assembleDebug :app:lintDebug --dependency-verification=lenient --no-daemon --console=plain
       # Lint's console summary only prints the first failure. Upload the full
       # text/XML/HTML reports so every error can be read after a failed run.
+      # The Gradle build directory lives outside the checkout, so stage the
+      # reports inside the workspace first (artifact paths reject `..`).
+      - name: Collect lint reports
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/lint-reports"
+          mkdir -p "$OUT/reports"
+          if [ -d "$MLIB_STATE/build/app/reports" ]; then
+            cp -a "$MLIB_STATE/build/app/reports/." "$OUT/reports/"
+          fi
+          if [ -d "$MLIB_STATE/build/app/intermediates" ]; then
+            while IFS= read -r -d '' DIR; do
+              DEST="$OUT/intermediates/${DIR#"$MLIB_STATE/build/app/intermediates/"}"
+              mkdir -p "$DEST"
+              cp -a "$DIR/." "$DEST/"
+            done < <(find "$MLIB_STATE/build/app/intermediates" -type d -name 'lint*' -print0)
+          fi
+          find "$OUT" -type f | head -50
       - name: Upload lint reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mlib-android-lint-reports-${{ github.run_id }}
-          path: |
-            app/build/reports/**
-            app/build/intermediates/**/lint*/**
-            ${{ env.MLIB_STATE }}/build/app/reports/**
-            ${{ env.MLIB_STATE }}/build/app/intermediates/**/lint*/**
+          path: ${{ github.workspace }}/lint-reports
           if-no-files-found: warn
           retention-days: 7
 
