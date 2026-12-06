@@ -106,6 +106,20 @@ jobs:
         # Android tooling (AAPT2/R8) cannot be fully verified without an SDK in
         # the RC2 environment, so keep known artifacts verified in lenient mode.
         run: ./gradlew -PmlibRequireNativeLicenses=false :app:assembleDebug :app:lintDebug --dependency-verification=lenient --no-daemon --console=plain
+      # Lint's console summary only prints the first failure. Upload the full
+      # text/XML/HTML reports so every error can be read after a failed run.
+      - name: Upload lint reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mlib-android-lint-reports-${{ github.run_id }}
+          path: |
+            app/build/reports/**
+            app/build/intermediates/**/lint*/**
+            ${{ env.MLIB_STATE }}/build/app/reports/**
+            ${{ env.MLIB_STATE }}/build/app/intermediates/**/lint*/**
+          if-no-files-found: warn
+          retention-days: 7
 
   desktop-linux-image:
     name: Desktop Linux application image
