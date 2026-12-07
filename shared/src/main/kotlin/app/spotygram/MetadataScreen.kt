@@ -49,10 +49,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -127,108 +126,80 @@ fun MetadataScreen(
     onPlay: (Track, List<Track>) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val jobState by app.metadataJob.collectAsStateWithLifecycle()
     var filter by rememberSaveable { mutableStateOf(FILTER_MISSING) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var busyText by remember { mutableStateOf("") }
-    var combinedPreview by remember { mutableStateOf<CombinedMetadataPreview?>(null) }
     var confirmUndo by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var wizard by remember { mutableStateOf(false) }
     var providers by remember {
         mutableStateOf(setOf(MetadataProvider.ITUNES, MetadataProvider.DEEZER))
     }
-    var running by remember { mutableStateOf(false) }
-    var stage by remember { mutableStateOf("") }
-    var progressDone by remember { mutableStateOf(0) }
-    var progressTotal by remember { mutableStateOf(0) }
-    var startedAt by remember { mutableStateOf(0L) }
+    var startedAt by remember { mutableStateOf(System.currentTimeMillis()) }
     var elapsedSeconds by remember { mutableStateOf(0L) }
-    var runJob by remember { mutableStateOf<Job?>(null) }
+    var reviewOpen by remember { mutableStateOf(false) }
     var bulkOpen by remember { mutableStateOf(false) }
     var bulkPlan by remember { mutableStateOf<BulkMetadataPlan?>(null) }
 
     val summary = remember(library.tracks) { summarizeMetadata(library.tracks) }
     val tracks = remember(library.tracks, filter) { filterMetadataTracks(library.tracks, filter) }
+    val jobActive = jobState is MetadataJobState.Running || jobState is MetadataJobState.Ready
 
-    LaunchedEffect(running, startedAt) {
-        while (running) {
-            elapsedSeconds =
-                ((System.currentTimeMillis() - startedAt) / 1_000L).coerceAtLeast(0L)
-            delay(1_000L)
+    LaunchedEffect(Unit) { app.reloadMetadataJob() }
+
+    val runningKey = jobState is MetadataJobState.Running
+    val readyKey = (jobState as? MetadataJobState.Ready)?.createdAt
+    LaunchedEffect(runningKey, readyKey) {
+        when {
+            runningKey -> {
+                startedAt = System.currentTimeMillis()
+                elapsedSeconds = 0L
+                while (true) {
+                    elapsedSeconds =
+                        ((System.currentTimeMillis() - startedAt) / 1_000L).coerceAtLeast(0L)
+                    delay(1_000L)
+                }
+            }
+            readyKey != null -> {
+                elapsedSeconds = 0L
+                reviewOpen = true
+            }
+            else -> {
+                elapsedSeconds = 0L
+                reviewOpen = false
+            }
         }
     }
 
     fun stageLabel(value: String): String =
         when (value) {
-            METADATA_STAGE_LOCAL -> tr(R.string.metadata_stage_local)
-            METADATA_STAGE_ONLINE -> tr(R.string.metadata_stage_online)
-            else -> tr(R.string.metadata_fill_missing)
+            METADATA_STAGE_LOCAL -> tr(R.string.metadata_job_stage_local)
+            METADATA_STAGE_ONLINE -> tr(R.string.metadata_job_stage_online)
+            else -> tr(R.string.metadata_job_running)
         }
 
     fun startCombined() {
-        if (busy) return
-        val selected = providers
+        if (busy || jobActive) return
         wizard = false
-        combinedPreview = null
-        busy = true
-        running = true
-        stage = METADATA_STAGE_LOCAL
-        busyText = stageLabel(METADATA_STAGE_LOCAL)
-        progressDone = 0
-        progressTotal = 0
-        elapsedSeconds = 0
-        startedAt = System.currentTimeMillis()
-        val job =
-            scope.launch {
-                try {
-                    val result =
-                        app.previewAllMetadata(
-                            selected,
-                            onStage = { value ->
-                                scope.launch(Dispatchers.Main.immediate) {
-                                    stage = value
-                                    busyText = stageLabel(value)
-                                }
-                            },
-                            onProgress = { done, total ->
-                                scope.launch(Dispatchers.Main.immediate) {
-                                    progressDone = done
-                                    progressTotal = total
-                                }
-                            },
-                        )
-                    combinedPreview = result
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    message = friendly(e)
-                } finally {
-                    running = false
-                    busy = false
-                    busyText = ""
-                    runJob = null
-                }
-            }
-        runJob = job
+        app.startMetadataJob(providers)
     }
 
     fun cancelCombined() {
-        runJob?.cancel()
-        runJob = null
+        app.cancelMetadataJob()
     }
 
-    fun applyCombined(result: CombinedMetadataPreview) {
-        combinedPreview = null
-        if (busy) return
+    fun applyCombined() {
+        if (busy || jobState !is MetadataJobState.Ready) return
         busy = true
         busyText = tr(R.string.metadata_busy_apply)
         scope.launch {
             try {
-                val applied = app.applyAllMetadata(result)
+                val applied = app.applyMetadataJob()
                 app.library.reload()
                 message =
-                    if (applied > 0) tr(R.string.metadata_applied, applied)
+                    if (applied > 0) tr(R.string.metadata_job_applied, applied)
                     else tr(R.string.metadata_none_missing)
             } catch (e: CancellationException) {
                 throw e
@@ -239,6 +210,13 @@ fun MetadataScreen(
                 busyText = ""
             }
         }
+    }
+
+    fun discardCombined() {
+        if (busy) return
+        reviewOpen = false
+        app.discardMetadataJob()
+        message = tr(R.string.metadata_job_discarded)
     }
 
     fun applyBulk(plan: BulkMetadataPlan) {
@@ -339,9 +317,157 @@ fun MetadataScreen(
                 ) {
                     Button(
                         onClick = { wizard = true },
-                        enabled = !busy,
+                        enabled = !busy && !jobActive,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(tr(R.string.metadata_fill_missing)) }
+                    when (val state = jobState) {
+                        is MetadataJobState.Running -> {
+                            val rate =
+                                if (state.stage == METADATA_STAGE_ONLINE &&
+                                    elapsedSeconds > 0
+                                ) {
+                                    state.done.toDouble() / elapsedSeconds
+                                } else 0.0
+                            Surface(
+                                Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color =
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            ) {
+                                Column(
+                                    Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                        Text(
+                                            tr(R.string.metadata_job_running),
+                                            style = MaterialTheme.typography.titleSmall,
+                                        )
+                                    }
+                                    Text(stageLabel(state.stage))
+                                    if (state.stage == METADATA_STAGE_ONLINE &&
+                                        state.total > 0
+                                    ) {
+                                        Text(
+                                            tr(
+                                                R.string.metadata_job_progress,
+                                                state.done,
+                                                state.total,
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text(
+                                            tr(
+                                                R.string.metadata_elapsed,
+                                                durationText(elapsedSeconds),
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (state.stage == METADATA_STAGE_ONLINE) {
+                                            val remaining =
+                                                if (rate > 0.0 && state.total > state.done) {
+                                                    ((state.total - state.done) / rate).toLong()
+                                                } else null
+                                            Text(
+                                                if (remaining != null) {
+                                                    tr(
+                                                        R.string.metadata_eta,
+                                                        durationText(remaining),
+                                                    )
+                                                } else {
+                                                    tr(R.string.metadata_eta_estimating)
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color =
+                                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = ::cancelCombined,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text(tr(R.string.metadata_job_cancel)) }
+                                }
+                            }
+                        }
+                        is MetadataJobState.Ready -> {
+                            Surface(
+                                Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                            ) {
+                                Column(
+                                    Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        tr(R.string.metadata_job_ready_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                    )
+                                    Text(
+                                        tr(
+                                            R.string.metadata_job_ready_counts,
+                                            state.preview.fill.yearCount,
+                                            state.preview.fill.genreCount,
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Text(
+                                        tr(R.string.metadata_job_waiting),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = { reviewOpen = true },
+                                            enabled = !busy,
+                                        ) { Text(tr(R.string.metadata_job_review)) }
+                                        TextButton(
+                                            onClick = ::discardCombined,
+                                            enabled = !busy,
+                                        ) { Text(tr(R.string.metadata_job_discard)) }
+                                    }
+                                }
+                            }
+                        }
+                        is MetadataJobState.Failed -> {
+                            Surface(
+                                Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                            ) {
+                                Column(
+                                    Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        tr(R.string.metadata_job_failed),
+                                        style = MaterialTheme.typography.titleSmall,
+                                    )
+                                    Text(
+                                        state.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    TextButton(
+                                        onClick = ::discardCombined,
+                                        enabled = !busy,
+                                    ) { Text(tr(R.string.metadata_job_discard)) }
+                                }
+                            }
+                        }
+                        MetadataJobState.Idle -> Unit
+                    }
                     Text(
                         tr(R.string.metadata_fill_help),
                         style = MaterialTheme.typography.bodySmall,
@@ -399,10 +525,12 @@ fun MetadataScreen(
         }
     }
 
-    combinedPreview?.let { result ->
+    val readyState = jobState as? MetadataJobState.Ready
+    if (readyState != null && reviewOpen) {
+        val result = readyState.preview
         val empty = result.fill.candidates.isEmpty()
         GlassDialog(
-            onDismissRequest = { if (!busy) combinedPreview = null },
+            onDismissRequest = { if (!busy) reviewOpen = false },
             title = { Text(tr(R.string.metadata_preview)) },
             text = {
                 Column(
@@ -487,12 +615,17 @@ fun MetadataScreen(
             confirmButton = {
                 TextButton(
                     enabled = result.fill.candidates.isNotEmpty() && !busy,
-                    onClick = { applyCombined(result) },
+                    onClick = ::applyCombined,
                 ) { Text(tr(R.string.metadata_apply)) }
             },
             dismissButton = {
-                TextButton(enabled = !busy, onClick = { combinedPreview = null }) {
-                    Text(tr(R.string.cancel))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(enabled = !busy, onClick = ::discardCombined) {
+                        Text(tr(R.string.metadata_job_discard))
+                    }
+                    TextButton(enabled = !busy, onClick = { reviewOpen = false }) {
+                        Text(tr(R.string.done))
+                    }
                 }
             },
         )
@@ -565,69 +698,6 @@ fun MetadataScreen(
             },
             dismissButton = {
                 TextButton(enabled = !busy, onClick = { wizard = false }) {
-                    Text(tr(R.string.metadata_cancel))
-                }
-            },
-        )
-    }
-
-    if (running) {
-        GlassDialog(
-            onDismissRequest = {},
-            title = { Text(tr(R.string.metadata_fill_missing)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                        Column {
-                            Text(stageLabel(stage))
-                            if (stage == METADATA_STAGE_ONLINE) {
-                                Text(
-                                    tr(R.string.metadata_progress, progressDone, progressTotal),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                    if (stage == METADATA_STAGE_ONLINE) {
-                        val rate =
-                            if (elapsedSeconds > 0) {
-                                progressDone.toDouble() / elapsedSeconds
-                            } else 0.0
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(
-                                tr(R.string.metadata_elapsed, durationText(elapsedSeconds)),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            val remaining =
-                                if (rate > 0.0 && progressTotal > progressDone) {
-                                    ((progressTotal - progressDone) / rate).toLong()
-                                } else null
-                            Text(
-                                if (remaining != null) {
-                                    tr(R.string.metadata_eta, durationText(remaining))
-                                } else {
-                                    tr(R.string.metadata_eta_estimating)
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    Text(
-                        tr(R.string.metadata_online_privacy),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = ::cancelCombined) {
                     Text(tr(R.string.metadata_cancel))
                 }
             },

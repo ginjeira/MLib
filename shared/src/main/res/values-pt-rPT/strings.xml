@@ -838,7 +838,7 @@
     <string name="metadata_tag">TAG</string>
     <string name="metadata_album">ALBUM</string>
     <string name="metadata_unknown_source">Origem desconhecida</string>
-    <string name="metadata_online_privacy">Só é executado quando o inicias. Envia artista, título, álbum e duração das faixas candidatas aos fornecedores selecionados. Não há tarefa em segundo plano e os resultados ficam em cache local.</string>
+    <string name="metadata_online_privacy">Só é executado quando o inicias. Envia artista, título, álbum e duração das faixas candidatas aos fornecedores selecionados. A procura continua em segundo plano e os resultados ficam em cache local; nada é escrito até reveres e aplicares a pré-visualização.</string>
     <string name="metadata_providers">Fornecedores (o MusicBrainz é mais lento e opcional)</string>
     <string name="metadata_provider_itunes">iTunes</string>
     <string name="metadata_provider_deezer">Deezer</string>
@@ -859,4 +859,20 @@
     <string name="metadata_busy_undo">A desfazer…</string>
     <string name="metadata_edit_track">Editar metadados de %1$s</string>
     <string name="metadata_source_label">Origem: %1$s</string>
+    <string name="metadata_job_channel">Metadados</string>
+    <string name="metadata_job_running">A procurar metadados…</string>
+    <string name="metadata_job_stage_local">Local: a ler tags e álbum…</string>
+    <string name="metadata_job_stage_online">Online: a pesquisar os fornecedores selecionados…</string>
+    <string name="metadata_job_progress">%1$d/%2$d</string>
+    <string name="metadata_job_ready_title">Metadados prontos</string>
+    <string name="metadata_job_ready_counts">Metadados prontos: %1$d anos, %2$d géneros; toque para rever e aplicar.</string>
+    <string name="metadata_job_waiting">Pré-visualização pronta. Revê e aplica agora, ou volta mais tarde.</string>
+    <string name="metadata_job_review">Rever e aplicar</string>
+    <string name="metadata_job_cancel">Cancelar</string>
+    <string name="metadata_job_failed">A procura de metadados falhou</string>
+    <string name="metadata_job_open">Abrir o MLib</string>
+    <string name="metadata_job_applied">%1$d campos aplicados a partir da pré-visualização em segundo plano.</string>
+    <string name="metadata_job_discard">Descartar</string>
+    <string name="metadata_job_discarded">Pré-visualização descartada.</string>
+    <string name="metadata_job_notification_permission">Permite notificações para veres o progresso dos metadados e a pré-visualização pronta.</string>
 </resources>

@@ -833,7 +833,7 @@
     <string name="metadata_tag">TAG</string>
     <string name="metadata_album">ALBUM</string>
     <string name="metadata_unknown_source">Unknown source</string>
-    <string name="metadata_online_privacy">Runs only when you start it. Sends artist, title, album and duration for candidate tracks to the selected providers. There is no background job and results are cached locally.</string>
+    <string name="metadata_online_privacy">Runs only when you start it. Sends artist, title, album and duration for candidate tracks to the selected providers. The search continues in the background and caches results locally; nothing is written until you review and apply the preview.</string>
     <string name="metadata_providers">Providers (MusicBrainz is slower and optional)</string>
     <string name="metadata_provider_itunes">iTunes</string>
     <string name="metadata_provider_deezer">Deezer</string>
@@ -854,4 +854,20 @@
     <string name="metadata_busy_undo">Undoing…</string>
     <string name="metadata_edit_track">Edit metadata for %1$s</string>
     <string name="metadata_source_label">Source: %1$s</string>
+    <string name="metadata_job_channel">Metadata</string>
+    <string name="metadata_job_running">Searching metadata…</string>
+    <string name="metadata_job_stage_local">Local: reading tags and album…</string>
+    <string name="metadata_job_stage_online">Online: searching selected providers…</string>
+    <string name="metadata_job_progress">%1$d/%2$d</string>
+    <string name="metadata_job_ready_title">Metadata ready</string>
+    <string name="metadata_job_ready_counts">Metadata ready: %1$d years, %2$d genres; tap to review and apply.</string>
+    <string name="metadata_job_waiting">Preview ready. Review and apply now, or come back to it later.</string>
+    <string name="metadata_job_review">Review and apply</string>
+    <string name="metadata_job_cancel">Cancel</string>
+    <string name="metadata_job_failed">Metadata search failed</string>
+    <string name="metadata_job_open">Open MLib</string>
+    <string name="metadata_job_applied">Applied %1$d fields from the background preview.</string>
+    <string name="metadata_job_discard">Discard</string>
+    <string name="metadata_job_discarded">Preview discarded.</string>
+    <string name="metadata_job_notification_permission">Allow notifications to see metadata progress and the finished preview.</string>
 </resources>

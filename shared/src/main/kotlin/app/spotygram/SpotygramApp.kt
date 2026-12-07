@@ -54,6 +54,22 @@ class SpotygramApp(val platform: Platform) {
         )
     }
     val notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    /**
+     * One-button metadata fill state. [MetadataJobState.Ready] is the only state that can be
+     * applied, and it is restored from disk after a process restart so a background finish is
+     * never lost. The preview itself never writes anything.
+     */
+    val metadataJob = MutableStateFlow<MetadataJobState>(MetadataJobState.Idle)
+    private var metadataJobJob: Job? = null
+    private val metadataPendingStore by lazy {
+        MetadataPendingStore(File(filesDir, METADATA_PENDING_FILE))
+    }
+
+    init {
+        metadataJob.value =
+            metadataPendingStore.load()?.let { MetadataJobState.Ready(it.preview, it.createdAt) }
+                ?: MetadataJobState.Idle
+    }
     val playbackCheckpoints = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val busy = MutableStateFlow(false)
     val startupError = MutableStateFlow("")
@@ -1131,6 +1147,110 @@ class SpotygramApp(val platform: Platform) {
     /** Applies a combined preview through the single M1 job/undo/sync path. */
     suspend fun applyAllMetadata(preview: CombinedMetadataPreview): Int =
         library.applyMissingMetadata(preview.fill)
+
+    /**
+     * Explicitly starts the combined preview. A Running or Ready job is kept as-is so the
+     * one-button action cannot start a second background run or discard a finished preview.
+     */
+    fun startMetadataJob(providers: Set<MetadataProvider>) {
+        when (metadataJob.value) {
+            is MetadataJobState.Running,
+            is MetadataJobState.Ready -> return
+            else -> Unit
+        }
+        platform.startMetadataJob(this, providers.map { it.name }.toSet())
+    }
+
+    /**
+     * Runs the combined preview and publishes progress. The caller owns the coroutine: the
+     * desktop platform launches it in [scope], while Android runs it inside the foreground
+     * service. Cancellation leaves the state Idle and removes any half-written pending file.
+     */
+    suspend fun runMetadataJob(
+        providers: Set<String>,
+        onStage: (stage: String) -> Unit = {},
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ) {
+        val job = currentCoroutineContext()[Job]
+        metadataJobJob?.takeIf { it !== job }?.cancel()
+        metadataJobJob = job
+        val selected = MetadataProvider.entries.filter { it.name in providers }.toSet()
+        var stage = METADATA_STAGE_LOCAL
+        var done = 0
+        var total = 0
+        fun publish() {
+            metadataJob.value = MetadataJobState.Running(stage, done, total)
+        }
+        publish()
+        try {
+            val preview =
+                previewAllMetadata(
+                    selected,
+                    onStage = { value ->
+                        stage = value
+                        done = 0
+                        total = 0
+                        publish()
+                        onStage(value)
+                    },
+                    onProgress = { current, count ->
+                        done = current
+                        total = count
+                        publish()
+                        onProgress(current, count)
+                    },
+                )
+            val createdAt = System.currentTimeMillis()
+            val ready = MetadataJobState.Ready(preview, createdAt)
+            runCatching {
+                withContext(Dispatchers.IO) { metadataPendingStore.save(preview, createdAt) }
+            }
+            metadataJob.value = ready
+        } catch (e: CancellationException) {
+            metadataJob.value = MetadataJobState.Idle
+            withContext(NonCancellable + Dispatchers.IO) { metadataPendingStore.delete() }
+            throw e
+        } catch (e: Exception) {
+            metadataJob.value = MetadataJobState.Failed(friendly(e))
+        } finally {
+            if (metadataJobJob === job) metadataJobJob = null
+        }
+    }
+
+    /** Cancels a running job, clears the state and removes the pending preview. */
+    fun cancelMetadataJob() {
+        metadataJobJob?.cancel()
+        metadataJobJob = null
+        metadataJob.value = MetadataJobState.Idle
+        runCatching { metadataPendingStore.delete() }
+    }
+
+    /**
+     * Applies the Ready preview exactly once, then clears it. Returns the number of changed
+     * fields, matching [applyAllMetadata].
+     */
+    suspend fun applyMetadataJob(): Int {
+        val ready = metadataJob.value as? MetadataJobState.Ready ?: return 0
+        val applied = applyAllMetadata(ready.preview)
+        metadataJob.value = MetadataJobState.Idle
+        withContext(Dispatchers.IO) { runCatching { metadataPendingStore.delete() } }
+        return applied
+    }
+
+    /** Reloads a persisted Ready preview when no live job state has been set. */
+    fun reloadMetadataJob() {
+        if (metadataJob.value !is MetadataJobState.Idle) return
+        val stored = metadataPendingStore.load() ?: return
+        metadataJob.value = MetadataJobState.Ready(stored.preview, stored.createdAt)
+    }
+
+    /** Drops a Ready or Failed preview without writing anything. */
+    fun discardMetadataJob() {
+        metadataJobJob?.cancel()
+        metadataJobJob = null
+        metadataJob.value = MetadataJobState.Idle
+        runCatching { metadataPendingStore.delete() }
+    }
 
     /** Previews external (iTunes/Deezer/MusicBrainz) fills without writing anything. */
     suspend fun previewExternalMetadata(
