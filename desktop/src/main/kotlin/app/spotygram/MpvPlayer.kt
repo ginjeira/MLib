@@ -26,8 +26,6 @@ class MpvPlayer(private val app: SpotygramApp) : Player {
     private val audioPreferences = app.getSharedPreferences("desktop_audio")
     private val volumeTasks = MainTasks(app.scope)
     private var baseVolume = audioPreferences.getFloat("volume", 1f).coerceIn(0f, 1f)
-    @Volatile private var fadeFactor = 1f
-    @Volatile private var crossfadeSeconds = 0
     private var volumeBeforeMute =
         audioPreferences.getFloat("unmuted_volume", 1f).coerceIn(0f, 1f).takeIf { it > 0f } ?: 1f
     private val persistVolume = Runnable {
@@ -177,18 +175,9 @@ class MpvPlayer(private val app: SpotygramApp) : Player {
             volumeTasks.postDelayed(persistVolume, 300)
             emit()
         }
-    override fun setFade(factor: Float) {
-        if (released || !factor.isFinite()) return
-        fadeFactor = factor.coerceIn(0f, 1f)
-        applyVolume()
-    }
-    override fun setCrossfade(seconds: Int) {
-        crossfadeSeconds = seconds.coerceAtLeast(0)
-    }
     private fun applyVolume() {
         if (released) return
-        val combined = (baseVolume * fadeFactor).coerceIn(0f, 1f)
-        runCatching { Mpv.api.mpv_set_property_string(handle, "volume", (combined * 100).toString()) }
+        runCatching { Mpv.api.mpv_set_property_string(handle, "volume", (baseVolume * 100).toString()) }
     }
     override fun toggleMute() { volume = if (volume > 0f) 0f else volumeBeforeMute }
 

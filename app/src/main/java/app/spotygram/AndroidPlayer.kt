@@ -20,8 +20,6 @@ class AndroidPlayer(
     private val effects = exoPlayer?.let { AudioEffects(it) }
     @Volatile private var released = false
     private var baseVolume = runCatching { native.volume }.getOrDefault(1f).coerceIn(0f, 1f)
-    private var fadeFactor = 1f
-    private var crossfadeSeconds = 0
 
     init {
         crossfadePlayer?.setHandoffListener { item ->
@@ -53,21 +51,6 @@ class AndroidPlayer(
             baseVolume = updated
             applyVolume()
         }
-    override fun setFade(factor: Float) {
-        if (released || !factor.isFinite()) return
-        val updated = factor.coerceIn(0f, 1f)
-        if (fadeFactor >= 1f && updated < 1f) {
-            // A fade is starting. Adopt the live engine volume because the UI may have set it
-            // through a MediaController wrapper that never reached this instance's setter.
-            baseVolume =
-                runCatching { native.volume }.getOrDefault(baseVolume).coerceIn(0f, 1f)
-        }
-        fadeFactor = updated
-        applyVolume()
-    }
-    override fun setCrossfade(seconds: Int) {
-        crossfadeSeconds = seconds.coerceAtLeast(0)
-    }
     override val supportsTrueCrossfade get() = crossfadePlayer != null
     override fun beginCrossfade(fadeMs: Long) = crossfadePlayer?.beginCrossfade(fadeMs) ?: false
     override fun cancelCrossfade() {
@@ -75,7 +58,7 @@ class AndroidPlayer(
     }
     private fun applyVolume() {
         if (released) return
-        runCatching { native.volume = (baseVolume * fadeFactor).coerceIn(0f, 1f) }
+        runCatching { native.volume = baseVolume }
     }
     override fun prepare() = native.prepare()
     override fun play() = native.play()

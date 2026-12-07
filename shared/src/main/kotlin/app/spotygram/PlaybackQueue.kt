@@ -69,9 +69,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private var nextReplayGainJob: Job? = null
     private var crossfadeJob: Job? = null
     private var pendingCrossfadeHandoff = false
-    private var fadeJob: Job? = null
-    private var fadeSchedule: Job? = null
-    private var fadeOutKey: String? = null
+    private var crossfadeSchedule: Job? = null
+    private var crossfadeStartKey: String? = null
     private var pendingResumeSeekId: String? = null
     private var pendingResumeSeekPosition = 0L
     private var crossfadeSeconds = 0
@@ -135,13 +134,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     .collect { (enabled, preamp) -> exo.setNormalization(enabled, preamp) }
             }
         crossfadeSeconds = allowedCrossfadeSeconds(app.crossfadeSeconds.value)
-        exo.setCrossfade(crossfadeSeconds)
         crossfadeJob =
             scope.launch {
                 app.crossfadeSeconds.collect { seconds ->
                     crossfadeSeconds = allowedCrossfadeSeconds(seconds)
-                    exo.setCrossfade(crossfadeSeconds)
-                    cancelFade()
+                    cancelCrossfadeTransition()
                 }
             }
         // One IO writer serializes immutable snapshots. Position ticks never rewrite the ID list.
@@ -208,8 +205,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             }
                         else null
                     // Buffering also reports false; only a real pause clears user intent.
-                    if (!isPlaying && !exo.playWhenReady) cancelFade()
-                    else if (isPlaying) scheduleFadeOut(exo.duration)
+                    if (!isPlaying && !exo.playWhenReady) cancelCrossfadeTransition()
+                    else if (isPlaying) scheduleCrossfade(exo.duration)
                     save()
                 }
 
@@ -218,13 +215,10 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     pendingCrossfadeHandoff = false
                     applyReplayGain(item?.mediaId)
                     observedDuration = 0
-                    fadeOutKey = null
+                    crossfadeStartKey = null
                     if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                        // The previous fade-out belongs to the track that just ended.
-                        fadeSchedule?.cancel()
-                        fadeSchedule = null
-                        fadeJob?.cancel()
-                        fadeJob = null
+                        crossfadeSchedule?.cancel()
+                        crossfadeSchedule = null
                         pendingResumeSeekId = null
                     }
                     if (editing || restoring || ids.isEmpty()) return
@@ -253,29 +247,23 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     }
                     if (crossfadeHandoff) {
                         // The composite already ramped the incoming engine to full volume.
-                        fadeSchedule?.cancel()
-                        fadeSchedule = null
-                    } else if (shouldFadeTransition(crossfadeSeconds, mode.repeat, reason)) {
-                        startFadeIn()
+                        crossfadeSchedule?.cancel()
+                        crossfadeSchedule = null
                     } else if (
                         reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
                             reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT ||
-                            (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
-                                (crossfadeSeconds <= 0 ||
-                                    mode.repeat == Player.REPEAT_MODE_ONE))
+                            reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
                     )
-                        cancelFade()
+                        cancelCrossfadeTransition()
                     // PLAYLIST_CHANGED is queue maintenance (window/preserve) and must not
-                    // interrupt an automatic fade; explicit edits cancel it before editing.
+                    // interrupt an automatic transition; explicit edits cancel it before editing.
                 }
 
                 override fun onCrossfadeHandoff(item: MediaItem?) {
                     pendingCrossfadeHandoff = true
-                    fadeSchedule?.cancel()
-                    fadeSchedule = null
-                    fadeJob?.cancel()
-                    fadeJob = null
-                    fadeOutKey = null
+                    crossfadeSchedule?.cancel()
+                    crossfadeSchedule = null
+                    crossfadeStartKey = null
                     app.crossfadeState.value = CrossfadeUiState.IDLE
                 }
 
@@ -295,7 +283,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             pendingResumeSeekId = null
                         } else {
                             pendingResumeSeekId = null
-                            cancelFade()
+                            cancelCrossfadeTransition()
                         }
                     }
                     val leftItem =
@@ -323,8 +311,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         save()
                     // An external stop leaves STATE_IDLE; restore the base volume.
                     if (!editing && !restoring && exo.playbackState == Player.STATE_IDLE)
-                        cancelFade()
-                    else scheduleFadeOut(exo.duration)
+                        cancelCrossfadeTransition()
+                    else scheduleCrossfade(exo.duration)
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -384,7 +372,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             }
             return
         }
-        cancelFade()
+        cancelCrossfadeTransition()
         savePosition()
         generation++
         restoring = false
@@ -538,162 +526,44 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         return info
     }
 
-    /** Cancels any scheduled or active fade and restores the user's full base volume. */
-    private fun cancelFade() {
-        fadeSchedule?.cancel()
-        fadeSchedule = null
-        fadeJob?.cancel()
-        fadeJob = null
-        fadeOutKey = null
+    /** Cancels any scheduled overlap and any active composite transition. */
+    private fun cancelCrossfadeTransition() {
+        crossfadeSchedule?.cancel()
+        crossfadeSchedule = null
+        crossfadeStartKey = null
         exo.cancelCrossfade()
-        exo.setFade(1f)
         app.crossfadeState.value = CrossfadeUiState.IDLE
     }
 
     /**
-     * Publishes the single-engine fade to the shared UI state. The Android composite overrides
-     * this with its own true-overlap snapshots; desktop and Android-without-crossfade use this
-     * path directly. Only the existing ramp steps publish, so no extra service work is added.
+     * Schedules the start of the overlap so it ends with the current track. The delay is the
+     * remaining media time divided by playback speed, minus the fade duration. Only the Android
+     * composite supports this; other engines keep the normal transition and never fade.
      */
-    private fun publishFade(
-        phase: CrossfadePhase,
-        progress: Float,
-        fadeMs: Long,
-        outgoing: MediaItem?,
-        incoming: MediaItem?,
-        gains: CrossfadeGains,
-        fallback: Boolean = true,
-    ) {
-        val trueSupported = app.trueCrossfade.value && exo.supportsTrueCrossfade
-        app.crossfadeState.value =
-            CrossfadeUiState(
-                active = true,
-                phase = phase,
-                trueCrossfade = trueSupported,
-                progress = clampCrossfadeProgress(progress),
-                fadeMs = fadeMs.coerceAtLeast(0L).toInt(),
-                outgoingTitle = outgoing?.title.orEmpty(),
-                outgoingSubtitle = outgoing?.artist.orEmpty(),
-                outgoingArt = outgoing?.artwork.orEmpty(),
-                incomingTitle = incoming?.title.orEmpty(),
-                incomingSubtitle = incoming?.artist.orEmpty(),
-                incomingArt = incoming?.artwork.orEmpty(),
-                outgoingGain = clampCrossfadeGain(gains.outgoing),
-                incomingGain = clampCrossfadeGain(gains.incoming),
-                fallback = fallback,
-                outgoingId = outgoing?.mediaId.orEmpty(),
-                incomingId = incoming?.mediaId.orEmpty(),
-            )
-    }
-
-    /** Track metadata for a queue offset, used only to label the fade surfaces. */
-    private fun queueItem(offset: Int): MediaItem? =
-        path.getOrNull(cursor + offset)?.let { index -> app.track(ids[index])?.mediaItem() }
-
-    /** Ramps 0 -> 1 when an automatic transition starts the next track. */
-    private fun startFadeIn() {
-        val fadeMs = crossfadeSeconds * 1000L
-        val incoming = exo.currentMediaItem
-        val outgoing = queueItem(-1)
-        if (fadeMs <= 0L) {
-            exo.setFade(1f)
-            app.crossfadeState.value = CrossfadeUiState.IDLE
-            return
-        }
-        fadeSchedule?.cancel()
-        fadeSchedule = null
-        fadeJob?.cancel()
-        exo.setFade(0f)
-        val steps = (fadeMs / CROSSFADE_STEP_MS).toInt().coerceAtLeast(1)
-        val stepMs = (fadeMs / steps).coerceAtLeast(1L)
-        val phase =
-            if (app.trueCrossfade.value && exo.supportsTrueCrossfade)
-                CrossfadePhase.FALLBACK
-            else CrossfadePhase.CROSSFADING
-        fadeJob =
-            scope.launch {
-                for (step in 1..steps) {
-                    delay(stepMs)
-                    val progress = step.toFloat() / steps
-                    val gains = simpleFadeGains(progress, incoming = true)
-                    exo.setFade(gains.incoming)
-                    publishFade(phase, progress, fadeMs, outgoing, incoming, gains)
-                }
-                delay(stepMs)
-                if (app.crossfadeState.value.incomingId == incoming?.mediaId.orEmpty())
-                    app.crossfadeState.value = CrossfadeUiState.IDLE
-            }
-    }
-
-    /** Ramps 1 -> 0 over the configured duration at the end of the current track. */
-    private fun startFadeOut(outgoing: MediaItem?, incoming: MediaItem?) {
-        val fadeMs = crossfadeSeconds * 1000L
-        if (fadeMs <= 0L) return
-        fadeJob?.cancel()
-        val steps = (fadeMs / CROSSFADE_STEP_MS).toInt().coerceAtLeast(1)
-        val stepMs = (fadeMs / steps).coerceAtLeast(1L)
-        val phase =
-            if (app.trueCrossfade.value && exo.supportsTrueCrossfade)
-                CrossfadePhase.FALLBACK
-            else CrossfadePhase.CROSSFADING
-        fadeJob =
-            scope.launch {
-                for (step in 1..steps) {
-                    delay(stepMs)
-                    val progress = step.toFloat() / steps
-                    val gains = simpleFadeGains(progress, incoming = false)
-                    exo.setFade(gains.outgoing)
-                    publishFade(phase, progress, fadeMs, outgoing, incoming, gains)
-                }
-                delay(stepMs)
-                if (exo.currentMediaItem?.mediaId == outgoing?.mediaId)
-                    app.crossfadeState.value = CrossfadeUiState.IDLE
-            }
-    }
-
-    /**
-     * Schedules the fade-out so it ends with the current track. The delay is the remaining
-     * media time divided by playback speed, minus the fade duration. A track that is already
-     * inside the fade window (after a seek, for example) is left without a second fade.
-     */
-    private fun scheduleFadeOut(durationMs: Long) {
-        if (crossfadeSeconds <= 0 || editing || restoring || ids.isEmpty()) return
+    private fun scheduleCrossfade(durationMs: Long) {
+        if (crossfadeSeconds <= 0 || !exo.supportsTrueCrossfade) return
+        if (editing || restoring || ids.isEmpty()) return
         if (mode.repeat == Player.REPEAT_MODE_ONE || !exo.isPlaying) return
         if (durationMs <= 0L) return
         val id = exo.currentMediaItem?.mediaId ?: return
         val key = "$id:$durationMs"
-        if (key == fadeOutKey) return
-        fadeOutKey = key
+        if (key == crossfadeStartKey) return
+        crossfadeStartKey = key
         val fadeMs = crossfadeSeconds * 1000L
         val delayMs =
-            fadeOutDelayMs(durationMs, exo.currentPosition, exo.playbackParameters.speed, fadeMs)
-        fadeSchedule?.cancel()
-        fadeSchedule = null
+            crossfadeDelayMs(durationMs, exo.currentPosition, exo.playbackParameters.speed, fadeMs)
+        crossfadeSchedule?.cancel()
+        crossfadeSchedule = null
         if (delayMs <= 0L) return
-        fadeSchedule =
+        crossfadeSchedule =
             scope.launch {
                 delay(delayMs)
-                fadeSchedule = null
+                crossfadeSchedule = null
                 if (!exo.isPlaying || exo.currentMediaItem?.mediaId != id) return@launch
-                val outgoing = exo.currentMediaItem
-                val incoming = queueItem(1)
-                publishFade(
-                    CrossfadePhase.PREROLL,
-                    0f,
-                    fadeMs,
-                    outgoing,
-                    incoming,
-                    CrossfadeGains.IDLE,
-                    fallback = !(app.trueCrossfade.value && exo.supportsTrueCrossfade),
-                )
-                if (
-                    exo.supportsTrueCrossfade &&
-                        app.trueCrossfade.value &&
-                        exo.beginCrossfade(fadeMs)
-                )
-                    return@launch
-                // No second engine ready: keep the 0.1.46 fade-out/fade-in fallback.
-                startFadeOut(outgoing, incoming)
+                if (exo.beginCrossfade(fadeMs)) return@launch
+                // No true overlap was possible. The composite keeps the normal transition; no
+                // fade-out/fade-in is applied.
+                crossfadeStartKey = null
             }
     }
 
@@ -704,7 +574,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         if (blockedByCleanup()) return
         val updated = PlaybackMode(order, normalizedRepeat(order, repeat))
         if (updated == mode) return
-        cancelFade()
+        cancelCrossfadeTransition()
         val selected = current
         val reshuffle = mode.order != order
         app.persistPlaybackMode(updated)
@@ -729,7 +599,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     fun select(index: Int) {
         if (blockedByCleanup()) return
         if (index !in ids.indices) return
-        cancelFade()
+        cancelCrossfadeTransition()
         savePosition()
         if (mode.random) resetOrder(index)
         else {
@@ -748,7 +618,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             start(listOf(track), 0)
             return
         }
-        cancelFade()
+        cancelCrossfadeTransition()
         val selected = current
         if (!mode.shuffle) {
             val reverse = mode.order == PlaybackOrder.REVERSED
@@ -781,7 +651,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private fun removeIndices(removed: Set<Int>) {
         if (blockedByCleanup()) return
         if (removed.isEmpty()) return
-        cancelFade()
+        cancelCrossfadeTransition()
         savePosition()
         val selected = current
         val retained = ids.indices.filter { it !in removed }
@@ -803,7 +673,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         if (mode.shuffle || index !in ids.indices) return
         val neighbor = index + if (mode.order == PlaybackOrder.REVERSED) 1 else -1
         if (neighbor !in ids.indices) return
-        cancelFade()
+        cancelCrossfadeTransition()
         val selected = current
         val updated = ids.toMutableList()
         val item = updated[index]
@@ -822,7 +692,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     }
 
     fun clear() {
-        cancelFade()
+        cancelCrossfadeTransition()
         savePosition()
         cancelPendingStart()
         generation++
@@ -863,7 +733,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     }
 
     fun pauseForCacheCleanup() {
-        cancelFade()
+        cancelCrossfadeTransition()
         savePosition()
         cleanupPosition = exo.currentPosition.coerceAtLeast(0)
         exo.pause()
@@ -880,7 +750,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
 
     fun finishCacheCleanup() {
         val position = cleanupPosition ?: return
-        cancelFade()
+        cancelCrossfadeTransition()
         val selected = ids.getOrNull(current)
         cleanupPosition = null
         val missing = ids.indices.filter { app.track(ids[it]) == null }.toSet()
@@ -1081,7 +951,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         replayGainJob?.cancel()
         nextReplayGainJob?.cancel()
         crossfadeJob?.cancel()
-        cancelFade()
+        cancelCrossfadeTransition()
         synchronized(replayGainCache) { replayGainCache.clear() }
         cancelPendingStart()
         val finished = scope.launch {

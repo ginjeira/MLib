@@ -82,13 +82,6 @@ fun SpotygramUI(
     val playing = observePlayer(player).copy(order = mode.order, repeat = mode.repeat)
     val crossfade by app.crossfadeState.collectAsStateWithLifecycle()
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
-    val trueCrossfadeEnabled by app.trueCrossfade.collectAsStateWithLifecycle()
-    val crossfadeMode =
-        effectiveCrossfadeMode(
-            crossfadeSeconds,
-            trueCrossfadeEnabled && !app.platform.isDesktop,
-            player?.supportsTrueCrossfade == true && !app.platform.isDesktop,
-        )
     var localMode by rememberSaveable { mutableStateOf(app.prefs.getBoolean("local_mode", false)) }
     var connect by rememberSaveable { mutableStateOf(false) }
     val destinationKeys = listOf("music", "favorites", "playlists", "albums", "chats", "artists")
@@ -601,7 +594,6 @@ fun SpotygramUI(
                             onOrder = { app.changePlaybackOrder(it) },
                             onRepeat = { app.playback?.setMode(repeat = it) },
                             crossfade = crossfade,
-                            crossfadeMode = crossfadeMode,
                             crossfadeSeconds = crossfadeSeconds,
                             onCrossfadeSettings = { sheet = "settings" },
                         )

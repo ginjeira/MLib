@@ -1,6 +1,6 @@
 # MLib — Áudio: estado atual e pontos por fechar
 
-**Data:** 07-12-2026 (atualizado com a 0.1.48)
+**Data:** 07-12-2026 (atualizado com a 0.1.49)
 **Âmbito:** reprodução Android/shared, downloads/streaming, player desktop e servidor.
 **Método:** revisão estática do código + roadmap/verificação; sem dispositivo, sem saída de áudio física.
 
@@ -17,7 +17,7 @@ Faltam, por ordem de valor:
 1. **Retoma de fila/posição entre dispositivos** (CloudSync).
 2. **Fila editável completa** (tocar a seguir na UI, reordenar para baixo/drag, remover com Desfazer).
 3. **Sleep timer avançado** (fade-out, terminar faixa atual, duração personalizada, persistência).
-4. ~~**Qualidade de reprodução**~~ — equalizador, normalização/ReplayGain, transição com fade, crossfade verdadeiro (beta) e visibilidade do crossfade Fase 1+2 implementados (**0.1.46**, crossfade sobreposto em **0.1.47**, visibilidade em **0.1.48**). **Gapless** continua pendente, assim como a validação de áudio em dispositivo do crossfade verdadeiro e da metadata no Android Auto/DHU.
+4. ~~**Qualidade de reprodução**~~ — equalizador, normalização/ReplayGain, crossfade verdadeiro e visibilidade compacta implementados (**0.1.46**, crossfade sobreposto em **0.1.47**, consolidação em **0.1.49**). **Gapless** continua pendente, assim como a validação de áudio em dispositivo do crossfade verdadeiro e da metadata no Android Auto/DHU.
 5. **Ecossistema**: widgets/quick settings, letras, LAN/handoff, servidor Wave 2 e packaging desktop.
 6. **Validação em dispositivo**: áudio físico, Bluetooth/headset, head-unit Android Auto, drivers desktop.
 
@@ -43,9 +43,8 @@ Faltam, por ordem de valor:
 | Erros de formato | Implementado | `PlaybackQueue.kt:234-238` (unsupported/exceeds capabilities) |
 | Equalizador com presets/reset | Implementado (0.1.46) | `AudioQuality.kt`; `AndroidPlayer.kt:setEqualizer`; `MpvPlayer.kt:setEqualizer`; `SettingsSheet.kt` (`audio_quality`); `AudioQualityTest` |
 | Normalização / ReplayGain | Implementado (0.1.46) | `ReplayGain.kt`; `AndroidPlayer.kt:setNormalization/setTrackReplayGain`; `MpvPlayer.kt:setNormalization`; `ReplayGainTest` |
-| Transição com fade (crossfade interino) | Implementado (0.1.46) | `Crossfade.kt`; `PlaybackQueue.kt`; `AndroidPlayer.kt:setFade`; `MpvPlayer.kt:setFade`; `CrossfadeTest` |
-| Crossfade verdadeiro (sobreposição) | Implementado (beta, 0.1.47) | `CrossfadePlayer.kt`; `AudioEffects.kt`; `Crossfade.kt` (`TrueCrossfadeMachine`); `PlaybackService.kt`; `SettingsSheet.kt` (`true_crossfade`); `TrueCrossfadeTest` |
-| Visibilidade do crossfade (Fase 1+2) | Implementado (0.1.48) | `CrossfadeUiState.kt`; `CrossfadeUi.kt`; `CrossfadeMetadata.kt`; `CrossfadeArtwork.kt`; `PlayerScreen.kt`; `SpotygramUI.kt`; `SettingsSheet.kt`; `PlaybackService.kt`; `CrossfadeUiStateTest` |
+| Crossfade verdadeiro (sobreposição) | Implementado (Android, 0.1.47; consolidado 0.1.49) | `CrossfadePlayer.kt`; `AudioEffects.kt`; `Crossfade.kt` (`TrueCrossfadeMachine`); `PlaybackService.kt`; `PlaybackQueue.kt`; `SettingsSheet.kt` (`crossfade_seconds`); `CrossfadeTest`; `TrueCrossfadeTest` |
+| Visibilidade do crossfade (compacta) | Implementado (0.1.48; consolidado 0.1.49) | `CrossfadeUiState.kt`; `CrossfadeUi.kt`; `CrossfadeMetadata.kt`; `CrossfadeArtwork.kt`; `PlayerScreen.kt`; `SpotygramUI.kt`; `SettingsSheet.kt`; `PlaybackService.kt`; `CrossfadeUiStateTest` |
 
 ---
 
@@ -79,11 +78,11 @@ Faltam, por ordem de valor:
 - **Proposta:** definir política por formato, evitar reconstruir a janela no fim da faixa, testar com ficheiros gapless (MP3/AAC/Opus/FLAC) e documentar limitações.
 - **Esforço:** M.
 
-#### E. Crossfade — **fade implementado (interino) + crossfade verdadeiro beta**
-- **Estado:** **fade-out/in implementado** na 0.1.46 (`Crossfade.kt`, `PlaybackQueue.kt`) para transições automáticas, com `0/2/4/6/8/12 s`; sem fade em seek/manual/repeat-one. **O crossfade verdadeiro com sobreposição está implementado em beta na 0.1.47** para Android, atrás da flag local `true_crossfade` (desligada por omissão): `CrossfadePlayer` compõe dois `ExoPlayer`, pré-carrega a faixa seguinte, sobrepõe-na e faz handoff; se o segundo motor não estiver pronto, recua para o fade simples.
-- **Evidência:** `Crossfade.kt`; `PlaybackQueue.kt` (`startFadeIn`/`startFadeOut`); `AndroidPlayer.setFade`; `MpvPlayer.setFade`; `CrossfadePlayer.kt`; `AudioEffects.kt`; `PlaybackService.kt`; teste `CrossfadeTest` e `TrueCrossfadeTest` (11).
-- **Visibilidade (0.1.48):** a Fase 1+2 está implementada — cartão A/B no player completo, badge no mini-player, marcadores na fila, modo/envelope nas Definições e subtítulo/artwork `XF`/`FADE` na notificação e Android Auto. A metadata é publicada no início do fade e limpa no handoff; superfícies que ignorem atualizações a meio podem não acompanhar o progresso. Ver `CROSSFADE-VISIBILITY.md`.
-- **Pendente:** validar áudio em dispositivo (saída física, Bluetooth/headset, Android Auto, latência/handoff), validar a metadata/artwork no Auto (DHU/head-unit), decidir o default-on, afinar efeitos de foco/EQ por motor e a latência do Android Auto; no desktop, o crossfade verdadeiro ainda exige dois motores ou um `AudioProcessor`/grafo de filtros (ver `AUDIO-QUALITY-PLAN.md` §4.1/§4.7/§4.8).
+#### E. Crossfade — **sobreposição verdadeira consolidada**
+- **Estado:** no Android, o `CrossfadePlayer` é o motor por omissão: dois `ExoPlayer`, pré-carga da faixa seguinte, sobreposição equal-power e handoff. A **duração** (`Off/2/4/6/8/12 s`) é a única definição; `true_crossfade` e o fade simples foram removidos na 0.1.49. Sem sobreposição em seek/manual/repeat-one. Se o segundo motor não estiver pronto, a transição é normal (sem fade); se o composto não inicializar, o serviço usa um motor único, também sem fade.
+- **Evidência:** `Crossfade.kt` (`TrueCrossfadeMachine`, `crossfadeDelayMs`); `PlaybackQueue.kt` (`scheduleCrossfade`); `CrossfadePlayer.kt`; `AudioEffects.kt`; `PlaybackService.kt`; `AndroidPlayer.kt`/`MpvPlayer.kt` (sem `setFade`); testes `CrossfadeTest`, `TrueCrossfadeTest` e `CrossfadeUiStateTest`.
+- **Visibilidade (0.1.49):** compacta — card XF + “Crossfade · N s” no leitor, badge no mini-player, marcadores na fila e subtítulo/artwork `Crossfade: A → B`/`XF` na notificação e Android Auto. A metadata é publicada no início da sobreposição e limpa no handoff/cancelamento. Ver `CROSSFADE-VISIBILITY.md`.
+- **Pendente:** validar áudio em dispositivo (saída física, Bluetooth/headset, Android Auto, latência/handoff) e a metadata/artwork no Auto (DHU/head-unit). No desktop a sobreposição continua indisponível (dois motores ou `AudioProcessor`).
 - **Esforço restante:** M (validação e decisão de default).
 
 #### F. Normalização de volume / ReplayGain — **implementado**
@@ -111,12 +110,12 @@ Faltam, por ordem de valor:
 ## 4. Validação em falta (não são features)
 
 - **Áudio físico em Android:** a verificação existente usou saída de áudio desativada (`docs/verification.md:68-69`).
-- **Android Auto:** validar em head-unit/emulador oficial, incluindo voz, notificações, capas e a metadata/artwork `Crossfade: A → B` / `XF` da Fase 2 (DHU + `adb logcat`).
+- **Android Auto:** validar em head-unit/emulador oficial, incluindo voz, notificações, capas e a metadata/artwork `Crossfade: A → B` / `XF` (DHU + `adb logcat`).
 - **Bluetooth/headset/noisy:** desligar auriculares, ducking, foco perdido/recuperado.
 - **OEM/background:** restrições de foreground service em fabricantes agressivos.
 - **Desktop:** som físico/drivers, suspend/resume, macOS/Windows; notarização/Authenticode continuam pendentes.
 - **Servidor:** streaming autenticado sob carga, Range/206/416 e cancelamento.
-- **Quando implementados:** gapless, equalizador, crossfade (fade e crossfade verdadeiro beta) e visibilidade/metadata da Fase 2 em dispositivo real (não só testes).
+- **Quando implementados:** gapless, equalizador, crossfade verdadeiro e visibilidade/metadata em dispositivo real (não só testes).
 
 ---
 
@@ -125,7 +124,7 @@ Faltam, por ordem de valor:
 1. **P1.A** retoma de fila/posição (maior valor multi-dispositivo).
 2. **P1.B** fila editável (UI + `move` + Desfazer).
 3. **P1.C** sleep timer avançado (pequeno, alto valor noturno).
-4. **P2.D** gapless (verificar/garantir). **P2.E** crossfade verdadeiro já implementado em beta na 0.1.47 (flag `true_crossfade`, desligada) e visibilidade Fase 1+2 na 0.1.48; falta validação em dispositivo/Auto (DHU) e decisão de default-on. Equalizador e ReplayGain já implementados na 0.1.46.
+4. **P2.D** gapless (verificar/garantir). **P2.E** crossfade verdadeiro consolidado na 0.1.49 (Android, duração como único controlo, sem fade) e visibilidade compacta; falta validação em dispositivo/Auto (DHU). Equalizador e ReplayGain já implementados na 0.1.46.
 5. **P3** widgets, letras, LAN, servidor Wave 2, desktop packaging.
 6. **Matriz de validação** em paralelo com cada entrega.
 

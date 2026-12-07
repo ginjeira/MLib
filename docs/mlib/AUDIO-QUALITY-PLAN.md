@@ -1,33 +1,33 @@
 # MLib — Qualidade de reprodução: plano de áudio
 
-**Data:** 07-12-2026 (atualizado com a 0.1.48)
+**Data:** 07-12-2026 (atualizado com a 0.1.49)
 **Âmbito:** definições partilhadas, equalizador local (Android e desktop), normalização
-(ReplayGain) e crossfade. Sem alterações ao formato de sync nem à versão da aplicação.
+(ReplayGain) e crossfade. Sem alterações ao formato de sync.
 
 > Este documento complementa `docs/mlib/AUDIO-GAPS.md`. O equalizador, a normalização
-> (ReplayGain) e a transição com fade (ponto 5) estão implementados. O crossfade com
-> sobreposição real está implementado em **beta** atrás da flag local `true_crossfade`
-> (desligada por omissão) e usa dois motores (`CrossfadePlayer`); falta validação de áudio
-> em dispositivo. A **visibilidade do crossfade (Fase 1+2)** está implementada na 0.1.48:
-> cartão A/B no player, badge no mini-player, marcadores na fila, modo/envelope nas Definições
-> e subtítulo/artwork na notificação e Android Auto. O Android Auto/DHU continua por validar;
-> a metadata é publicada no início do fade e limpa no handoff.
+> (ReplayGain) e o crossfade verdadeiro (Android) estão implementados. O crossfade foi
+> consolidado na 0.1.49: a **duração** (Off/2/4/6/8/12 s) é a única definição, o interruptor
+> beta `true_crossfade` e o fade simples foram removidos, e o player composto
+> (`CrossfadePlayer`) é o motor Android por omissão. Se o composto não inicializar, a
+> reprodução continua num motor único com transição normal (sem fade). A visibilidade é
+> compacta: XF + “Crossfade · N s”; a metadata na notificação/Auto mantém
+> `Crossfade: A → B` e o badge XF. A validação Android Auto/DHU continua pendente.
 
 ## Estado dos pontos
 
 | Ponto | Funcionalidade | Estado |
 |---|---|---|
-| **5** | Crossfade / transição com fade | **IMPLEMENTADO**: fade-out/in por omissão + crossfade verdadeiro/sobreposto em **beta** (flag `true_crossfade`, desligada) |
-| **5a** | Visibilidade do crossfade | **IMPLEMENTADO** (Fase 1+2, 0.1.48); validação Android Auto/DHU pendente |
+| **5** | Crossfade verdadeiro (sobreposição) | **IMPLEMENTADO**: Android, dois motores, duração Off/2/4/6/8/12 s; sem fade simples |
+| **5a** | Visibilidade do crossfade | **IMPLEMENTADO** (compacta, 0.1.49); validação Android Auto/DHU pendente |
 | **6** | Normalização de volume / ReplayGain | **IMPLEMENTADO** |
 | **7** | Equalizador com presets e reset | **IMPLEMENTADO** |
 
 Limites registados nesta entrega: o parser cobre ID3v2 (MP3) e Vorbis comment (FLAC) e **não
 suporta MP4/OGG**; o ganho é limitado pelo pico para evitar clipping; **repeat-one não faz
-fade**; todas as definições são **locais por dispositivo** (fora de `LibrarySync.settings`);
-e o crossfade verdadeiro está em **beta**, desligado por omissão, e ainda **não foi validado
-com áudio em dispositivo**. A visibilidade do crossfade é publicada no início do fade e limpa
-no handoff; superfícies que ignoram atualizações de metadata a meio da reprodução podem não
+crossfade**; todas as definições são **locais por dispositivo** (fora de `LibrarySync.settings`);
+o crossfade verdadeiro é **Android-only** e ainda **não foi validado com áudio em
+dispositivo**. A metadata de visibilidade é publicada no início da sobreposição e limpa no
+handoff; superfícies que ignoram atualizações de metadata a meio da reprodução podem não
 acompanhar o progresso, e o Android Auto carece de validação em DHU/head-unit.
 
 
@@ -43,8 +43,8 @@ acompanhar o progresso, e o Android Auto carece de validação em DHU/head-unit.
   de posição, etc.).
 - Velocidade, ordem/repetição, fila e posição são locais por dispositivo.
 - O equalizador e a normalização de volume (ReplayGain) são efeitos locais por dispositivo;
-  a transição com fade (ponto 5) e o crossfade verdadeiro (beta) também são locais. Este
-  último usa dois motores (`CrossfadePlayer`) e fica atrás da flag `true_crossfade`.
+  o crossfade verdadeiro também é local. Usa dois motores (`CrossfadePlayer`) no Android e
+  é escolhido por omissão no arranque do serviço.
 
 ---
 
@@ -211,44 +211,28 @@ mantém-se.
 
 ---
 
-## 4. Implementado — Ponto 5: transição com fade e crossfade verdadeiro (beta)
+## 4. Implementado — Ponto 5: crossfade verdadeiro (consolidado)
 
-**Objetivo:** transição suave entre faixas.
+**Objetivo:** sobrepor o fim de uma faixa com o início da seguinte, sem fade sintético.
 
-**Estado:** implementado como **fade-out no fim da faixa atual + fade-in no início da faixa
-automática seguinte**. **Não é um crossfade com sobreposição:** há um pequeno silêncio entre
-as duas faixas. A UI e este documento apresentam a definição como “transição com fade”.
+**Estado:** o Android usa o `CrossfadePlayer` (dois `ExoPlayer`) por omissão. O desktop não
+suporta sobreposição e mantém a transição normal; não existe caminho de fade-out/fade-in.
 
-### 4.1 Limite técnico e evolução
+### 4.1 Limite técnico e política
 
-Um único `ExoPlayer` reproduz um item de cada vez, por isso o fade-out/in simples não
-sobrepõe áudio. O crossfade com sobreposição real exige duas instâncias de motor (duas saídas
-decodificadas) ou um `AudioProcessor` personalizado que misture duas streams. A 0.1.47
-resolve isto **no Android** com o `CrossfadePlayer`, um player composto por dois `ExoPlayer`
-(ver §4.7). O desktop continua a usar apenas o fade simples; o crossfade verdadeiro está
-limitado ao Android nesta entrega.
+Um único `ExoPlayer` reproduz um item de cada vez. A sobreposição real exige dois motores; o
+`CrossfadePlayer` mantém `anterior + atual` no motor ativo e pré-carrega `next` no motor
+inativo. Se o segundo motor não estiver pronto, a sobreposição é ignorada e o motor ativo
+avança normalmente — **não há fade**. Se a inicialização do composto falhar, o serviço usa um
+motor único com a transição normal.
 
-### 4.2 Política e temporização
+### 4.2 Configuração
 
-- **Valores permitidos:** `0`, `2`, `4`, `6`, `8`, `12` segundos. `0` (omissão) desliga a
-  transição. Qualquer valor persistido inválido é normalizado para o mais próximo, com
-  empate a resolver para o menor; negativos passam a `0`.
-- **Fade-out:** quando a duração é conhecida, a fila agenda o início em
-  `(restante em tempo de media / velocidade) - duração do fade` e reduz o volume de `1` para
-  `0` em passos de `50 ms`. Faixas já dentro da janela do fade (por exemplo após um seek) não
-  recebem um segundo fade.
-- **Fade-in:** numa transição automática, o volume começa em `0` e sobe para `1` ao longo da
-  duração configurada, também em passos de `50 ms`.
-- **Repeat-one:** **não há fade**. O reinício de `REPEAT_MODE_ONE` é tratado como uma
-  transição `REPEAT`, não automática, e restaura o volume a `1`; repetir a mesma faixa com
-  um dip de volume quebraria o loop e o gapless.
-- **Cancelamento e reposição de `fade = 1`:** seek, seleção manual, próxima/anterior,
-  pausa, stop, `clear()`, `start()`, mudança de ordem/repetição, limpeza de cache e
-  `close()`. Alterar `crossfadeSeconds` também cancela qualquer fade ativo.
-- **Volume do utilizador:** o fade multiplica o volume base (`base * fade`); o volume base
-  guardado e devolvido por `Player.volume` nunca é alterado. `setFade(1)` restaura o som
-  normal sem tocar no volume persistido.
-- **Não altera** ids, ordem, janela da fila nem o formato de sync.
+- **Duração é o único controlo:** `0`, `2`, `4`, `6`, `8`, `12` segundos. `0` (omissão)
+  desliga. Valores inválidos são normalizados para o mais próximo; negativos passam a `0`.
+- Ajuda: sobrepõe o fim de uma faixa com o início da seguinte; Off desliga.
+- Não há toggle `true_crossfade` nem reinício necessário para ativar/alterar a duração.
+- O desktop mostra a linha anotada **“Android only”** e não oferece fade.
 
 ### 4.3 Modelo puro e API
 
@@ -256,32 +240,26 @@ limitado ao Android nesta entrega.
 
 - `ALLOWED_CROSSFADE_SECONDS = [0, 2, 4, 6, 8, 12]` e `CROSSFADE_STEP_MS = 50`.
 - `allowedCrossfadeSeconds(seconds: Int): Int` normaliza para o conjunto permitido.
-- `fadeFactor(step, steps, from, to): Float` devolve o envelope linear `0..1`, com passos e
-  extremos limitados.
-- `fadeOutDelayMs(durationMs, positionMs, speed, fadeMs): Long` calcula o atraso em tempo de
-  relógio, incluindo a velocidade de reprodução.
-- `shouldFadeTransition(crossfadeSeconds, repeatMode, reason): Boolean` codifica a política:
-  só transições `MEDIA_ITEM_TRANSITION_REASON_AUTO`, com fade ligado e sem repeat-one.
+- `crossfadeDelayMs(durationMs, positionMs, speed, fadeMs): Long` agenda o início da
+  sobreposição em tempo de relógio.
+- `trueCrossfadeFadeMs(...)` limita a duração ao tempo restante; `shouldPreloadNext(...)`
+  decide a pré-carga; `TrueCrossfadeMachine` produz o envelope equal-power e o handoff.
+- `Player.kt` expõe apenas `supportsTrueCrossfade`, `beginCrossfade(fadeMs)` e
+  `cancelCrossfade()`; `setFade`/`setCrossfade` foram removidos.
 
-`Player.kt` ganhou `setFade(factor: Float)` e `setCrossfade(seconds: Int)` como métodos por
-omissão, para que motores e fakes continuem a compilar.
-
-- **Android** (`AndroidPlayer.kt`): separa `baseVolume` de `fadeFactor`; `volume` devolve e
-  guarda apenas a base e o motor recebe `base * fade`. `setFade` limita a `0..1`, aplica o
-  valor combinado e ignora chamadas depois de `release()`. `setCrossfade` guarda a duração.
-- **Desktop** (`MpvPlayer.kt`): mesma separação; o mpv recebe
-  `volume = base * fade * 100`, o valor persistido continua a ser a base. `setFade` não
-  persiste nem emite eventos; `setCrossfade` guarda a duração.
-- **Fila** (`PlaybackQueue.kt`): observa `app.crossfadeSeconds`, aplica
-  `exo.setCrossfade(...)`, agenda os fades no `scope` existente e cancela os jobs em
-  `close()`. Nenhum id/ordem/janela é alterado.
+`PlaybackQueue.kt` agenda a chamada a `beginCrossfade` apenas quando a duração é positiva e o
+motor suporta sobreposição; caso contrário não faz nada. `AndroidPlayer`/`MpvPlayer` deixaram
+de ter `fadeFactor` e do volume `base * fade` (o volume é apenas o do utilizador).
 
 ### 4.4 Interface
 
-`SettingsSheet.kt`, secção **“Qualidade de reprodução”**: nova linha “Crossfade” mostra o
-valor atual e abre um diálogo com `Desligado / 2 / 4 / 6 / 8 / 12 s`. O texto de ajuda diz
-explicitamente que é um fade-out/in entre faixas automáticas e **não** um crossfade
-sobreposto. As strings EN/PT têm as mesmas chaves e o mesmo placeholder `%1$d`.
+`SettingsSheet.kt`, secção **“Qualidade de reprodução”**: linha “Crossfade” com o valor
+(Off ou `N s`) e diálogo com `Desligado / 2 / 4 / 6 / 8 / 12 s`. Não há interruptor beta nem
+resumo de modo/envelope.
+
+O cartão do leitor completo é compacto: badge **XF**, “Crossfade · N s” e, durante a
+sobreposição, uma linha opcional `A → B`; sem barras A/B, timeline ou ganhos. O mini-player e
+a fila mantêm apenas indicadores XF/entrada/saída.
 
 ### 4.5 Chaves de definições
 
@@ -289,82 +267,39 @@ sobreposto. As strings EN/PT têm as mesmas chaves e o mesmo placeholder `%1$d`.
 |---|---|---|---|
 | `crossfade_seconds` | int | local | Omissão `0`; permitidos `0, 2, 4, 6, 8, 12`; fora de `LibrarySync.settings`; não sincronizado. |
 
-### 4.6 Riscos e follow-up
+`true_crossfade` foi removida das preferências, da UI, das strings e dos testes.
 
-- A transição não sobrepõe áudio; entre o fim de uma faixa e o início da seguinte existe um
-  pequeno silêncio. Isto é uma limitação assumida desta entrega.
-- O fade é aplicado por cima do volume do utilizador; mute e volume manual continuam a
-  funcionar sobre o volume base.
-- Interação com gapless, velocidade de reprodução, retoma de posição e sleep timer foi
-  considerada: a velocidade entra no cálculo do atraso e qualquer seek/pausa cancela o fade.
-- **Follow-up para crossfade verdadeiro:** implementado no Android em 0.1.47 como beta
-  (`CrossfadePlayer`, §4.7), atrás da flag `true_crossfade`; falta validação de áudio em
-  dispositivo e a decisão de o tornar por omissão. No desktop continua a ser follow-up
-  (duas instâncias de motor ou um grafo de filtros que misture as duas streams).
+### 4.6 `CrossfadePlayer` (Android)
 
-### 4.7 Implementado (beta) — crossfade verdadeiro: `CrossfadePlayer`
+- **Player composto.** Estende `ForwardingSimpleBasePlayer` e possui `engineA`/`engineB`. A
+  linha lógica exposta à `MediaSession` é `anterior, atual, next`; o item lógico mantém-se na
+  faixa de saída até ao handoff.
+- **Handoff.** Os ganhos `outgoing`/`incoming` são aplicados por motor; no fim, o player
+  lógico passa para o motor de entrada uma única vez. Repeat-one desativa a sobreposição.
+- **Efeitos por motor.** `AudioEffects.kt` cria equalizador e `LoudnessEnhancer` por motor;
+  EQ e normalização continuam a funcionar no composto e no motor único de emergência.
+- **Sem segundo motor.** `beginCrossfade` devolve `false`, acrescenta `next` ao motor ativo e
+  regista a decisão; o auto-avanço normal continua, sem fade.
+- **Testes.** `TrueCrossfadeTest` cobre pré-carga, velocidade, ausência de `next`, motor de
+  entrada pronto, repeat-one, rampa equal-power, handoff único, cancelamento e faixas curtas.
 
-**Estado:** implementado no Android em **0.1.47** como **beta**, atrás da flag local
-`true_crossfade` (desligada por omissão). O desktop mantém o fade simples.
+### 4.7 Visibilidade (Fase 1+2, consolidada)
 
-- **Player composto.** `app/src/main/java/app/spotygram/CrossfadePlayer.kt` estende
-  `ForwardingSimpleBasePlayer` e possui dois `ExoPlayer` (`engineA`/`engineB`). O motor ativo
-  mantém `anterior + atual`; o motor inativo pré-carrega `next` (nunca o ativo, para não
-  avançar sozinho e tocar a dobrar durante a sobreposição). A linha lógica exposta à
-  `MediaSession` é sintetizada como `anterior, atual, next`, e o item atual lógico mantém-se
-  na faixa de saída até ao handoff.
-- **Pré-carregamento e janela.** A máquina pura `TrueCrossfadeMachine`
-  (`shared/.../Crossfade.kt`) decide quando pré-carregar e quando iniciar a sobreposição a
-  partir de timestamps reais, da duração, do tempo restante e da velocidade de reprodução.
-  Faixas curtas nunca fazem fade mais longo do que o tempo disponível; velocidade inválida ou
-  zero recai em `1×`.
-- **Handoff.** Durante a sobreposição, os ganhos `outgoing`/`incoming` são aplicados por
-  motor (`CrossfadeGains`); no fim, o player lógico passa para o motor de entrada uma única
-  vez (handoff exato), sem repetir a faixa nem duplicar áudio. Repeat-one desativa a
-  sobreposição.
-- **Efeitos por motor.** `AudioEffects.kt` cria equalizador e `LoudnessEnhancer` por
-  `ExoPlayer`; o composto tem duas instâncias (uma por motor), enquanto o serviço de motor
-  único mantém exatamente uma, preservando o comportamento 0.1.46.
-- **Fallback.** Se o motor de entrada não estiver pronto, `beginCrossfade` devolve `false`
-  depois de acrescentar `next` ao motor ativo; a fila continua com o fade-out/in e o
-  auto-avanço de motor único. Nunca há silêncio forçado nem perda da faixa seguinte.
-- **Flag e arranque.** `true_crossfade` é uma preferência local (fora de
-  `LibrarySync.settings`). `PlaybackService.onCreate` escolhe `CrossfadePlayer` ou o motor
-  único conforme `app.trueCrossfade.value`, lida no arranque — por isso **pode ser necessário
-  reiniciar o serviço depois de ativar a opção**. A UI expõe o interruptor “Crossfade
-  verdadeiro” em Definições → Qualidade de reprodução.
-- **Testes.** `desktop/src/test/kotlin/app/spotygram/TrueCrossfadeTest.kt` cobre a máquina
-  pura (11 testes): janela de pré-carga, velocidade, ausência de `next`, motor de entrada
-  pronto, repeat-one, rampa equal-power com handoff único, cancelamento, faixas curtas,
-  velocidade que encurta a janela, velocidade zero/inválida e fase de pré-roll.
-- **Validação pendente.** Ainda **não há validação de áudio em dispositivo** (saída física,
-  Bluetooth/headset, Android Auto, latência e sincronização audível) nem validação da
-  metadata no Android Auto/DHU. Até essa validação e a decisão de default-on, a flag fica
-  desligada por omissão.
+- **Estado único.** `CrossfadeUiState` transporta fase, progresso, ganhos, títulos, artwork,
+  ids e `startedAtMs`; o `CrossfadePlayer` publica-o via `SpotygramApp.crossfadeState`.
+- **UI compacta.** `CrossfadeCard` mostra XF + “Crossfade · N s” e os títulos; o mini-player
+  usa `CrossfadeMiniBadge`; a fila marca entrada/preparação/saída. Não há gráficos.
+- **Notificação/Auto.** No início da sobreposição publica-se `Crossfade: A → B` no
+  subtítulo/artista e uma arte gerada com badge **XF**; tudo é limpo no handoff/cancelamento.
+  O título e a barra de progresso reais são mantidos; não há progresso falso.
 
-### 4.8 Implementado (0.1.48) — visibilidade do crossfade (Fase 1+2)
+### 4.8 Validação e riscos
 
-**Estado:** Fase 1+2 implementadas. O crossfade verdadeiro continua em **beta**, com a flag
-`true_crossfade` desligada por omissão e recuo para o fade simples.
-
-- **Estado único.** `CrossfadeUiState` (`shared/.../CrossfadeUiState.kt`) transporta fase,
-  progresso, ganhos A/B, títulos, artwork, ids, `fallback` e `startedAtMs`; o
-  `CrossfadePlayer` publica-o via `SpotygramApp.crossfadeState`. A UI anima a partir dos
-  timestamps, sem ticks de alta frequência no serviço.
-- **Fase 1 — UI rica.** `CrossfadeCard` no player completo mostra A/B, ganhos, timeline,
-  contagem e etiquetas; `CrossfadeMiniBadge` aparece no mini-player; `QueueCrossfadeStatus`
-  marca as faixas de entrada/saída/preparação na fila; as Definições mostram o modo efetivo
-  (Off/Fade/Crossfade verdadeiro/Fallback) e uma pré-visualização do envelope. A UI é
-  partilhada com o desktop, que usa o fade simples.
-- **Fase 2 — notificação/Auto.** No início do fade, a notificação e o Android Auto recebem
-  `Crossfade: A → B` ou `Fade: A → B` no subtítulo/artista e uma arte gerada com badge
-  `XF`/`FADE` (`CrossfadeArtwork`). O título e a barra de progresso reais são mantidos; não
-  há layout personalizado nem progresso falso. A metadata é limpa no handoff. Os logs usam
-  `MLibCrossfade`.
-- **Limite e validação pendente.** A metadata só é publicada no **início** e limpa no
-  **handoff**; superfícies que ignorem atualizações a meio da reprodução podem mostrar o
-  badge apenas no arranque da transição. Falta validar em Android Auto (DHU/head-unit) e em
-  dispositivo antes de considerar o comportamento fechado.
+- **Pendente:** validar áudio em dispositivo (saída física, Bluetooth/headset, Android Auto,
+  latência/handoff) e a metadata/artwork no Android Auto/DHU.
+- Se a metadata for ignorada a meio da reprodução, o badge pode aparecer apenas no início da
+  transição; a barra de progresso mantém a posição real.
+- O composto falhar não pode quebrar reprodução: o motor único de emergência não aplica fade.
 
 ---
 
@@ -374,11 +309,8 @@ sobreposto. As strings EN/PT têm as mesmas chaves e o mesmo placeholder `%1$d`.
    headset, Android Auto), incluindo faixas com peaks muito altos e sessões inválidas.
 2. Confirmar em desktop que o libmpv/FFmpeg empacotado aplica `replaygain` em MP3/FLAC e que
    a ausência de tags não altera o volume.
-3. Validar o crossfade verdadeiro (`CrossfadePlayer`, flag `true_crossfade`) em dispositivo
-   real — saída física, Bluetooth/headset, Android Auto, latência e handoff — e decidir se
-   passa a default-on; no desktop, avaliar dois motores/`AudioProcessor` para sobreposição.
-4. Validar a metadata/artwork da Fase 2 em Android Auto (DHU/head-unit) e confirmar que o
-   subtítulo/badge aparece no início da transição e é limpo no handoff, sem progresso falso.
-5. Manter todas estas chaves fora de `LibrarySync.settings`; não alterar a versão nem o
-   formato de sync.
-
+3. Validar o crossfade verdadeiro em dispositivo real — saída física, Bluetooth/headset,
+   Android Auto, latência e handoff.
+4. Validar a metadata/artwork no Android Auto (DHU/head-unit) e confirmar que o
+   subtítulo/badge aparece no início da transição e é limpo no handoff.
+5. Manter todas estas chaves fora de `LibrarySync.settings`; não alterar o formato de sync.

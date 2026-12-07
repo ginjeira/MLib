@@ -18,33 +18,32 @@ class CrossfadeUiStateTest {
     }
 
     @Test
-    fun effectiveModeDistinguishesFadeCrossfadeAndFallback() {
-        assertEquals(CrossfadeMode.OFF, effectiveCrossfadeMode(0, trueCrossfade = true, supportsTrueCrossfade = true))
-        assertEquals(CrossfadeMode.OFF, effectiveCrossfadeMode(-4, trueCrossfade = false, supportsTrueCrossfade = true))
-        assertEquals(CrossfadeMode.FADE, effectiveCrossfadeMode(4, trueCrossfade = false, supportsTrueCrossfade = true))
-        assertEquals(CrossfadeMode.FADE, effectiveCrossfadeMode(4, trueCrossfade = false, supportsTrueCrossfade = false))
-        assertEquals(CrossfadeMode.CROSSFADE, effectiveCrossfadeMode(4, trueCrossfade = true, supportsTrueCrossfade = true))
-        assertEquals(CrossfadeMode.FALLBACK, effectiveCrossfadeMode(4, trueCrossfade = true, supportsTrueCrossfade = false))
+    fun effectiveModeIsDurationOnly() {
+        assertEquals(CrossfadeMode.OFF, effectiveCrossfadeMode(0, supportsTrueCrossfade = true))
+        assertEquals(CrossfadeMode.OFF, effectiveCrossfadeMode(-4, supportsTrueCrossfade = true))
+        assertEquals(CrossfadeMode.CROSSFADE, effectiveCrossfadeMode(4, supportsTrueCrossfade = true))
+        assertEquals(CrossfadeMode.OFF, effectiveCrossfadeMode(4, supportsTrueCrossfade = false))
         // Normalises to an allowed duration before deciding.
-        assertEquals(CrossfadeMode.FADE, effectiveCrossfadeMode(3, trueCrossfade = false, supportsTrueCrossfade = false))
+        assertEquals(CrossfadeMode.CROSSFADE, effectiveCrossfadeMode(3, supportsTrueCrossfade = true))
+        assertEquals(CrossfadeMode.OFF, effectiveCrossfadeMode(3, supportsTrueCrossfade = false))
     }
 
     @Test
     fun displayModeFollowsThePublishedSnapshot() {
-        val simple = CrossfadeUiState(active = true, phase = CrossfadePhase.CROSSFADING, progress = 0.5f)
-        assertEquals(CrossfadeMode.FADE, simple.displayMode())
-        assertEquals(CrossfadeBadge.FADE, simple.badge())
-
-        val overlap = simple.copy(trueCrossfade = true, fallback = false)
+        val overlap = CrossfadeUiState(active = true, phase = CrossfadePhase.CROSSFADING, progress = 0.5f)
         assertEquals(CrossfadeMode.CROSSFADE, overlap.displayMode())
         assertEquals(CrossfadeBadge.XF, overlap.badge())
-
-        val fallback = simple.copy(trueCrossfade = true, fallback = true)
-        assertEquals(CrossfadeMode.FALLBACK, fallback.displayMode())
-        assertEquals(CrossfadeBadge.FADE, fallback.badge())
-
-        assertFalse(simple.copy(active = false).visible)
         assertTrue(overlap.copy(phase = CrossfadePhase.PREROLL).visible)
+        assertFalse(overlap.copy(active = false).visible)
+        assertEquals(CrossfadeMode.OFF, overlap.copy(active = false).displayMode())
+    }
+
+    @Test
+    fun compactDurationUsesLiveOverlapThenConfiguredValue() {
+        val live = CrossfadeUiState(active = true, phase = CrossfadePhase.CROSSFADING, fadeMs = 4_000)
+        assertEquals(4, crossfadeDisplaySeconds(live, configuredSeconds = 8))
+        assertEquals(8, crossfadeDisplaySeconds(CrossfadeUiState.IDLE, configuredSeconds = 8))
+        assertEquals(0, crossfadeDisplaySeconds(CrossfadeUiState.IDLE, configuredSeconds = 0))
     }
 
     @Test
@@ -65,25 +64,6 @@ class CrossfadeUiStateTest {
         assertEquals(1f, state.safeProgress, 0f)
         assertEquals(0f, state.safeOutgoingGain, 0f)
         assertEquals(1f, state.safeIncomingGain, 0f)
-    }
-
-    @Test
-    fun simpleFadeNeverOverlapsTheEngines() {
-        val start = simpleFadeGains(0f, incoming = false)
-        assertEquals(1f, start.outgoing, 0f)
-        assertEquals(0f, start.incoming, 0f)
-
-        val endOut = simpleFadeGains(1f, incoming = false)
-        assertEquals(0f, endOut.outgoing, 0f)
-        assertEquals(0f, endOut.incoming, 0f)
-
-        val startIn = simpleFadeGains(0f, incoming = true)
-        assertEquals(0f, startIn.outgoing, 0f)
-        assertEquals(0f, startIn.incoming, 0f)
-
-        val endIn = simpleFadeGains(1f, incoming = true)
-        assertEquals(0f, endIn.outgoing, 0f)
-        assertEquals(1f, endIn.incoming, 0f)
     }
 
     @Test
@@ -108,26 +88,20 @@ class CrossfadeUiStateTest {
     }
 
     @Test
-    fun metadataModeFollowsTheActualTransition() {
-        assertEquals(CrossfadeMetadataMode.NONE, crossfadeMetadataMode(active = false, fallback = false))
-        assertEquals(CrossfadeMetadataMode.NONE, crossfadeMetadataMode(active = false, fallback = true))
-        assertEquals(CrossfadeMetadataMode.CROSSFADE, crossfadeMetadataMode(active = true, fallback = false))
-        assertEquals(CrossfadeMetadataMode.FADE, crossfadeMetadataMode(active = true, fallback = true))
+    fun metadataModeOnlyDescribesATrueOverlap() {
+        assertEquals(CrossfadeMetadataMode.NONE, crossfadeMetadataMode(active = false))
+        assertEquals(CrossfadeMetadataMode.CROSSFADE, crossfadeMetadataMode(active = true))
         assertNull(CrossfadeMetadataMode.NONE.labelRes())
         assertNull(CrossfadeMetadataMode.NONE.badgeRes())
         assertEquals(R.string.crossfade_metadata_crossfade, CrossfadeMetadataMode.CROSSFADE.labelRes())
-        assertEquals(R.string.crossfade_metadata_fade, CrossfadeMetadataMode.FADE.labelRes())
         assertEquals(R.string.crossfade_badge_xf, CrossfadeMetadataMode.CROSSFADE.badgeRes())
-        assertEquals(R.string.crossfade_badge_fade, CrossfadeMetadataMode.FADE.badgeRes())
     }
 
     @Test
     fun labelsSelectModeAndBadgeResources() {
         assertEquals(R.string.crossfade_off, crossfadeModeLabel(CrossfadeMode.OFF))
-        assertEquals(R.string.crossfade_mode_fade, crossfadeModeLabel(CrossfadeMode.FADE))
         assertEquals(R.string.crossfade_mode_crossfade, crossfadeModeLabel(CrossfadeMode.CROSSFADE))
-        assertEquals(R.string.crossfade_mode_fallback, crossfadeModeLabel(CrossfadeMode.FALLBACK))
         assertEquals(R.string.crossfade_badge_xf, crossfadeBadgeLabel(CrossfadeBadge.XF))
-        assertEquals(R.string.crossfade_badge_fade, crossfadeBadgeLabel(CrossfadeBadge.FADE))
+        assertEquals(R.string.crossfade_off, crossfadeBadgeLabel(CrossfadeBadge.NONE))
     }
 }

@@ -48,13 +48,9 @@ interface Player {
     fun setEqualizer(preset: String) {}
     fun setNormalization(enabled: Boolean, preampDb: Float) {}
     fun setTrackReplayGain(gainDb: Float?, peak: Float?) {}
-    /** Multiplies the user's base volume by a `0..1` fade factor. */
-    fun setFade(factor: Float) {}
-    /** Stores the local fade-transition duration in seconds; engines may ignore it. */
-    fun setCrossfade(seconds: Int) {}
-    /** True only for the dual-engine Android composite. Other engines keep the simple fade. */
+    /** True only for the dual-engine Android composite; other engines have no crossfade. */
     val supportsTrueCrossfade: Boolean get() = false
-    /** Starts an overlapping fade; returns false when the caller must use the simple fade. */
+    /** Starts an overlapping fade; returns false when no overlap is possible. */
     fun beginCrossfade(fadeMs: Long): Boolean = false
     fun cancelCrossfade() {}
     /** ReplayGain for the preloaded next track when a true crossfade is prepared. */
