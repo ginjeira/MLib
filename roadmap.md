@@ -7,14 +7,14 @@
 
 Este é o plano de execução corrente. O histórico detalhado permanece em `docs/mlib/ROADMAP.md`.
 
-## 0. Estado das versões 0.1.27 a 0.1.47
+## 0. Estado das versões 0.1.27 a 0.1.48
 
 Verificado em **05-12-2026, 22:30 UTC**.
 
 | Item | Estado |
 |---|---|
 | Última release pública | **v0.1.42** (publicada em 05-12-2026 20:13:09) |
-| Versão corrente (local, não publicada) | **v0.1.47** (crossfade verdadeiro/sobreposto em beta, flag local desligada por omissão; tag local, sem push/publicação) |
+| Versão corrente (local, não publicada) | **v0.1.48** (correção da verificação automática de updates e visibilidade do crossfade Fase 1+2; tag e publicação no passo de release) |
 | Versão anterior consolidada | **v0.1.43** (RC0–RC6 consolidadas; tag local) |
 | Tag `v0.1.27` | **Criada** (`fda3eb0`); build `45039489724` |
 | Tag `v0.1.28` | **Criada** (`6ccff1b`); build `45043559683` |
@@ -32,7 +32,7 @@ Verificado em **05-12-2026, 22:30 UTC**.
 | Tag `v0.1.40` | **Criada** (`41b950c`); build `47379064887` |
 | Tag `v0.1.41` | **Criada** (`a7d3b85`); build `47387165799` (attempt 2 após HTTP 429 do Maven Central) |
 | Tag `v0.1.42` | **Criada** (`836c79a`); build `47559324488` |
-| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035, 0.1.36 / 1036, 0.1.37 / 1037, 0.1.38 / 1038, 0.1.39 / 1039, 0.1.40 / 1040, 0.1.41 / 1041, 0.1.42 / 1042, 0.1.43 / 1043, 0.1.44 / 1044, 0.1.45 / 1045, 0.1.46 / 1046 e 0.1.47 / 1047 |
+| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035, 0.1.36 / 1036, 0.1.37 / 1037, 0.1.38 / 1038, 0.1.39 / 1039, 0.1.40 / 1040, 0.1.41 / 1041, 0.1.42 / 1042, 0.1.43 / 1043, 0.1.44 / 1044, 0.1.45 / 1045, 0.1.46 / 1046, 0.1.47 / 1047 e 0.1.48 / 1048 |
 | Assinatura | `6e8fc1d09b55e70c6183b8cbbebad96d935f01a24558af356b697a942541e200` |
 | Publicação automática | **Desativada**; cada versão é acordada com o owner |
 | Próxima versão | **A acordar**; Wave 1 do servidor em validação; **Google TV congelada** |
@@ -156,6 +156,7 @@ Verificado em **05-12-2026, 22:30 UTC**.
 - **0.1.45:** patch de UI pós-0.1.44 — separador Definições deixa de ficar escondido atrás da barra do now-playing (`embeddedInDock`), detalhe de artista passa a reservar `LocalDockInset + 24.dp` em vez de 120dp fixos, e a folha da fila de reprodução ganha padding inferior. Auditoria de insets registada em `docs/mlib/UI-INSET-AUDIT.md`; baseline CI verde (`ace0858`, run 47702602185).
 - **0.1.46:** qualidade de áudio local por dispositivo — secção “Qualidade de reprodução” com equalizador (`OFF/FLAT/ROCK/POP/JAZZ/BASS/VOCAL` e reposição; `Equalizer` no Android, filtro `af` no mpv), normalização/ReplayGain em MP3/FLAC com limitação por pico e pré-amplificação (`LoudnessEnhancer` no Android, `replaygain` no mpv) e transição com fade-out/in em faixas automáticas (`0/2/4/6/8/12 s`, explicitamente sem sobreposição). Chaves locais fora de `LibrarySync.settings`; crossfade sobreposto fica para a evolução com dois motores/`AudioProcessor`. Mantém as correções de inset da 0.1.45.
 - **0.1.47:** crossfade verdadeiro/sobreposto em beta — `CrossfadePlayer` composto por dois `ExoPlayer` com pré-carregamento, sobreposição e handoff, efeitos (EQ/normalização) por motor, e recuo para o fade simples quando o segundo motor não está disponível. Novo interruptor local `true_crossfade` (desligado por omissão) em Definições → Qualidade de reprodução; o serviço lê a flag no arranque. Mantém a 0.1.46; requer validação de áudio em dispositivo.
+- **0.1.48:** verificação automática de atualizações a cada 15 min (em vez de 24 h), com “Última verificação” nas Definições e verificação imediata ao ativar o interruptor; as verificações manuais continuam a ignorar a janela e o `Retry-After` é respeitado. Visibilidade do crossfade Fase 1+2: cartão A/B com ganhos, linha temporal e etiquetas no leitor completo, badge no mini-player, marcadores de entrada/saída na fila, modo efetivo e pré-visualização do envelope nas Definições; subtítulo `Crossfade: A → B` / `Fade: ...` e arte gerada com badge `XF`/`FADE` na notificação e no Android Auto. O crossfade verdadeiro continua em beta, desligado por omissão, com recuo para o fade simples; o Android Auto precisa de validação com DHU/dispositivo.
 
 ## 0.1 Entregue em `main` depois da tag `v0.1.26` (não publicado)
 

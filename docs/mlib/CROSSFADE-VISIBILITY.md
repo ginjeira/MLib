@@ -1,8 +1,21 @@
 # Crossfade — Visibilidade gráfica em todos os ambientes
 
 **Data:** 07-12-2026
-**Estado:** proposta (não implementado)
-**Contexto:** o crossfade verdadeiro (dois motores, sobreposição) funciona no Android; Android Auto ainda não foi validado.
+**Estado:** Fase 1+2 implementadas em 0.1.48; validação de Android Auto/DHU pendente.
+**Contexto:** o crossfade verdadeiro (dois motores, sobreposição) funciona no Android e a visibilidade Fase 1+2 está implementada. O Android Auto ainda não foi validado em DHU/dispositivo.
+
+---
+
+## 0. Estado de implementação (0.1.48)
+
+| Fase | Âmbito | Estado |
+|---|---|---|
+| **1** | `CrossfadeUiState` partilhado, cartão A/B no player completo, badge no mini-player, marcadores de entrada/saída na fila, modo efetivo e pré-visualização do envelope nas Definições, UI partilhada no desktop | **IMPLEMENTADO** |
+| **2** | Subtítulo `Crossfade: A → B` / `Fade: ...` e arte gerada com badge `XF`/`FADE` na notificação e Android Auto; atualização no início e no handoff; logs `MLibCrossfade`; sem layout de notificação personalizado nem progresso falso | **IMPLEMENTADO**; validação Auto/DHU pendente |
+
+**Limite conhecido:** o resumo de metadata é publicado **no início do fade** e limpo no handoff. Superfícies que ignoram atualizações de metadata a meio da reprodução podem mostrar o subtítulo/artwork apenas a partir do início da transição, sem acompanhar continuamente o progresso. A barra de progresso mantém a posição real da faixa ativa.
+
+**Beta:** o crossfade verdadeiro continua atrás da flag local `true_crossfade`, desligada por omissão, e recua para o fade simples. A validação de áudio/metadata em dispositivo e Android Auto (DHU/head-unit) continua pendente.
 
 ---
 
@@ -84,10 +97,10 @@ Cartão “Crossfade” no player:
 
 ### 4.4 Definições → Qualidade de reprodução
 
-- Pré-visualização estática do envelope (duração + toggle).
-- Estado efetivo: **Off / Fade / Crossfade verdadeiro / Fallback**.
-- Botão “Testar crossfade” (toca 2 tons/2 faixas curtas) para validar no dispositivo.
-- Nota de que o toggle verdadeiro exige reinício do serviço.
+- Pré-visualização estática do envelope (duração + toggle) — **implementado**.
+- Estado efetivo: **Off / Fade / Crossfade verdadeiro / Fallback** — **implementado**.
+- Botão “Testar crossfade” (toca 2 tons/2 faixas curtas) para validar no dispositivo — **não incluído nesta entrega**.
+- Nota de que o toggle verdadeiro exige reinício do serviço — **implementado**.
 
 ### 4.5 Notificação / lock screen
 
@@ -106,7 +119,7 @@ O template de media não permite gráficos. Soluções realistas:
 4. **Ação customizada (opcional):** “Crossfade” como ação de sessão; não é gráfica, mas dá acesso à info.
 5. **Sem animação:** atualizar só no início/fim, por segurança e para evitar churn.
 
-**Validação:** Android Auto Desktop Head Unit (DHU) + `adb logcat` + inspeção de `MediaMetadata`/`PlaybackState`. Confirmar se o Auto aceita atualizações de metadata durante a reprodução; se não, o artwork/badge só aparece no início da transição.
+**Implementação:** subtítulo e artwork com badge são publicados no início do fade e limpos no handoff; os logs usam a tag `MLibCrossfade`. **Validação pendente:** Android Auto Desktop Head Unit (DHU) + `adb logcat` + inspeção de `MediaMetadata`/`PlaybackState`. Confirmar se o Auto aceita atualizações de metadata durante a reprodução; se não, o artwork/badge só aparece no início da transição.
 
 ### 4.7 Desktop
 
@@ -128,7 +141,7 @@ O template de media não permite gráficos. Soluções realistas:
 ### 4.10 Diagnóstico (transversal)
 
 - Ecrã/log local “Crossfade trace”: fase, `A/B` gains, duração, fallback, motivo, timestamps.
-- Essencial para validar Auto e reportar problemas sem telemetria.
+- **Parcial:** existem logs `MLibCrossfade` para início/fim de metadata e handoff; não há ainda ecrã dedicado de trace. Essencial para validar Auto e reportar problemas sem telemetria.
 
 ---
 
@@ -152,9 +165,9 @@ B + artwork composto/animado no Auto, widget/quick settings, PWA.
 
 ## 6. Plano faseado
 
-1. **Fase 1 (estado + telemóvel):** `CrossfadeUiState`, player completo, mini-player, Definições (estado/preview), badge de fallback. Testes de UI/estado.
-2. **Fase 2 (notificação + Auto):** subtitle/badge, artwork composto, atualização só no início/fim; validação com DHU e logcat.
-3. **Fase 3 (fila + desktop + diagnóstico):** indicadores na fila, visualizador desktop, trace local.
+1. **Fase 1 — IMPLEMENTADO (0.1.48):** `CrossfadeUiState`, player completo, mini-player, fila, Definições (estado/preview), badge de fallback e UI partilhada no desktop. Testes de estado `CrossfadeUiStateTest`.
+2. **Fase 2 — IMPLEMENTADO (0.1.48):** subtitle/badge, artwork gerado, atualização só no início/fim, logs `MLibCrossfade`; **validação Auto/DHU e em dispositivo pendente**.
+3. **Fase 3 — PARCIAL:** a fila e o visualizador desktop foram entregues na Fase 1; falta o ecrã dedicado de trace/diagnóstico.
 4. **Fase 4 (opcional):** widgets/quick settings, PWA.
 
 **Critérios de aceitação:**
@@ -163,7 +176,7 @@ B + artwork composto/animado no Auto, widget/quick settings, PWA.
 - Nenhuma barra de progresso é falseada.
 - Sem atualizações de metadata em excesso; sem regressão de bateria.
 - Acessibilidade: texto, não só cor; respeitar reduzir movimento.
-- Testes: estado puro no shared; UI tests; validação manual em telemóvel, Auto (DHU/head-unit) e desktop.
+- Testes: estado puro no shared (`CrossfadeUiStateTest`); UI tests; validação manual em telemóvel, Auto (DHU/head-unit) e desktop. A validação Auto/DHU continua **pendente** nesta entrega.
 
 ---
 

@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026)
-**Versão:** 1.5 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026)
+**Versão:** 1.6 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -293,3 +293,19 @@ Achados de inset inferior descobertos na auditoria de UI (`docs/mlib/UI-INSET-AU
 **Racional beta/default-off (AUD-04):** o crossfade verdadeiro muda o motor de reprodução (dois `ExoPlayer`, efeitos por motor e handoff) e o CI só prova a compilação/lint e a máquina pura (`TrueCrossfadeTest`), não o áudio audível. Como ainda não há validação em dispositivo, a flag `true_crossfade` fica **desligada por omissão** e o caminho de motor único da 0.1.46 continua a ser o suportado; só passa a default-on após validação de áudio e decisão explícita.
 
 **Detalhe:** [`AUDIO-QUALITY-PLAN.md`](AUDIO-QUALITY-PLAN.md) (design e limites) e [`AUDIO-GAPS.md`](AUDIO-GAPS.md) (estado e pendentes).
+
+---
+
+## Atualizações e visibilidade do crossfade (0.1.48)
+
+**Data:** 07-12-2026.
+
+> **Natureza:** UPD-02 é uma correção de comportamento; CFV-01/CFV-02 são funcionalidades de visibilidade do crossfade. Usam `IMPLEMENTADO` para as distinguir dos achados de remediação `CORRIGIDO`. A validação de Android Auto/DHU continua pendente.
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| UPD-02 | Atualizações | IMPLEMENTADO | `AppUpdates.kt:22,31-50,90-93,110-136`; `UpdateControls.kt:128-146`; PR #14 | `UpdateThrottleTest` | O throttle silencioso de 24 h foi substituído por uma janela de sucesso de **15 min**; `UpdateState.lastChecked` e “Última verificação” aparecem nas Definições; ativar `automatic` força uma verificação imediata. As verificações manuais continuam a ignorar a janela e o `Retry-After` do GitHub é respeitado. |
+| CFV-01 | Crossfade — UI Fase 1 | IMPLEMENTADO | `CrossfadeUiState.kt`; `CrossfadeUi.kt`; `PlayerScreen.kt`; `SpotygramUI.kt`; `SettingsSheet.kt:910`; `PlaybackQueue.kt`; `CrossfadePlayer.kt`; PR #13 | `CrossfadeUiStateTest` | `CrossfadeUiState` partilhado; cartão A/B com ganhos, timeline e etiquetas no player completo; badge no mini-player; marcadores de entrada/saída na fila; modo efetivo e envelope nas Definições; UI partilhada no desktop. O crossfade verdadeiro continua default-off com fallback para fade. |
+| CFV-02 | Crossfade — notificação/Auto Fase 2 | IMPLEMENTADO | `CrossfadeMetadata.kt`; `CrossfadeArtwork.kt`; `CrossfadePlayer.kt`; `PlaybackService.kt`; PR #15 | `CrossfadeUiStateTest` | Subtítulo `Crossfade: A → B` / `Fade: ...` e arte gerada com badge `XF`/`FADE` no início do fade, limpos no handoff; logs `MLibCrossfade`; sem layout personalizado nem progresso falso. **Limite:** a metadata é publicada no início e não acompanha continuamente o progresso se a superfície ignorar atualizações a meio; **validação Android Auto/DHU e dispositivo pendente**. |
+
+**Detalhe:** [`CROSSFADE-VISIBILITY.md`](CROSSFADE-VISIBILITY.md) (Fase 1+2, limite de metadata e validação pendente).

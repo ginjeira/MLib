@@ -1,6 +1,6 @@
 # MLib — Qualidade de reprodução: plano de áudio
 
-**Data:** 06-12-2026
+**Data:** 07-12-2026 (atualizado com a 0.1.48)
 **Âmbito:** definições partilhadas, equalizador local (Android e desktop), normalização
 (ReplayGain) e crossfade. Sem alterações ao formato de sync nem à versão da aplicação.
 
@@ -8,13 +8,17 @@
 > (ReplayGain) e a transição com fade (ponto 5) estão implementados. O crossfade com
 > sobreposição real está implementado em **beta** atrás da flag local `true_crossfade`
 > (desligada por omissão) e usa dois motores (`CrossfadePlayer`); falta validação de áudio
-> em dispositivo.
+> em dispositivo. A **visibilidade do crossfade (Fase 1+2)** está implementada na 0.1.48:
+> cartão A/B no player, badge no mini-player, marcadores na fila, modo/envelope nas Definições
+> e subtítulo/artwork na notificação e Android Auto. O Android Auto/DHU continua por validar;
+> a metadata é publicada no início do fade e limpa no handoff.
 
 ## Estado dos pontos
 
 | Ponto | Funcionalidade | Estado |
 |---|---|---|
 | **5** | Crossfade / transição com fade | **IMPLEMENTADO**: fade-out/in por omissão + crossfade verdadeiro/sobreposto em **beta** (flag `true_crossfade`, desligada) |
+| **5a** | Visibilidade do crossfade | **IMPLEMENTADO** (Fase 1+2, 0.1.48); validação Android Auto/DHU pendente |
 | **6** | Normalização de volume / ReplayGain | **IMPLEMENTADO** |
 | **7** | Equalizador com presets e reset | **IMPLEMENTADO** |
 
@@ -22,7 +26,9 @@ Limites registados nesta entrega: o parser cobre ID3v2 (MP3) e Vorbis comment (F
 suporta MP4/OGG**; o ganho é limitado pelo pico para evitar clipping; **repeat-one não faz
 fade**; todas as definições são **locais por dispositivo** (fora de `LibrarySync.settings`);
 e o crossfade verdadeiro está em **beta**, desligado por omissão, e ainda **não foi validado
-com áudio em dispositivo**.
+com áudio em dispositivo**. A visibilidade do crossfade é publicada no início do fade e limpa
+no handoff; superfícies que ignoram atualizações de metadata a meio da reprodução podem não
+acompanhar o progresso, e o Android Auto carece de validação em DHU/head-unit.
 
 
 ---
@@ -332,8 +338,33 @@ sobreposto. As strings EN/PT têm as mesmas chaves e o mesmo placeholder `%1$d`.
   pronto, repeat-one, rampa equal-power com handoff único, cancelamento, faixas curtas,
   velocidade que encurta a janela, velocidade zero/inválida e fase de pré-roll.
 - **Validação pendente.** Ainda **não há validação de áudio em dispositivo** (saída física,
-  Bluetooth/headset, Android Auto, latência e sincronização audível). Até essa validação e a
-  decisão de default-on, a flag fica desligada por omissão.
+  Bluetooth/headset, Android Auto, latência e sincronização audível) nem validação da
+  metadata no Android Auto/DHU. Até essa validação e a decisão de default-on, a flag fica
+  desligada por omissão.
+
+### 4.8 Implementado (0.1.48) — visibilidade do crossfade (Fase 1+2)
+
+**Estado:** Fase 1+2 implementadas. O crossfade verdadeiro continua em **beta**, com a flag
+`true_crossfade` desligada por omissão e recuo para o fade simples.
+
+- **Estado único.** `CrossfadeUiState` (`shared/.../CrossfadeUiState.kt`) transporta fase,
+  progresso, ganhos A/B, títulos, artwork, ids, `fallback` e `startedAtMs`; o
+  `CrossfadePlayer` publica-o via `SpotygramApp.crossfadeState`. A UI anima a partir dos
+  timestamps, sem ticks de alta frequência no serviço.
+- **Fase 1 — UI rica.** `CrossfadeCard` no player completo mostra A/B, ganhos, timeline,
+  contagem e etiquetas; `CrossfadeMiniBadge` aparece no mini-player; `QueueCrossfadeStatus`
+  marca as faixas de entrada/saída/preparação na fila; as Definições mostram o modo efetivo
+  (Off/Fade/Crossfade verdadeiro/Fallback) e uma pré-visualização do envelope. A UI é
+  partilhada com o desktop, que usa o fade simples.
+- **Fase 2 — notificação/Auto.** No início do fade, a notificação e o Android Auto recebem
+  `Crossfade: A → B` ou `Fade: A → B` no subtítulo/artista e uma arte gerada com badge
+  `XF`/`FADE` (`CrossfadeArtwork`). O título e a barra de progresso reais são mantidos; não
+  há layout personalizado nem progresso falso. A metadata é limpa no handoff. Os logs usam
+  `MLibCrossfade`.
+- **Limite e validação pendente.** A metadata só é publicada no **início** e limpa no
+  **handoff**; superfícies que ignorem atualizações a meio da reprodução podem mostrar o
+  badge apenas no arranque da transição. Falta validar em Android Auto (DHU/head-unit) e em
+  dispositivo antes de considerar o comportamento fechado.
 
 ---
 
@@ -346,6 +377,8 @@ sobreposto. As strings EN/PT têm as mesmas chaves e o mesmo placeholder `%1$d`.
 3. Validar o crossfade verdadeiro (`CrossfadePlayer`, flag `true_crossfade`) em dispositivo
    real — saída física, Bluetooth/headset, Android Auto, latência e handoff — e decidir se
    passa a default-on; no desktop, avaliar dois motores/`AudioProcessor` para sobreposição.
-4. Manter todas estas chaves fora de `LibrarySync.settings`; não alterar a versão nem o
+4. Validar a metadata/artwork da Fase 2 em Android Auto (DHU/head-unit) e confirmar que o
+   subtítulo/badge aparece no início da transição e é limpo no handoff, sem progresso falso.
+5. Manter todas estas chaves fora de `LibrarySync.settings`; não alterar a versão nem o
    formato de sync.
 
