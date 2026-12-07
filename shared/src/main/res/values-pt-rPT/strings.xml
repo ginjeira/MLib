@@ -779,4 +779,18 @@
     <string name="move_playlist_down">Mover %1$s para baixo</string>
     <string name="drag_playlist">Arrastar %1$s</string>
     <string name="reorder_playlists">Reordenar playlists</string>
+    <string name="explore">Explorar</string>
+    <string name="decades">Décadas</string>
+    <string name="decade">Década</string>
+    <string name="genres">Géneros</string>
+    <string name="album">Álbum</string>
+    <string name="unknown_year">Ano desconhecido</string>
+    <string name="unknown_genre">Género desconhecido</string>
+    <string name="needs_metadata">Sem metadados</string>
+    <string name="all_genres">Todos os géneros</string>
+    <string name="all_artists">Todos os artistas</string>
+    <string name="all_albums">Todos os álbuns</string>
+    <string name="view_tracks">Ver todas as faixas</string>
+    <string name="edit_metadata">Editar metadados</string>
+    <string name="no_tracks">Sem faixas aqui.</string>
 </resources>
