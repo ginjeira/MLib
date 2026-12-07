@@ -1,5 +1,9 @@
 package app.spotygram
 
+import java.io.File
+import java.nio.file.Files
+import java.util.Locale
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -60,7 +64,7 @@ class LibrarySyncProtocolTest {
         assertEquals(2, LibrarySync.decode(packet).size)
     }
 
-    private fun trackDescriptor(art: String? = null) =
+    private fun trackDescriptor(art: String? = null, year: Int? = null, genre: String? = null) =
         JSONObject()
             .put("id", "123:456")
             .put("chat", 123L)
@@ -76,7 +80,11 @@ class LibrarySyncProtocolTest {
             .put("remote", "")
             .put("profile", 0L)
             .put("username", "")
-            .also { if (art != null) it.put("art", art) }
+            .also {
+                if (art != null) it.put("art", art)
+                if (year != null) it.put("year", year)
+                if (genre != null) it.put("genre", genre)
+            }
 
     @Test
     fun trackArtRoundTripsWithDataUrl() {
@@ -254,4 +262,218 @@ class LibrarySyncProtocolTest {
 
         assertTrue(deleted.removesIdentity())
     }
+
+    @Test
+    fun descriptorIncludesTrackYearAndGenre() = runBlocking {
+        val root = Files.createTempDirectory("mlib-protocol-descriptor").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            library.source(ChatChoice(1, "Source"), true)
+            val track =
+                Track(
+                    "1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1,
+                    year = 1999,
+                    genre = "Rock",
+                )
+            library.upsert(listOf(track))
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val descriptor = checkNotNull(library.sync.descriptor(db, track.id))
+                assertEquals(1999, descriptor.getInt("year"))
+                assertEquals("Rock", descriptor.getString("genre"))
+            }
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun peerMaterializesTrackYearAndGenre() = runBlocking {
+        val rootA = Files.createTempDirectory("mlib-protocol-facets-a").toFile()
+        val rootB = Files.createTempDirectory("mlib-protocol-facets-b").toFile()
+        val a = library(rootA)
+        val b = library(rootB)
+        try {
+            a.reload()
+            b.reload()
+            a.sync.bind(1L)
+            b.sync.bind(1L)
+            a.source(ChatChoice(1, "Source"), true)
+            b.source(ChatChoice(1, "Source"), true)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            a.upsert(listOf(track))
+            b.upsert(listOf(track))
+            a.reload()
+            b.reload()
+
+            a.updateTrackMetadata(track.id, 1985, "Rock")
+            b.sync.merge(a.sync.records())
+            b.reload()
+
+            val received = b.state.value.tracks.single { it.id == track.id }
+            assertEquals(1985, received.year)
+            assertEquals("Rock", received.genre)
+        } finally {
+            a.close()
+            b.close()
+            rootA.deleteRecursively()
+            rootB.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun blankTrackMetadataDoesNotErasePeerValue() = runBlocking {
+        val rootA = Files.createTempDirectory("mlib-protocol-blank-a").toFile()
+        val rootB = Files.createTempDirectory("mlib-protocol-blank-b").toFile()
+        val a = library(rootA)
+        val b = library(rootB)
+        try {
+            a.reload()
+            b.reload()
+            a.sync.bind(1L)
+            b.sync.bind(1L)
+            a.source(ChatChoice(1, "Source"), true)
+            b.source(ChatChoice(1, "Source"), true)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            a.upsert(listOf(track))
+            b.upsert(listOf(track))
+            a.reload()
+            b.reload()
+
+            a.updateTrackMetadata(track.id, 1999, "Rock")
+            b.sync.merge(a.sync.records())
+            b.reload()
+            b.updateTrackMetadata(track.id, 0, "")
+
+            a.sync.merge(b.sync.records())
+            a.reload()
+            val kept = a.state.value.tracks.single { it.id == track.id }
+            assertEquals(1999, kept.year)
+            assertEquals("Rock", kept.genre)
+        } finally {
+            a.close()
+            b.close()
+            rootA.deleteRecursively()
+            rootB.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun oldTrackPacketsWithoutFacetsDefaultToUnknown() = runBlocking {
+        val root = Files.createTempDirectory("mlib-protocol-old-facets").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            library.source(ChatChoice(123, "GinjMusic"), true)
+            val decoded =
+                LibrarySync.decode(
+                    JSONArray().put(row("track/123:456", 1, writerA, trackDescriptor()))
+                )
+            library.sync.merge(decoded)
+            library.reload()
+
+            val track = library.state.value.tracks.single { it.id == "123:456" }
+            assertEquals(0, track.year)
+            assertEquals("", track.genre)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun trackFacetFieldsRejectOutOfRangeValues() {
+        val badYear =
+            JSONArray().put(row("track/123:456", 1, writerA, trackDescriptor(year = 3001)))
+        assertTrue(runCatching { LibrarySync.decode(badYear) }.isFailure)
+        val longGenre =
+            JSONArray().put(row("track/123:456", 1, writerA, trackDescriptor(genre = "x".repeat(129))))
+        assertTrue(runCatching { LibrarySync.decode(longGenre) }.isFailure)
+    }
+}
+
+private class ProtocolTestPlatform(override val filesDir: File) : Platform {
+    override val cacheDir = File(filesDir, "cache").apply { mkdirs() }
+    override val fullOptics = true
+    override val deviceModel = "protocol-test"
+    override val systemVersion = "test"
+    override val locale = Locale.forLanguageTag("en-US")
+    override val releaseAbi = "x86_64"
+    override val wifi = true
+    override val tdlib = object : TdClient {
+        override fun createClientId() = 1
+        override fun send(client: Int, request: String) = Unit
+        override fun receive(timeout: Double): String? = null
+        override fun execute(request: String): String? = null
+    }
+    private val preferences = mutableMapOf<String, ProtocolTestPreferences>()
+
+    override fun preferences(name: String): Preferences =
+        preferences.getOrPut(name) { ProtocolTestPreferences() }
+
+    override fun string(id: Int, vararg arguments: Any?) = id.toString()
+    override fun plural(id: Int, quantity: Int, vararg arguments: Any?) = id.toString()
+
+    override fun openDatabase(
+        name: String,
+        version: Int,
+        create: (SqlDatabase) -> Unit,
+        upgrade: (SqlDatabase, Int, Int) -> Unit,
+        opened: (SqlDatabase) -> Unit,
+    ): SqlDatabase {
+        val db = DesktopDatabase(File(filesDir, name))
+        try {
+            val old = db.rawQuery("PRAGMA user_version", null).use { it.moveToFirst(); it.getInt(0) }
+            db.transaction {
+                if (old == 0) create(this) else if (old < version) upgrade(this, old, version)
+                execSQL("PRAGMA user_version=$version")
+            }
+            opened(db)
+            return db
+        } catch (error: Throwable) {
+            db.close()
+            throw error
+        }
+    }
+
+    override fun databaseKey() = "unused"
+    override fun observeNetwork(onType: (String) -> Unit) = AutoCloseable {}
+    override fun metadata(path: String, name: String) = AudioMetadata(0)
+    override fun openUrl(url: String) = Unit
+    override fun personalMessageLink(user: Long, message: Long, account: Long) = ""
+    override fun languageSettings(app: SpotygramApp) = Unit
+    override fun startDownloads(app: SpotygramApp) = Unit
+    override fun stopDownloads(app: SpotygramApp) = Unit
+    override fun installer(app: SpotygramApp): UpdateInstallation = error("Not used in protocol tests")
+    override fun assetName(version: String, abi: String) = ""
+    override fun logPlaybackError(code: String) = Unit
+}
+
+private class ProtocolTestPreferences : Preferences {
+    private val values = mutableMapOf<String, Any?>()
+    override fun contains(key: String) = values.containsKey(key)
+    override fun getString(key: String, default: String?) = values[key] as? String ?: default
+    override fun getBoolean(key: String, default: Boolean) = values[key] as? Boolean ?: default
+    override fun getInt(key: String, default: Int) = values[key] as? Int ?: default
+    override fun getLong(key: String, default: Long) = values[key] as? Long ?: default
+    override fun getFloat(key: String, default: Float) = values[key] as? Float ?: default
+
+    override fun edit(): Preferences.Editor = object : Preferences.Editor {
+        override fun putString(key: String, value: String?) = apply { values[key] = value }
+        override fun putBoolean(key: String, value: Boolean) = apply { values[key] = value }
+        override fun putInt(key: String, value: Int) = apply { values[key] = value }
+        override fun putLong(key: String, value: Long) = apply { values[key] = value }
+        override fun putFloat(key: String, value: Float) = apply { values[key] = value }
+        override fun remove(key: String) = apply { values.remove(key) }
+        override fun clear() = apply { values.clear() }
+        override fun commit() = true
+        override fun apply() = Unit
+    }
+}
+
+private fun library(root: File): Library {
+    val platform = ProtocolTestPlatform(root)
+    AppText.initialize(platform)
+    return Library(platform)
 }

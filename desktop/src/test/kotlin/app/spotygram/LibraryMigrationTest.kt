@@ -451,6 +451,115 @@ class LibraryMigrationTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun upgradingSchemaThirteenAddsAndBackfillsTrackFacets(): Unit = runBlocking {
+        val root = Files.createTempDirectory("mlib-track-facets").toFile()
+        val initial = library(root)
+        try {
+            initial.reload()
+        } finally {
+            initial.close()
+        }
+        DesktopDatabase(File(root, "library.db")).use { db ->
+            db.execSQL("DROP INDEX IF EXISTS tracks_year")
+            db.execSQL("DROP INDEX IF EXISTS tracks_genre")
+            db.execSQL("ALTER TABLE tracks DROP COLUMN year")
+            db.execSQL("ALTER TABLE tracks DROP COLUMN genre")
+            db.execSQL("PRAGMA user_version=13")
+            db.execSQL("INSERT INTO sources(id,title) VALUES(1,'Source')")
+            db.execSQL(
+                "INSERT INTO albums(id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at,account) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                arrayOf<Any?>("album", "Album", "Artist", "1985", "", "Rock", 0, 1L, 1L, 0L),
+            )
+            for ((id, message) in listOf("1:10" to 10L, "1:11" to 11L)) {
+                db.execSQL(
+                    "INSERT INTO tracks(id,chat,message,file,title,artist,duration,size,source,date) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    arrayOf<Any?>(id, 1L, message, 0, "Song", "Artist", 180, 1000, "Source", 1L),
+                )
+            }
+            db.execSQL(
+                "INSERT INTO album_tracks(album_id,track,position) VALUES(?,?,?)",
+                arrayOf<Any?>("album", "1:10", 0),
+            )
+        }
+
+        val upgraded = library(root)
+        try {
+            upgraded.reload()
+            val linked = upgraded.state.value.tracks.single { it.id == "1:10" }
+            val unlinked = upgraded.state.value.tracks.single { it.id == "1:11" }
+            assertEquals(1985, linked.year)
+            assertEquals("Rock", linked.genre)
+            assertEquals(0, unlinked.year)
+            assertEquals("", unlinked.genre)
+        } finally {
+            upgraded.close()
+        }
+
+        DesktopDatabase(File(root, "library.db")).use { db ->
+            val columns =
+                db.rawQuery("PRAGMA table_info(tracks)", null).use { c ->
+                    buildList { while (c.moveToNext()) add(c.getString(1)) }
+                }
+            assertTrue(columns.contains("year"))
+            assertTrue(columns.contains("genre"))
+            val indexes =
+                db.rawQuery("PRAGMA index_list(tracks)", null).use { c ->
+                    buildList { while (c.moveToNext()) add(c.getString(1)) }
+                }
+            assertTrue(indexes.contains("tracks_year"))
+            assertTrue(indexes.contains("tracks_genre"))
+        }
+        root.deleteRecursively()
+    }
+
+    @Test
+    fun trackFacetBackfillPreservesOverridesAcrossRepeatedUpgrades(): Unit = runBlocking {
+        val root = Files.createTempDirectory("mlib-track-facets-overrides").toFile()
+        val initial = library(root)
+        try {
+            initial.reload()
+            initial.source(ChatChoice(1, "Source"), true)
+            val overridden =
+                Track(
+                    "1:10", 1, 10, 100, "Override", "Artist", 180, 1_000, "Source", 2,
+                    year = 1999,
+                    genre = "Jazz",
+                )
+            val inherited =
+                Track("1:11", 1, 11, 101, "Inherited", "Artist", 180, 1_000, "Source", 1)
+            initial.upsert(listOf(overridden, inherited))
+            initial.createOrUpdateAlbum(
+                "Album",
+                "Artist",
+                listOf(overridden.id, inherited.id),
+                year = "1985",
+                genre = "Rock",
+            )
+        } finally {
+            initial.close()
+        }
+
+        repeat(2) {
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL("PRAGMA user_version=13")
+            }
+            val upgraded = library(root)
+            try {
+                upgraded.reload()
+                val overridden = upgraded.state.value.tracks.single { it.id == "1:10" }
+                val inherited = upgraded.state.value.tracks.single { it.id == "1:11" }
+                assertEquals(1999, overridden.year)
+                assertEquals("Jazz", overridden.genre)
+                assertEquals(1985, inherited.year)
+                assertEquals("Rock", inherited.genre)
+            } finally {
+                upgraded.close()
+            }
+        }
+        root.deleteRecursively()
+    }
 }
 
 private class MigrationPlatform(override val filesDir: File) : Platform {

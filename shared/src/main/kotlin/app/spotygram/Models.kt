@@ -25,6 +25,8 @@ data class Track(
     val profileUserId: Long = 0,
     val profilePosition: Int = -1,
     val inLibrary: Boolean = true,
+    val year: Int = 0,
+    val genre: String = "",
 ) {
     val local
         get() = path.isNotEmpty()
@@ -167,6 +169,22 @@ data class LibraryState(
     }
     val albumCounts by lazy {
         albums.associate { album -> album.id to album.tracks.count { it in byId } }
+    }
+    internal val albumYearByTrack by lazy {
+        buildMap {
+            albums.forEach { album ->
+                val year = albumYearValue(album.year)
+                if (year != 0) album.tracks.forEach { putIfAbsent(it, year) }
+            }
+        }
+    }
+    internal val albumGenreByTrack by lazy {
+        buildMap {
+            albums.forEach { album ->
+                val genre = album.genre.trim()
+                if (genre.isNotEmpty()) album.tracks.forEach { putIfAbsent(it, genre) }
+            }
+        }
     }
 
     fun localDisplay(track: Track): Track {

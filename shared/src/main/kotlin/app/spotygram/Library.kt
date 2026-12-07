@@ -15,7 +15,7 @@ class Library(private val platform: Platform) : AutoCloseable {
     val sync: LibrarySync = LibrarySync(platform, { writableDatabase }, { reload() })
     private val publishing = Mutex()
     private val storage = lazy {
-        platform.openDatabase("library.db", 13, ::onCreate, ::onUpgrade, ::onOpen)
+        platform.openDatabase("library.db", 14, ::onCreate, ::onUpgrade, ::onOpen)
     }
     private val database
         get() = storage.value
@@ -32,10 +32,12 @@ class Library(private val platform: Platform) : AutoCloseable {
 
     private fun onCreate(db: SqlDatabase) {
         db.execSQL(
-            "CREATE TABLE tracks(id TEXT PRIMARY KEY,chat INTEGER,message INTEGER,file INTEGER,title TEXT,artist TEXT,duration INTEGER,size INTEGER,source TEXT,date INTEGER,art TEXT DEFAULT '',path TEXT DEFAULT '',liked INTEGER DEFAULT 0,available INTEGER DEFAULT 1,document INTEGER DEFAULT 0,file_key TEXT DEFAULT '',remote_id TEXT DEFAULT '',saved INTEGER DEFAULT 0,profile_user INTEGER NOT NULL DEFAULT 0,profile_position INTEGER NOT NULL DEFAULT -1)"
+            "CREATE TABLE tracks(id TEXT PRIMARY KEY,chat INTEGER,message INTEGER,file INTEGER,title TEXT,artist TEXT,duration INTEGER,size INTEGER,source TEXT,date INTEGER,art TEXT DEFAULT '',path TEXT DEFAULT '',liked INTEGER DEFAULT 0,available INTEGER DEFAULT 1,document INTEGER DEFAULT 0,file_key TEXT DEFAULT '',remote_id TEXT DEFAULT '',saved INTEGER DEFAULT 0,profile_user INTEGER NOT NULL DEFAULT 0,profile_position INTEGER NOT NULL DEFAULT -1,year INTEGER NOT NULL DEFAULT 0,genre TEXT NOT NULL DEFAULT '')"
         )
         db.execSQL("CREATE INDEX tracks_file ON tracks(file)")
         db.execSQL("CREATE INDEX tracks_chat ON tracks(chat)")
+        db.execSQL("CREATE INDEX tracks_year ON tracks(year)")
+        db.execSQL("CREATE INDEX tracks_genre ON tracks(genre)")
         db.execSQL(
             "CREATE TABLE sources(id INTEGER PRIMARY KEY,title TEXT,cursor INTEGER DEFAULT 0,complete INTEGER DEFAULT 0,document_cursor INTEGER DEFAULT 0,documents_complete INTEGER DEFAULT 0,newest INTEGER DEFAULT 0,document_newest INTEGER DEFAULT 0)"
         )
@@ -52,6 +54,7 @@ class Library(private val platform: Platform) : AutoCloseable {
     }
 
     private fun onUpgrade(db: SqlDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 14) addTrackFacetStorage(db)
         if (oldVersion < 5) createPlaybackProgress(db)
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE tracks ADD COLUMN file_key TEXT DEFAULT ''")
@@ -119,6 +122,31 @@ class Library(private val platform: Platform) : AutoCloseable {
             if (!hasPlaylistColumn("position"))
                 db.execSQL("ALTER TABLE playlists ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
         }
+        if (oldVersion < 14) backfillTrackFacets(db)
+    }
+
+    private fun addTrackFacetStorage(db: SqlDatabase) {
+        fun hasTrackColumn(name: String): Boolean =
+            db.rawQuery("PRAGMA table_info(tracks)", null).use { cursor ->
+                var found = false
+                while (cursor.moveToNext()) if (cursor.getString(1) == name) found = true
+                found
+            }
+        if (!hasTrackColumn("year"))
+            db.execSQL("ALTER TABLE tracks ADD COLUMN year INTEGER NOT NULL DEFAULT 0")
+        if (!hasTrackColumn("genre"))
+            db.execSQL("ALTER TABLE tracks ADD COLUMN genre TEXT NOT NULL DEFAULT ''")
+        db.execSQL("CREATE INDEX IF NOT EXISTS tracks_year ON tracks(year)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS tracks_genre ON tracks(genre)")
+    }
+
+    private fun backfillTrackFacets(db: SqlDatabase) {
+        db.execSQL(
+            "UPDATE tracks SET year=(SELECT CAST(a.year AS INTEGER) FROM album_tracks at JOIN albums a ON a.id=at.album_id WHERE at.track=tracks.id AND CAST(a.year AS INTEGER) BETWEEN 1000 AND 2100 ORDER BY at.position,at.album_id LIMIT 1) WHERE year=0 AND EXISTS(SELECT 1 FROM album_tracks at JOIN albums a ON a.id=at.album_id WHERE at.track=tracks.id AND CAST(a.year AS INTEGER) BETWEEN 1000 AND 2100)"
+        )
+        db.execSQL(
+            "UPDATE tracks SET genre=(SELECT a.genre FROM album_tracks at JOIN albums a ON a.id=at.album_id WHERE at.track=tracks.id AND TRIM(a.genre)<>'' ORDER BY at.position,at.album_id LIMIT 1) WHERE TRIM(COALESCE(genre,''))='' AND EXISTS(SELECT 1 FROM album_tracks at JOIN albums a ON a.id=at.album_id WHERE at.track=tracks.id AND TRIM(a.genre)<>'')"
+        )
     }
 
     private fun createAlbumStorage(db: SqlDatabase) {
@@ -283,35 +311,38 @@ class Library(private val platform: Platform) : AutoCloseable {
                 }
             val profileTitles = profiles.associate { it.id to it.title }
             db.rawQuery(
-                    "SELECT tracks.id,chat,message,file,tracks.title,artist,duration,size,source,date,art,tracks.path,liked,available,document,tracks.file_key,tracks.remote_id,saved,profile_user,profile_position,CASE WHEN temporary_audio.file_key IS NULL THEN 0 ELSE 1 END,CASE WHEN profile_user=0 OR liked=1 OR tracks.id IN(SELECT track FROM playlist_tracks) OR (profile_position>=0 AND profile_user IN(SELECT id FROM profiles WHERE selected=1)) THEN 1 ELSE 0 END FROM tracks LEFT JOIN temporary_audio ON tracks.file_key=temporary_audio.file_key WHERE profile_user!=0 OR chat=0 OR tracks.path!='' OR liked=1 OR tracks.id IN (SELECT track FROM playlist_tracks) OR chat IN (SELECT id FROM sources) ORDER BY date DESC,tracks.id DESC",
+                    "SELECT tracks.id,chat,message,file,tracks.title,artist,duration,size,source,date,art,tracks.path,liked,available,document,tracks.file_key,tracks.remote_id,saved,profile_user,profile_position,CASE WHEN temporary_audio.file_key IS NULL THEN 0 ELSE 1 END,CASE WHEN profile_user=0 OR liked=1 OR tracks.id IN(SELECT track FROM playlist_tracks) OR (profile_position>=0 AND profile_user IN(SELECT id FROM profiles WHERE selected=1)) THEN 1 ELSE 0 END,year,genre FROM tracks LEFT JOIN temporary_audio ON tracks.file_key=temporary_audio.file_key WHERE profile_user!=0 OR chat=0 OR tracks.path!='' OR liked=1 OR tracks.id IN (SELECT track FROM playlist_tracks) OR chat IN (SELECT id FROM sources) ORDER BY date DESC,tracks.id DESC",
                     null,
                 )
                 .use { c ->
                     while (c.moveToNext()) tracks +=
                         Track(
-                            c.getString(0),
-                            c.getLong(1),
-                            c.getLong(2),
-                            c.getInt(3),
-                            c.getString(4),
-                            c.getString(5),
-                            c.getInt(6),
-                            c.getLong(7),
-                            (if (c.getLong(18) != 0L) profileTitles[c.getLong(18)]
-                            else sourceTitles[c.getLong(1)]) ?: c.getString(8),
-                            c.getLong(9),
-                            c.getString(10),
-                            c.getString(11),
-                            c.getInt(12) == 1,
-                            c.getInt(13) == 1,
-                            c.getInt(14) == 1,
-                            c.getString(15),
-                            c.getString(16),
-                            c.getInt(17) == 1,
-                            c.getInt(20) == 1,
-                            c.getLong(18),
-                            c.getInt(19),
-                            c.getInt(21) == 1,
+                            id = c.getString(0),
+                            chatId = c.getLong(1),
+                            messageId = c.getLong(2),
+                            fileId = c.getInt(3),
+                            title = c.getString(4),
+                            artist = c.getString(5),
+                            duration = c.getInt(6),
+                            size = c.getLong(7),
+                            source =
+                                (if (c.getLong(18) != 0L) profileTitles[c.getLong(18)]
+                                else sourceTitles[c.getLong(1)]) ?: c.getString(8),
+                            date = c.getLong(9),
+                            art = c.getString(10),
+                            path = c.getString(11),
+                            liked = c.getInt(12) == 1,
+                            available = c.getInt(13) == 1,
+                            document = c.getInt(14) == 1,
+                            fileKey = c.getString(15),
+                            remoteId = c.getString(16),
+                            saved = c.getInt(17) == 1,
+                            temporary = c.getInt(20) == 1,
+                            profileUserId = c.getLong(18),
+                            profilePosition = c.getInt(19),
+                            inLibrary = c.getInt(21) == 1,
+                            year = c.getInt(22),
+                            genre = c.getString(23),
                         )
                 }
             val lists = mutableListOf<Playlist>()
@@ -413,6 +444,8 @@ class Library(private val platform: Platform) : AutoCloseable {
                     if (t.fileKey.isNotEmpty()) put("file_key", t.fileKey)
                     if (t.remoteId.isNotEmpty()) put("remote_id", t.remoteId)
                     if (t.art.isNotEmpty()) put("art", t.art)
+                    if (t.year != 0) put("year", t.year)
+                    if (t.genre.isNotEmpty()) put("genre", t.genre)
                     if (t.path.isNotEmpty())
                         put("path", t.path.takeIf { validAudioCopy(it, t.size) }.orEmpty())
                 }
@@ -932,6 +965,28 @@ class Library(private val platform: Platform) : AutoCloseable {
         }
         reload()
     }
+
+    suspend fun updateTrackMetadata(id: String, year: Int, genre: String) =
+        withContext(Dispatchers.IO) {
+            require(year == 0 || year in 1000..2100) { "Invalid track year" }
+            val value = genre.trim()
+            require(value.length <= 128) { "Track genre is too long" }
+            writableDatabase.transaction {
+                val exists =
+                    rawQuery("SELECT 1 FROM tracks WHERE id=?", arrayOf(id)).use {
+                        it.moveToFirst()
+                    }
+                check(exists) { "Track not found" }
+                execSQL(
+                    "UPDATE tracks SET year=?,genre=? WHERE id=?",
+                    arrayOf<Any>(year, value, id),
+                )
+                sync.descriptor(this, id)?.let { descriptor ->
+                    sync.edit(this, mapOf("track/$id" to descriptor))
+                }
+            }
+            reload()
+        }
 
     suspend fun reorderAlbum(id: String, order: List<String>) = withContext(Dispatchers.IO) {
         writableDatabase.transaction {
