@@ -1,12 +1,12 @@
 # MLib — Organização musical: “Smart Library”
 
 **Data:** 07-12-2026
-**Tipo:** proposta de produto/arquitetura. **Fase A+B IMPLEMENTADO na 0.1.51**; a 0.1.52 acrescenta o Metadata Center M1 (schema 15). Fases C/D/E pendentes.
+**Tipo:** proposta de produto/arquitetura. **Fase A+B IMPLEMENTADO na 0.1.51**; a 0.1.52 acrescenta o Metadata Center M1 (schema 15) e a 0.1.53 o M2 de pesquisa online. Fases C/D/E pendentes.
 **Pergunta:** organizar por Anos 80 → Rock → AC/DC, tocando em qualquer nível.
 
 ---
 
-## 0. Estado de implementação (0.1.51; schema 15 na 0.1.52)
+## 0. Estado de implementação (0.1.51; schema 15 na 0.1.52; M2 online na 0.1.53)
 
 As secções 1–12 abaixo mantêm-se como o documento de proposta original. O que já existe no
 código e o que falta:
@@ -24,6 +24,9 @@ código e o que falta:
   álbum existentes).
 - Sync: `year`/`genre` passam no descritor de faixa (`LibrarySync.kt`) com LWW por campo; o
   wire format mantém-se **6** (`mlib-sync/6`).
+- A 0.1.53 acrescenta a pesquisa online (M2) sobre a mesma base de proveniência/locks, com
+  iTunes/Deezer/MusicBrainz, confiança, cache e limites por fornecedor; não altera o schema 15
+  nem o wire format 6 e continua a preencher apenas campos vazios e desbloqueados.
 
 **Fase B — Árvore de facetas (IMPLEMENTADO)**
 - `SmartLibrary.kt`: `FacetFilter`/`FacetPath`/`FacetOption`, `browseTracks`, `tracksFor`,
@@ -32,8 +35,8 @@ código e o que falta:
 - `BrowseScreen.kt` + entrada **Explorar** na Biblioteca: raízes Décadas/Géneros/Artistas/Álbuns/
   Sem metadados, drill-down Década→Género→Artista→Álbum→Faixas, **Tocar tudo**/**Aleatório** em
   cada nível, breadcrumbs, grupos “Sem ano/género/artista” e edição de ano/género.
-- Testes: `SmartLibraryTest` (desktop) + atualizações de UI/strings EN/PT; 300 testes desktop e
-  52 de servidor verdes na validação da 0.1.52 (281 desktop na 0.1.51).
+- Testes: `SmartLibraryTest` (desktop) + atualizações de UI/strings EN/PT; 328 testes desktop e
+  52 de servidor verdes na validação da 0.1.53 (300 desktop na 0.1.52, 281 na 0.1.51).
 
 **Pendente**
 - **Fase C — Coleções inteligentes:** builder de regras, fixar/editar no menu, “Guardar como

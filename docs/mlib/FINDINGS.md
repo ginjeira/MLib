@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026)
-**Versão:** 1.10 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026)
+**Versão:** 1.11 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -374,4 +374,24 @@ Achados de inset inferior descobertos na auditoria de UI (`docs/mlib/UI-INSET-AU
 | MC-05 | UI | IMPLEMENTADO | `MetadataScreen.kt`; `TrackMetadataDialog.kt`; `TrackActions.kt`; `BrowseScreen.kt`; `SpotygramUI.kt`; `values*/strings.xml` | `LocalizationGuardTest` | Chip **Metadados** na Biblioteca com contagens/filtros, preview/apply/undo; **Editar metadados** em Música e Explorar com fonte e proteção; edição manual grava `USER` e bloqueia por omissão, com desbloqueio explícito. |
 | MC-06 | Validação | IMPLEMENTADO (desktop/CI) | — | 300 desktop + 52 server | Suite verde na 0.1.52; baseline Android em CI; validação em dispositivo do fluxo de metadados continua recomendada. |
 
-**Limite:** M2 (MusicBrainz/iTunes/Deezer, matching/confiança, cache, rate-limit, modo offline) e M3 (fingerprint/AcoustID, edição em lote de campos, histórico mais rico) **não** estão implementados; ver [`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).
+**Limite:** M2 foi implementado na 0.1.53 (ver secção seguinte); M3 (fingerprint/AcoustID, edição em lote de campos, histórico mais rico) **não** está implementado. Ver [`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).
+
+---
+
+## Metadata Center M2 (0.1.53)
+
+**Data:** 07-12-2026.
+
+> **Natureza:** funcionalidade de produto. O M2 acrescenta a pesquisa online ao Centro de Metadados, mas mantém a regra do M1: só campos vazios e desbloqueados são escritos. O M3 (fingerprint/AcoustID, edição em lote e histórico mais rico) **não** é reivindicado aqui.
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| MC2-01 | Fornecedores externos | IMPLEMENTADO | `MetadataRemote.kt` (`MetadataProvider`, parsers iTunes/Deezer/MusicBrainz, `HttpMetadataRemote`) | `MetadataRemoteTest` | iTunes e Deezer por omissão no wizard; MusicBrainz opcional e mais lento. Normalização NFKD, remoção de feat/prod e rejeição de variantes karaoke/cover/tribute/live. |
+| MC2-02 | Matching/confiança | IMPLEMENTADO | `MetadataRemote.kt` (`confidence`, `metadataConfidence`, `bestCandidate`, limiares 0,75/0,5) | `MetadataRemoteTest` | Pesos para artista/título/álbum/duração e score MusicBrainz; abaixo de 0,75 não escreve, 0,5–0,75 fica ambígua e um conflito de variante vale 0. |
+| MC2-03 | Cache/rate limits | IMPLEMENTADO | `MetadataRemote.kt` (`MetadataLookupCache`, `nextRequestAt`, `providerLocks`) | `MetadataRemoteTest` | Cache em disco de 30 dias, 500 entradas/8 MB, escrita atómica e recuperação de corrupção; 250 ms iTunes/Deezer e 1,1 s MusicBrainz, serializados por fornecedor. |
+| MC2-04 | Álbum-primeiro + fallback | IMPLEMENTADO | `MetadataEnrichment.kt` (`preview`, `AlbumGroup`, `applyMatch`) | `MetadataEnrichmentTest` | Consulta cada álbum uma vez e preenche o grupo; faixas sem álbum ou ainda em falta passam a lookup individual; ano e género podem vir de fornecedores diferentes. |
+| MC2-05 | Escrita segura | IMPLEMENTADO | `MetadataEnrichment.kt` (só `year == 0`/género vazio e `!locked`); `Library.applyMissingMetadata` | `MetadataEnrichmentTest`; `MetadataBulkTest` | Só campos vazios/desbloqueados; `USER`, valores existentes e `LEGACY` protegidos; preview/apply/undo do M1; ambíguas, sem match e erros são reportados sem escrita. |
+| MC2-06 | UI/privacidade | IMPLEMENTADO | `MetadataScreen.kt`; `values/strings.xml`; `values-pt-rPT/strings.xml` | `LocalizationGuardTest` | **Procurar metadados online** com seleção explícita, aviso de privacidade (só corre ao iniciar, envia artista/título/álbum/duração, sem background, cache local), progresso `feito/total`, **Cancelar**, contagens por fornecedor e aplicação pelo job/undo do M1. |
+| MC2-07 | Validação | IMPLEMENTADO (desktop/CI) | — | 328 desktop + 52 server | Suite verde na 0.1.53; baseline Android em CI; validação em dispositivo do wizard (rede lenta/offline, cancelar/retomar) continua recomendada. |
+
+**Limite:** M3 (fingerprint/AcoustID, edição em lote de campos, histórico/rollback mais rico) **não** está implementado; a pesquisa online corre em foreground e não há serviço persistente para bibliotecas muito grandes. O desbloqueio por campo existe na edição individual, não num gestor dedicado do Centro. Ver [`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).

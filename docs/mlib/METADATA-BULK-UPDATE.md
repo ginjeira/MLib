@@ -2,11 +2,11 @@
 
 **Data:** 07-12-2026
 **Contexto:** 1434 de 1618 faixas com “Ano desconhecido”; não existe edição individual em Música; a atualização global foi evitada para não reescrever edições manuais.
-**Tipo:** proposta de produto/arquitetura. **M1 implementado na 0.1.52**; **M2 (motor + UI) implementado**; M3 pendente.
+**Tipo:** proposta de produto/arquitetura. **M1 implementado na 0.1.52**; **M2 (motor + UI) implementado na 0.1.53**; M3 pendente.
 
 ---
 
-## 0. Estado de implementação (0.1.52)
+## 0. Estado de implementação (0.1.53)
 
 **M1 — Base segura: IMPLEMENTADO.**
 
@@ -14,11 +14,13 @@
 
 **M2b — Wizard online no Centro de Metadados: IMPLEMENTADO.**
 
-O motor M2a acrescenta iTunes, Deezer e MusicBrainz com correspondência por confiança,
-cache em disco, limites por fornecedor, pré-visualização segura e aplicação pelo job/undo
-do M1. O M2b liga esse motor ao Centro de Metadados com seleção explícita de fornecedores,
-aviso de privacidade, progresso/cancelamento e relatório de correspondências. Continua a
-não haver pré-visualização/aplicação automática em segundo plano.
+O motor M2a acrescenta iTunes, Deezer e MusicBrainz com correspondência por confiança
+(limiar de 0,75; abaixo disso a faixa fica ambígua ou sem correspondência e nada é escrito),
+cache em disco de 30 dias/500 entradas e limites por fornecedor (250 ms iTunes/Deezer;
+1,1 s MusicBrainz), pré-visualização segura e aplicação pelo job/undo do M1. O M2b liga esse
+motor ao Centro de Metadados com seleção explícita de fornecedores, aviso de privacidade,
+início manual, progresso/cancelamento e relatório de correspondências. Não há consulta
+automática nem escrita em segundo plano.
 
 O que já funciona:
 
@@ -34,7 +36,8 @@ O que já funciona:
   bloqueadas e legado; **Preencher metadados em falta** mostra pré-visualização (contagens e
   exemplos), aplica e permite **Desfazer última atualização**.
 - **Pesquisa online (M2):** **Procurar metadados online** abre um wizard com iTunes/Deezer
-  (por omissão) e MusicBrainz opcional, aviso de privacidade e alternativa local. Mostra
+  (por omissão) e MusicBrainz opcional, aviso de privacidade e alternativa local. A pesquisa
+  é álbum-primeiro e só recorre a faixas individuais para o que continuar em falta. Mostra
   progresso `feito/total` com **Cancelar**, pré-visualização com contagens por fornecedor,
   ambíguas, sem correspondência, erros, exemplos com confiança e aplicação pelo mesmo
   job/undo do M1. Só campos vazios e desbloqueados são escritos.

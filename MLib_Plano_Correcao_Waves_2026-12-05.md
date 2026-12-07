@@ -441,6 +441,25 @@ Funcionalidade de produto (não achado de remediação). O M1 é local e não in
 4. **MC-04 — Lote seguro.** `previewMissingMetadata`/`applyMissingMetadata`/`undoLastMetadataJob` preenchem apenas campos vazios e desbloqueados, primeiro por tag e depois pelo álbum; edições `USER`/locks/valores existentes ficam intactos e o undo preserva edições posteriores. Teste: `MetadataBulkTest`.
 5. **MC-05 — UI.** Chip **Metadados** na Biblioteca (contagens, filtros, preview/apply/undo) e **Editar metadados** em Música e Explorar com fonte e proteção; edição manual fica `USER` e bloqueada por omissão. Teste: `LocalizationGuardTest`.
 6. **Validação.** 300 testes desktop + 52 de servidor; baseline Android em CI. A validação em dispositivo do fluxo de metadados continua recomendada.
-7. **Pendente.** M2 (MusicBrainz/iTunes/Deezer, matching/confiança, cache, rate-limit, modo offline) e M3 (fingerprint/AcoustID, edição em lote de campos, histórico mais rico) **não** implementados; o desbloqueio por campo existe na edição individual, não num gestor dedicado.
+7. **Pendente na 0.1.52.** M3 (fingerprint/AcoustID, edição em lote de campos, histórico mais rico) **não** implementado; o desbloqueio por campo existe na edição individual, não num gestor dedicado. O M2 foi entregue depois, na 0.1.53 (secção 18).
+
+Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/METADATA-BULK-UPDATE.md`](docs/mlib/METADATA-BULK-UPDATE.md).
+
+---
+
+## 18. Pós-verificação 0.1.53 — Metadata Center M2
+
+**Data:** 07-12-2026
+**Versão:** 0.1.53 (M2 online; tag e publicação no passo de release)
+
+Funcionalidade de produto (não achado de remediação). O M2 acrescenta a pesquisa online ao Centro de Metadados; o M3 continua pendente.
+
+1. **MC2-01 — Fornecedores.** iTunes, Deezer e MusicBrainz em `MetadataRemote.kt`, com parsers e normalização; iTunes/Deezer por omissão e MusicBrainz opcional. Teste: `MetadataRemoteTest`.
+2. **MC2-02 — Matching/confiança.** Pontuação de artista/título/álbum/duração, rejeição de variantes karaoke/cover/tribute/live e limiares 0,75/0,5; abaixo do limiar nada é escrito. Teste: `MetadataRemoteTest`.
+3. **MC2-03 — Cache/limites.** Cache de 30 dias/500 entradas (8 MB, escrita atómica) e 250 ms iTunes/Deezer, 1,1 s MusicBrainz, serializados por fornecedor. Teste: `MetadataRemoteTest`.
+4. **MC2-04 — Álbum-primeiro e fallback.** `MetadataEnrichment.preview` consulta cada álbum uma vez e recorre a faixas em falta; ano e género podem vir de fornecedores diferentes. Teste: `MetadataEnrichmentTest`.
+5. **MC2-05 — Escrita segura/UI.** Só campos vazios e desbloqueados, com preview/apply/undo do M1; `USER`/`LEGACY` protegidos; wizard com seleção explícita, aviso de privacidade, progresso, cancelar e relatório de ambíguas/sem match/erros. Testes: `MetadataEnrichmentTest`, `MetadataBulkTest`, `LocalizationGuardTest`.
+6. **Validação.** 328 testes desktop + 52 de servidor; baseline Android em CI. A validação em dispositivo do wizard (rede lenta/offline, cancelar) continua recomendada.
+7. **Pendente.** M3 (fingerprint/AcoustID, edição em lote de campos, histórico mais rico), serviço persistente para bibliotecas muito grandes e gestor dedicado de locks no Centro; o desbloqueio por campo existe na edição individual.
 
 Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/METADATA-BULK-UPDATE.md`](docs/mlib/METADATA-BULK-UPDATE.md).
