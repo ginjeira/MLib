@@ -50,6 +50,21 @@ interface Platform {
     fun startDownloads(app: SpotygramApp)
     fun stopDownloads(app: SpotygramApp)
     fun startAudioTransfer(app: SpotygramApp) {}
+    /**
+     * Starts the combined metadata preview. The default keeps it in-process so desktop/server
+     * builds continue while the app runs; Android overrides this with a foreground service.
+     */
+    fun startMetadataJob(app: SpotygramApp, providers: Set<String>) {
+        app.scope.launch {
+            app.runMetadataJob(providers)
+            when (val state = app.metadataJob.value) {
+                is MetadataJobState.Ready -> app.notices.tryEmit(tr(R.string.metadata_job_ready_title))
+                is MetadataJobState.Failed -> app.notices.tryEmit(state.message)
+                else -> Unit
+            }
+        }
+    }
+    fun cancelMetadataJob(app: SpotygramApp) {}
     fun installer(app: SpotygramApp): UpdateInstallation
     fun assetName(version: String, abi: String = releaseAbi): String
     fun logPlaybackError(code: String)

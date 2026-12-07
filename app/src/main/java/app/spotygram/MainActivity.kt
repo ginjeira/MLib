@@ -111,6 +111,18 @@ class MainActivity : ComponentActivity() {
                 }
             val permission =
                 rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+            LaunchedEffect(Unit) {
+                // Metadata progress/completion lives in a notification. Ask once; a denial
+                // still lets the job run and the preview remain available in the app.
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                    !app.prefs.getBoolean("metadata_notification_prompted", false)
+                ) {
+                    app.prefs.edit().putBoolean("metadata_notification_prompted", true).apply()
+                    permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
             var coverTarget by remember { mutableStateOf<((ByteArray?) -> Unit)?>(null) }
             val coverPicker =
                 rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->

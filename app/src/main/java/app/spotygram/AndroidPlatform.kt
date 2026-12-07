@@ -325,6 +325,20 @@ class AndroidPlatform(val context: AndroidApplication) : Platform {
         else app.action { app.library.clearDownloads() }
     }
 
+    override fun startMetadataJob(app: SpotygramApp, providers: Set<String>) {
+        ContextCompat.startForegroundService(
+            context,
+            Intent(context, MetadataService::class.java)
+                .putExtra(MetadataService.EXTRA_PROVIDERS, providers.toTypedArray()),
+        )
+    }
+
+    override fun cancelMetadataJob(app: SpotygramApp) {
+        context.startService(
+            Intent(context, MetadataService::class.java).setAction(MetadataService.ACTION_CANCEL)
+        )
+    }
+
     override fun installer(app: SpotygramApp): UpdateInstallation = UpdateInstaller(context)
 
     override fun assetName(version: String, abi: String) = "mlib-$version-$abi.apk"
