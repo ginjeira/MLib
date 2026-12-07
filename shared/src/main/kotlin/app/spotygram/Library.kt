@@ -1242,14 +1242,12 @@ class Library(private val platform: Platform) : AutoCloseable {
                         candidate.year != 0 &&
                             year == 0 &&
                             !yearLocked &&
-                            candidate.yearSource in
-                                setOf(METADATA_SOURCE_TAG, METADATA_SOURCE_ALBUM)
+                            candidate.yearSource in METADATA_FILL_SOURCES
                     val fillGenre =
                         candidate.genre.isNotEmpty() &&
                             genre.isEmpty() &&
                             !genreLocked &&
-                            candidate.genreSource in
-                                setOf(METADATA_SOURCE_TAG, METADATA_SOURCE_ALBUM)
+                            candidate.genreSource in METADATA_FILL_SOURCES
                     if (!fillYear && !fillGenre) continue
                     if (fillYear) {
                         execSQL(
