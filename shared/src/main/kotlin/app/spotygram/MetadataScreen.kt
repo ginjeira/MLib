@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -29,7 +30,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
@@ -127,101 +131,104 @@ fun MetadataScreen(
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var busyText by remember { mutableStateOf("") }
-    var preview by remember { mutableStateOf<MetadataFillPreview?>(null) }
+    var combinedPreview by remember { mutableStateOf<CombinedMetadataPreview?>(null) }
     var confirmUndo by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var wizard by remember { mutableStateOf(false) }
     var providers by remember {
         mutableStateOf(setOf(MetadataProvider.ITUNES, MetadataProvider.DEEZER))
     }
-    var externalPreview by remember { mutableStateOf<ExternalPreview?>(null) }
-    var onlineRunning by remember { mutableStateOf(false) }
-    var onlineDone by remember { mutableStateOf(0) }
-    var onlineTotal by remember { mutableStateOf(0) }
-    var onlineStartedAt by remember { mutableStateOf(0L) }
-    var onlineElapsedSeconds by remember { mutableStateOf(0L) }
-    var onlineJob by remember { mutableStateOf<Job?>(null) }
+    var running by remember { mutableStateOf(false) }
+    var stage by remember { mutableStateOf("") }
+    var progressDone by remember { mutableStateOf(0) }
+    var progressTotal by remember { mutableStateOf(0) }
+    var startedAt by remember { mutableStateOf(0L) }
+    var elapsedSeconds by remember { mutableStateOf(0L) }
+    var runJob by remember { mutableStateOf<Job?>(null) }
+    var bulkOpen by remember { mutableStateOf(false) }
+    var bulkPlan by remember { mutableStateOf<BulkMetadataPlan?>(null) }
 
     val summary = remember(library.tracks) { summarizeMetadata(library.tracks) }
     val tracks = remember(library.tracks, filter) { filterMetadataTracks(library.tracks, filter) }
 
-    LaunchedEffect(onlineRunning, onlineStartedAt) {
-        while (onlineRunning) {
-            onlineElapsedSeconds =
-                ((System.currentTimeMillis() - onlineStartedAt) / 1_000L).coerceAtLeast(0L)
+    LaunchedEffect(running, startedAt) {
+        while (running) {
+            elapsedSeconds =
+                ((System.currentTimeMillis() - startedAt) / 1_000L).coerceAtLeast(0L)
             delay(1_000L)
         }
     }
 
-    fun startPreview() {
-        if (busy) return
-        busy = true
-        busyText = tr(R.string.metadata_busy_preview)
-        scope.launch {
-            try {
-                preview = app.library.previewMissingMetadata()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                message = friendly(e)
-            } finally {
-                busy = false
-                busyText = ""
-            }
+    fun stageLabel(value: String): String =
+        when (value) {
+            METADATA_STAGE_LOCAL -> tr(R.string.metadata_stage_local)
+            METADATA_STAGE_ONLINE -> tr(R.string.metadata_stage_online)
+            else -> tr(R.string.metadata_fill_missing)
         }
-    }
 
-    fun startExternal() {
-        if (busy || providers.isEmpty()) return
+    fun startCombined() {
+        if (busy) return
         val selected = providers
         wizard = false
-        externalPreview = null
+        combinedPreview = null
         busy = true
-        onlineRunning = true
-        onlineDone = 0
-        onlineTotal = 0
-        onlineElapsedSeconds = 0
-        onlineStartedAt = System.currentTimeMillis()
+        running = true
+        stage = METADATA_STAGE_LOCAL
+        busyText = stageLabel(METADATA_STAGE_LOCAL)
+        progressDone = 0
+        progressTotal = 0
+        elapsedSeconds = 0
+        startedAt = System.currentTimeMillis()
         val job =
             scope.launch {
                 try {
                     val result =
-                        app.previewExternalMetadata(selected) { done, total ->
-                            scope.launch(Dispatchers.Main.immediate) {
-                                onlineDone = done
-                                onlineTotal = total
-                            }
-                        }
-                    externalPreview = result
+                        app.previewAllMetadata(
+                            selected,
+                            onStage = { value ->
+                                scope.launch(Dispatchers.Main.immediate) {
+                                    stage = value
+                                    busyText = stageLabel(value)
+                                }
+                            },
+                            onProgress = { done, total ->
+                                scope.launch(Dispatchers.Main.immediate) {
+                                    progressDone = done
+                                    progressTotal = total
+                                }
+                            },
+                        )
+                    combinedPreview = result
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     message = friendly(e)
                 } finally {
-                    onlineRunning = false
+                    running = false
                     busy = false
-                    onlineJob = null
+                    busyText = ""
+                    runJob = null
                 }
             }
-        onlineJob = job
+        runJob = job
     }
 
-    fun cancelExternal() {
-        onlineJob?.cancel()
-        onlineJob = null
+    fun cancelCombined() {
+        runJob?.cancel()
+        runJob = null
     }
 
-    fun applyExternal(result: ExternalPreview) {
-        externalPreview = null
+    fun applyCombined(result: CombinedMetadataPreview) {
+        combinedPreview = null
         if (busy) return
         busy = true
         busyText = tr(R.string.metadata_busy_apply)
         scope.launch {
             try {
-                val applied = app.applyExternalMetadata(result)
+                val applied = app.applyAllMetadata(result)
                 app.library.reload()
                 message =
-                    if (applied > 0) tr(R.string.metadata_applied_online, applied)
+                    if (applied > 0) tr(R.string.metadata_applied, applied)
                     else tr(R.string.metadata_none_missing)
             } catch (e: CancellationException) {
                 throw e
@@ -234,17 +241,37 @@ fun MetadataScreen(
         }
     }
 
-    fun applyPreview(result: MetadataFillPreview) {
-        preview = null
-        if (busy) return
+    fun applyBulk(plan: BulkMetadataPlan) {
+        bulkPlan = null
+        if (busy || plan.updates.isEmpty()) return
         busy = true
         busyText = tr(R.string.metadata_busy_apply)
         scope.launch {
             try {
-                val applied = app.library.applyMissingMetadata(result)
+                var applied = 0
+                for (update in plan.updates) {
+                    val current = app.library.state.value.byId[update.trackId] ?: continue
+                    val year =
+                        if (!plan.includeLocked &&
+                            update.year != current.year &&
+                            current.yearLocked
+                        ) {
+                            current.year
+                        } else update.year
+                    val genre =
+                        if (!plan.includeLocked &&
+                            update.genre != current.genre &&
+                            current.genreLocked
+                        ) {
+                            current.genre
+                        } else update.genre
+                    if (year == current.year && genre == current.genre) continue
+                    app.library.updateTrackMetadata(update.trackId, year, genre, update.protect)
+                    applied++
+                }
                 app.library.reload()
                 message =
-                    if (applied > 0) tr(R.string.metadata_applied, applied)
+                    if (applied > 0) tr(R.string.metadata_bulk_applied, applied)
                     else tr(R.string.metadata_none_missing)
             } catch (e: CancellationException) {
                 throw e
@@ -305,21 +332,13 @@ fun MetadataScreen(
             contentPadding = PaddingValues(bottom = LocalDockInset.current + 24.dp),
         ) {
             item(key = "summary") { SummaryCard(summary, busyText) }
-            item(key = "local-only") {
-                Text(
-                    tr(R.string.metadata_local_only),
-                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
             item(key = "actions") {
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
-                        onClick = ::startPreview,
+                        onClick = { wizard = true },
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(tr(R.string.metadata_fill_missing)) }
@@ -329,20 +348,20 @@ fun MetadataScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     OutlinedButton(
-                        onClick = { wizard = true },
-                        enabled = !busy,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(tr(R.string.metadata_online)) }
-                    Text(
-                        tr(R.string.metadata_online_help),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedButton(
                         onClick = { confirmUndo = true },
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(tr(R.string.metadata_undo)) }
+                    OutlinedButton(
+                        onClick = { bulkOpen = true },
+                        enabled = !busy && tracks.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(tr(R.string.metadata_bulk_edit)) }
+                    Text(
+                        tr(R.string.metadata_bulk_scope, tracks.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             item(key = "filters") {
@@ -380,34 +399,86 @@ fun MetadataScreen(
         }
     }
 
-    preview?.let { result ->
+    combinedPreview?.let { result ->
+        val empty = result.fill.candidates.isEmpty()
         GlassDialog(
-            onDismissRequest = { if (!busy) preview = null },
+            onDismissRequest = { if (!busy) combinedPreview = null },
             title = { Text(tr(R.string.metadata_preview)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val local = result.local
+                    val counts = result.localCounts
                     Text(
                         tr(
-                            R.string.metadata_preview_counts,
-                            result.yearCount,
-                            result.genreCount,
-                            result.lockedSkipped,
+                            R.string.metadata_local_counts,
+                            local.yearCount,
+                            counts.tagYear,
+                            counts.albumYear,
+                            local.genreCount,
+                            counts.tagGenre,
+                            counts.albumGenre,
+                            counts.lockedSkipped,
                         )
                     )
-                    if (result.candidates.isEmpty()) {
+                    result.online?.let { online ->
+                        Text(
+                            tr(
+                                R.string.metadata_online_counts,
+                                online.providerCounts[METADATA_SOURCE_ITUNES] ?: 0,
+                                online.providerCounts[METADATA_SOURCE_DEEZER] ?: 0,
+                                online.providerCounts[METADATA_SOURCE_MUSICBRAINZ] ?: 0,
+                            )
+                        )
+                        Text(
+                            tr(R.string.metadata_ambiguous) +
+                                ": " +
+                                online.ambiguous +
+                                " · " +
+                                tr(R.string.metadata_no_match) +
+                                ": " +
+                                online.noMatch +
+                                " · " +
+                                tr(R.string.metadata_errors) +
+                                ": " +
+                                online.errors
+                        )
+                    } ?: Text(
+                        tr(R.string.metadata_online_skipped),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (empty) {
                         Text(tr(R.string.metadata_none_missing))
                     } else {
                         Text(
                             tr(R.string.metadata_examples),
                             style = MaterialTheme.typography.titleSmall,
                         )
-                        result.examples.forEach { candidate ->
+                        result.fill.examples.forEach { candidate ->
                             val title = library.byId[candidate.trackId]?.title ?: candidate.trackId
                             Text("• $title — ${candidateSummary(candidate)}")
+                            val onlineExample =
+                                result.online?.examples?.firstOrNull {
+                                    it.trackId == candidate.trackId
+                                }
+                            if (onlineExample != null) {
+                                Text(
+                                    tr(
+                                        R.string.metadata_confidence,
+                                        (onlineExample.confidence.coerceIn(0f, 1f) * 100f)
+                                            .roundToInt(),
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                     Text(
-                        tr(R.string.metadata_local_only),
+                        tr(R.string.metadata_fill_help),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -415,12 +486,12 @@ fun MetadataScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = result.candidates.isNotEmpty() && !busy,
-                    onClick = { applyPreview(result) },
+                    enabled = result.fill.candidates.isNotEmpty() && !busy,
+                    onClick = { applyCombined(result) },
                 ) { Text(tr(R.string.metadata_apply)) }
             },
             dismissButton = {
-                TextButton(enabled = !busy, onClick = { preview = null }) {
+                TextButton(enabled = !busy, onClick = { combinedPreview = null }) {
                     Text(tr(R.string.cancel))
                 }
             },
@@ -430,13 +501,17 @@ fun MetadataScreen(
     if (wizard) {
         GlassDialog(
             onDismissRequest = { if (!busy) wizard = false },
-            title = { Text(tr(R.string.metadata_online)) },
+            title = { Text(tr(R.string.metadata_fill_missing)) },
             text = {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(tr(R.string.metadata_online_help))
+                    Text(tr(R.string.metadata_fill_help))
+                    Text(
+                        tr(R.string.metadata_local_always),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
                     Text(
                         tr(R.string.metadata_providers),
                         style = MaterialTheme.typography.titleSmall,
@@ -468,30 +543,25 @@ fun MetadataScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (providers.isEmpty()) {
+                        Text(
+                            tr(R.string.metadata_local_only_selection),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
                         tr(R.string.metadata_online_privacy),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        tr(R.string.metadata_offline_mode),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    TextButton(
-                        onClick = {
-                            wizard = false
-                            startPreview()
-                        },
-                        enabled = !busy,
-                    ) { Text(tr(R.string.metadata_fill_missing)) }
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = providers.isNotEmpty() && !busy,
-                    onClick = ::startExternal,
-                ) { Text(tr(R.string.metadata_start_online)) }
+                    enabled = !busy,
+                    onClick = ::startCombined,
+                ) { Text(tr(R.string.metadata_start)) }
             },
             dismissButton = {
                 TextButton(enabled = !busy, onClick = { wizard = false }) {
@@ -501,10 +571,10 @@ fun MetadataScreen(
         )
     }
 
-    if (onlineRunning) {
+    if (running) {
         GlassDialog(
             onDismissRequest = {},
-            title = { Text(tr(R.string.metadata_online)) },
+            title = { Text(tr(R.string.metadata_fill_missing)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -512,34 +582,42 @@ fun MetadataScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                        Text(tr(R.string.metadata_progress, onlineDone, onlineTotal))
+                        Column {
+                            Text(stageLabel(stage))
+                            if (stage == METADATA_STAGE_ONLINE) {
+                                Text(
+                                    tr(R.string.metadata_progress, progressDone, progressTotal),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
-                    val rate =
-                        if (onlineElapsedSeconds > 0) {
-                            onlineDone.toDouble() / onlineElapsedSeconds
-                        } else 0.0
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            tr(
-                                R.string.metadata_elapsed,
-                                durationText(onlineElapsedSeconds),
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        val remaining =
-                            if (rate > 0.0 && onlineTotal > onlineDone) {
-                                ((onlineTotal - onlineDone) / rate).toLong()
-                            } else null
-                        Text(
-                            if (remaining != null) {
-                                tr(R.string.metadata_eta, durationText(remaining))
-                            } else {
-                                tr(R.string.metadata_eta_estimating)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    if (stage == METADATA_STAGE_ONLINE) {
+                        val rate =
+                            if (elapsedSeconds > 0) {
+                                progressDone.toDouble() / elapsedSeconds
+                            } else 0.0
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                tr(R.string.metadata_elapsed, durationText(elapsedSeconds)),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            val remaining =
+                                if (rate > 0.0 && progressTotal > progressDone) {
+                                    ((progressTotal - progressDone) / rate).toLong()
+                                } else null
+                            Text(
+                                if (remaining != null) {
+                                    tr(R.string.metadata_eta, durationText(remaining))
+                                } else {
+                                    tr(R.string.metadata_eta_estimating)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     Text(
                         tr(R.string.metadata_online_privacy),
@@ -549,18 +627,17 @@ fun MetadataScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = ::cancelExternal) {
+                TextButton(onClick = ::cancelCombined) {
                     Text(tr(R.string.metadata_cancel))
                 }
             },
         )
     }
 
-    externalPreview?.let { result ->
-        val empty = result.fill.candidates.isEmpty()
+    bulkPlan?.let { plan ->
         GlassDialog(
-            onDismissRequest = { if (!busy) externalPreview = null },
-            title = { Text(tr(R.string.metadata_preview)) },
+            onDismissRequest = { bulkPlan = null },
+            title = { Text(tr(R.string.metadata_bulk_confirm)) },
             text = {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
@@ -568,92 +645,47 @@ fun MetadataScreen(
                 ) {
                     Text(
                         tr(
-                            R.string.metadata_preview_counts,
-                            result.fill.yearCount,
-                            result.fill.genreCount,
-                            result.fill.lockedSkipped,
+                            R.string.metadata_bulk_preview,
+                            plan.updates.size,
+                            plan.lockedSkipped,
                         )
                     )
-                    Text(
-                        tr(
-                            R.string.metadata_provider_counts,
-                            result.providerCounts[METADATA_SOURCE_ITUNES] ?: 0,
-                            result.providerCounts[METADATA_SOURCE_DEEZER] ?: 0,
-                            result.providerCounts[METADATA_SOURCE_MUSICBRAINZ] ?: 0,
-                        )
-                    )
-                    val localFills = result.providerCounts[METADATA_SOURCE_TAG] ?: 0
-                    if (localFills > 0) {
-                        Text(
-                            tr(R.string.metadata_local_fills, localFills),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        tr(R.string.metadata_ambiguous) +
-                            ": " +
-                            result.ambiguous +
-                            " · " +
-                            tr(R.string.metadata_no_match) +
-                            ": " +
-                            result.noMatch +
-                            " · " +
-                            tr(R.string.metadata_errors) +
-                            ": " +
-                            result.errors
-                    )
-                    if (empty) {
-                        Text(tr(R.string.metadata_online_empty))
+                    if (plan.updates.isEmpty()) {
+                        Text(tr(R.string.metadata_none_missing))
                     } else {
-                        Text(
-                            tr(R.string.metadata_examples),
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        result.examples.forEach { example ->
+                        plan.updates.take(5).forEach { update ->
+                            val title = library.byId[update.trackId]?.title ?: update.trackId
                             val year =
-                                example.year.takeIf { it != 0 }?.toString()
+                                update.year.takeIf { it != 0 }?.toString()
                                     ?: tr(R.string.unknown_year)
-                            val genre = example.genre.ifBlank { tr(R.string.unknown_genre) }
-                            Text("• ${example.title} — ${example.artist}")
-                            Text(
-                                "$year · $genre · ${metadataSourceLabel(example.provider)} · " +
-                                    tr(
-                                        R.string.metadata_confidence,
-                                        (example.confidence.coerceIn(0f, 1f) * 100f)
-                                            .roundToInt(),
-                                    ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            val genre = update.genre.ifBlank { tr(R.string.unknown_genre) }
+                            Text("• $title — $year · $genre")
                         }
+                        if (plan.updates.size > 5) Text("…")
                     }
-                    Text(
-                        tr(R.string.metadata_online_help),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        if (empty) externalPreview = null else applyExternal(result)
-                    },
-                ) {
-                    Text(
-                        tr(
-                            if (empty) R.string.done
-                            else R.string.metadata_apply_online
-                        )
-                    )
-                }
+                    enabled = plan.updates.isNotEmpty() && !busy,
+                    onClick = { applyBulk(plan) },
+                ) { Text(tr(R.string.metadata_apply)) }
             },
             dismissButton = {
-                TextButton(enabled = !busy, onClick = { externalPreview = null }) {
-                    Text(tr(R.string.metadata_cancel))
+                TextButton(enabled = !busy, onClick = { bulkPlan = null }) {
+                    Text(tr(R.string.cancel))
                 }
+            },
+        )
+    }
+
+    if (bulkOpen) {
+        BulkMetadataDialog(
+            count = tracks.size,
+            onDismiss = { bulkOpen = false },
+            onPreview = { year, genre, protect, includeLocked ->
+                bulkOpen = false
+                bulkPlan = planBulkMetadata(tracks, year, genre, protect, includeLocked)
             },
         )
     }
@@ -749,6 +781,116 @@ private fun Set<MetadataProvider>.toggle(
     provider: MetadataProvider,
     enabled: Boolean,
 ): Set<MetadataProvider> = if (enabled) this + provider else this - provider
+
+@Composable
+private fun BulkMetadataDialog(
+    count: Int,
+    onDismiss: () -> Unit,
+    onPreview: (year: Int?, genre: String?, protect: Boolean, includeLocked: Boolean) -> Unit,
+) {
+    var yearText by rememberSaveable { mutableStateOf("") }
+    var genreText by rememberSaveable { mutableStateOf("") }
+    var clearGenre by rememberSaveable { mutableStateOf(false) }
+    var protect by rememberSaveable { mutableStateOf(true) }
+    var includeLocked by rememberSaveable { mutableStateOf(false) }
+    val parsedYear = yearText.trim().toIntOrNull()
+    val yearValid =
+        yearText.isBlank() || (parsedYear != null && (parsedYear == 0 || parsedYear in 1000..2100))
+    val hasFields = yearText.isNotBlank() || clearGenre || genreText.isNotBlank()
+    GlassDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr(R.string.metadata_bulk_edit)) },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(tr(R.string.metadata_bulk_scope, count))
+                Text(
+                    tr(R.string.metadata_bulk_help),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = yearText,
+                    onValueChange = { value -> yearText = value.filter(Char::isDigit).take(4) },
+                    label = { Text(tr(R.string.metadata_bulk_year)) },
+                    singleLine = true,
+                    isError = yearText.isNotBlank() && !yearValid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = genreText,
+                    onValueChange = { genreText = it.take(128) },
+                    label = { Text(tr(R.string.metadata_bulk_genre)) },
+                    singleLine = true,
+                    enabled = !clearGenre,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    Modifier.fillMaxWidth().toggleable(
+                        value = clearGenre,
+                        role = Role.Checkbox,
+                        onValueChange = { clearGenre = it },
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = clearGenre, onCheckedChange = null)
+                    Text(
+                        tr(R.string.metadata_bulk_clear_genre),
+                        Modifier.padding(start = 8.dp),
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        tr(R.string.metadata_protect),
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Switch(checked = protect, onCheckedChange = { protect = it })
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        tr(R.string.metadata_bulk_include_locked),
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Switch(checked = includeLocked, onCheckedChange = { includeLocked = it })
+                }
+                if (includeLocked) {
+                    Text(
+                        tr(R.string.metadata_bulk_locked_warning),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = yearValid && hasFields,
+                onClick = {
+                    onPreview(
+                        yearText.trim().toIntOrNull(),
+                        if (clearGenre) "" else genreText.trim().takeIf { it.isNotEmpty() },
+                        protect,
+                        includeLocked,
+                    )
+                },
+            ) { Text(tr(R.string.metadata_bulk_preview_action)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(tr(R.string.cancel)) }
+        },
+    )
+}
 
 @Composable
 private fun SummaryCard(summary: MetadataSummary, busyText: String) {

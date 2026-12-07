@@ -3,6 +3,8 @@ package app.spotygram
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -1127,6 +1129,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                 )
                 .use { c ->
                     while (c.moveToNext()) {
+                        currentCoroutineContext().ensureActive()
                         val id = c.getString(0)
                         val path = c.getString(1)
                         val storedYear = c.getInt(2)
