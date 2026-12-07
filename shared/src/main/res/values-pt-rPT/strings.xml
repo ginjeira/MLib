@@ -683,6 +683,8 @@
     <string name="crossfade_engine_a">A</string>
     <string name="crossfade_engine_b">B</string>
     <string name="crossfade_gain_percent">%1$d%%</string>
+    <string name="crossfade_metadata_crossfade">Crossfade: %1$s → %2$s</string>
+    <string name="crossfade_metadata_fade">Fade: %1$s → %2$s</string>
     <string name="chat_picker_no_destinations">Não foram encontrados grupos ou canais com permissão de escrita na tua conta Telegram.</string>
     <string name="archive_channel_ready">Canal de arquivo pronto</string>
     <string name="archive_channel_ready_help">%1$s está disponível como fonte e destino de aquisição.</string>

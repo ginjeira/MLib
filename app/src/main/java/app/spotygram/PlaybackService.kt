@@ -94,6 +94,18 @@ class PlaybackService : MediaLibraryService() {
                 CrossfadePlayer(
                     buildEngine(handleAudioFocus = true),
                     buildEngine(handleAudioFocus = false),
+                    CrossfadeText(
+                        label = { fallback, outgoing, incoming ->
+                            val mode =
+                                crossfadeMetadataMode(active = true, fallback = fallback)
+                            tr(checkNotNull(mode.labelRes()), outgoing, incoming)
+                        },
+                        badge = { fallback ->
+                            val mode =
+                                crossfadeMetadataMode(active = true, fallback = fallback)
+                            tr(checkNotNull(mode.badgeRes()))
+                        },
+                    ),
                 ).also { composite ->
                     // Phase 1 visualizers and the Phase 2 notification/Auto metadata share this.
                     composite.setUiStateListener { state -> app.crossfadeState.value = state }

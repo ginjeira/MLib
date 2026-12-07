@@ -2,6 +2,7 @@ package app.spotygram
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -104,6 +105,20 @@ class CrossfadeUiStateTest {
         assertEquals(0, crossfadeCountdownSeconds(state.copy(fadeMs = 0), 3_000))
         assertEquals(3_000L, crossfadeRemainingMs(state.copy(startedAtMs = 0, progress = 0.25f)))
         assertEquals(50, crossfadePercent(state.copy(progress = 0.5f)))
+    }
+
+    @Test
+    fun metadataModeFollowsTheActualTransition() {
+        assertEquals(CrossfadeMetadataMode.NONE, crossfadeMetadataMode(active = false, fallback = false))
+        assertEquals(CrossfadeMetadataMode.NONE, crossfadeMetadataMode(active = false, fallback = true))
+        assertEquals(CrossfadeMetadataMode.CROSSFADE, crossfadeMetadataMode(active = true, fallback = false))
+        assertEquals(CrossfadeMetadataMode.FADE, crossfadeMetadataMode(active = true, fallback = true))
+        assertNull(CrossfadeMetadataMode.NONE.labelRes())
+        assertNull(CrossfadeMetadataMode.NONE.badgeRes())
+        assertEquals(R.string.crossfade_metadata_crossfade, CrossfadeMetadataMode.CROSSFADE.labelRes())
+        assertEquals(R.string.crossfade_metadata_fade, CrossfadeMetadataMode.FADE.labelRes())
+        assertEquals(R.string.crossfade_badge_xf, CrossfadeMetadataMode.CROSSFADE.badgeRes())
+        assertEquals(R.string.crossfade_badge_fade, CrossfadeMetadataMode.FADE.badgeRes())
     }
 
     @Test

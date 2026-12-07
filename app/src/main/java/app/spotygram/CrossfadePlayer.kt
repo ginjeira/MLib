@@ -2,10 +2,12 @@ package app.spotygram
 
 import android.os.Handler
 import android.os.SystemClock
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
@@ -31,6 +33,7 @@ import kotlin.math.abs
 class CrossfadePlayer(
     private val engineA: ExoPlayer,
     private val engineB: ExoPlayer,
+    private val text: CrossfadeText,
 ) : ForwardingSimpleBasePlayer(engineA) {
     private val effectsA = AudioEffects(engineA)
     private val effectsB = AudioEffects(engineB)
@@ -53,6 +56,13 @@ class CrossfadePlayer(
     private var released = false
     private var handoffListener: ((MediaItem?) -> Unit)? = null
     private var uiStateListener: ((CrossfadeUiState) -> Unit)? = null
+
+    // Notification/Auto metadata is switched only when a fade actually starts or ends; the
+    // ramp ticker never rewrites it.
+    private var metadataMode = CrossfadeMetadataMode.NONE
+    private var metadataLabel = ""
+    private var metadataArtwork: ByteArray? = null
+    private var metadataReset: Runnable? = null
 
     private val ticker =
         object : Runnable {
@@ -114,13 +124,17 @@ class CrossfadePlayer(
                 outgoing.playbackParameters.speed,
             )
         if (logicalRepeatMode == Player.REPEAT_MODE_ONE || !ready || fade <= 0L) {
-            if (logicalRepeatMode != Player.REPEAT_MODE_ONE) armFallback(next)
             machine.reset()
+            if (logicalRepeatMode != Player.REPEAT_MODE_ONE) {
+                armFallback(next)
+                beginMetadata(fallback = true, fadeMs = fadeMs)
+            }
             invalidateState()
             return false
         }
         if (!machine.begin(nowMs(), fade, logicalRepeatMode, true, ready)) {
             armFallback(next)
+            beginMetadata(fallback = true, fadeMs = fadeMs)
             invalidateState()
             return false
         }
@@ -130,6 +144,7 @@ class CrossfadePlayer(
         applyVolumes()
         incoming.playWhenReady = true
         incoming.play()
+        beginMetadata(fallback = false, fadeMs = fade)
         publishUiState(CrossfadePhase.CROSSFADING, 0f, fade)
         handler.postDelayed(ticker, CROSSFADE_STEP_MS)
         return true
@@ -139,6 +154,7 @@ class CrossfadePlayer(
         handler.removeCallbacks(ticker)
         val incoming = incomingEngine
         val wasCrossfading = machine.phase == CrossfadePhase.CROSSFADING
+        val hadMetadata = metadataMode != CrossfadeMetadataMode.NONE
         machine.cancel()
         outgoingEngine = null
         incomingEngine = null
@@ -150,6 +166,10 @@ class CrossfadePlayer(
                 incoming.seekTo(0)
             }
         }
+        if (wasCrossfading || hadMetadata) {
+            Log.d(TAG, "cancel metadata mode=$metadataMode")
+        }
+        clearMetadata(invalidate = false)
         applyVolumes()
         publishUiState(CrossfadePhase.IDLE)
         invalidateState()
@@ -486,6 +506,12 @@ class CrossfadePlayer(
             outgoing.pause()
             outgoing.playWhenReady = false
         }
+        Log.d(
+            TAG,
+            "handoff metadata mode=$metadataMode outgoing=${outgoing.currentMediaItem?.mediaId} " +
+                "incoming=${incoming.currentMediaItem?.mediaId}",
+        )
+        clearMetadata(invalidate = false)
         currentIndex = (currentIndex + 1).coerceAtMost(logicalItems.lastIndex)
         pendingDiscontinuity =
             Player.DISCONTINUITY_REASON_AUTO_TRANSITION to incoming.currentPosition
@@ -679,10 +705,69 @@ class CrossfadePlayer(
         if (current) {
             runCatching {
                 builder.setTracks(active.currentTracks)
-                builder.setMediaMetadata(active.mediaMetadata)
+                val metadata = active.mediaMetadata
+                builder.setMediaMetadata(
+                    if (metadataMode == CrossfadeMetadataMode.NONE) metadata
+                    else crossfadeMetadata(metadata)
+                )
             }
         }
         return builder.build()
+    }
+
+    /**
+     * Notification and Android Auto read the logical current item, which stays on the outgoing
+     * track until the handoff. The title is kept (the song still playing) and both subtitle and
+     * artist carry the fade label because Auto surfaces differ in which field they render.
+     */
+    private fun crossfadeMetadata(base: MediaMetadata): MediaMetadata =
+        base.buildUpon()
+            .setSubtitle(metadataLabel)
+            .setArtist(metadataLabel)
+            .apply {
+                metadataArtwork?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
+            }
+            .build()
+
+    private fun beginMetadata(fallback: Boolean, fadeMs: Long) {
+        val outgoing = logicalItems.getOrNull(currentIndex) ?: return
+        val incoming = logicalItems.getOrNull(currentIndex + 1) ?: return
+        val mode = crossfadeMetadataMode(active = true, fallback = fallback)
+        val outgoingTitle = titleOf(outgoing).ifBlank { outgoing.mediaId }
+        val incomingTitle = titleOf(incoming).ifBlank { incoming.mediaId }
+        metadataMode = mode
+        metadataLabel = text.label(fallback, outgoingTitle, incomingTitle)
+        metadataArtwork = CrossfadeArtwork.badge(text.badge(fallback))
+        Log.d(
+            TAG,
+            "start metadata mode=$mode fallback=$fallback outgoing=${outgoing.mediaId} " +
+                "incoming=${incoming.mediaId} fadeMs=$fadeMs",
+        )
+        metadataReset?.let(handler::removeCallbacks)
+        metadataReset = null
+        if (fallback) {
+            // The queue drives the simple fade after beginCrossfade() returns false. Clear the
+            // label at the end of that window in case the engine never auto-advances.
+            val reset = Runnable {
+                if (metadataMode == CrossfadeMetadataMode.FADE) {
+                    Log.d(TAG, "fallback end")
+                    clearMetadata(invalidate = true)
+                }
+            }
+            metadataReset = reset
+            handler.postDelayed(reset, fadeMs.coerceAtLeast(0L) + 250L)
+        }
+        invalidateState()
+    }
+
+    private fun clearMetadata(invalidate: Boolean) {
+        if (metadataMode == CrossfadeMetadataMode.NONE && metadataLabel.isEmpty()) return
+        metadataMode = CrossfadeMetadataMode.NONE
+        metadataLabel = ""
+        metadataArtwork = null
+        metadataReset?.let(handler::removeCallbacks)
+        metadataReset = null
+        if (invalidate) invalidateState()
     }
 
     private fun uid(item: MediaItem, index: Int): String = "${item.mediaId}:$index"
@@ -735,6 +820,10 @@ class CrossfadePlayer(
             fallbackArmed = false
             pendingDiscontinuity =
                 Player.DISCONTINUITY_REASON_AUTO_TRANSITION to active.currentPosition
+            if (metadataMode == CrossfadeMetadataMode.FADE) {
+                Log.d(TAG, "fallback end")
+                clearMetadata(invalidate = false)
+            }
         }
     }
 
@@ -752,6 +841,8 @@ class CrossfadePlayer(
     private fun nowMs(): Long = SystemClock.elapsedRealtime()
 
     private companion object {
+        private const val TAG = "MLibCrossfade"
+
         private val EXTRA_COMMANDS =
             intArrayOf(
                 Player.COMMAND_PLAY_PAUSE,
