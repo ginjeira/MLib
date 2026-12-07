@@ -774,4 +774,18 @@
     <string name="move_playlist_down">Move %1$s down</string>
     <string name="drag_playlist">Drag %1$s</string>
     <string name="reorder_playlists">Reorder playlists</string>
+    <string name="explore">Explore</string>
+    <string name="decades">Decades</string>
+    <string name="decade">Decade</string>
+    <string name="genres">Genres</string>
+    <string name="album">Album</string>
+    <string name="unknown_year">Unknown year</string>
+    <string name="unknown_genre">Unknown genre</string>
+    <string name="needs_metadata">No metadata</string>
+    <string name="all_genres">All genres</string>
+    <string name="all_artists">All artists</string>
+    <string name="all_albums">All albums</string>
+    <string name="view_tracks">View all tracks</string>
+    <string name="edit_metadata">Edit metadata</string>
+    <string name="no_tracks">No tracks here.</string>
 </resources>

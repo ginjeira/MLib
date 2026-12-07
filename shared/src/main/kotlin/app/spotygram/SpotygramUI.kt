@@ -95,6 +95,7 @@ fun SpotygramUI(
         )
     }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
+    var browse by rememberSaveable { mutableStateOf(false) }
     var sheet by remember { mutableStateOf("") }
     var acquisitionSeed by remember { mutableStateOf("") }
     var acquisitionPrefillOnly by remember { mutableStateOf(false) }
@@ -295,6 +296,7 @@ fun SpotygramUI(
     fun navigate(index: Int) {
         focus.clearFocus()
         selectionReset++
+        browse = false
         tab = index
         sourceId = null
         profileId = null
@@ -490,6 +492,7 @@ fun SpotygramUI(
                 !editor &&
                 !authVisible &&
                 (fullPlayer ||
+                    browse ||
                     tab == -3 ||
                     sourceId != null ||
                     profileId != null ||
@@ -498,6 +501,7 @@ fun SpotygramUI(
     ) {
         when {
             fullPlayer -> fullPlayer = false
+            browse -> browse = false
             tab == -3 -> navigate(-1)
             connect -> connect = false
             else -> {
@@ -847,18 +851,45 @@ fun SpotygramUI(
                                             5 to tr(R.string.artists),
                                         ).forEach { (index, label) ->
                                             FilterChip(
-                                                selected = tab == index,
+                                                selected = !browse && tab == index,
                                                 onClick = { navigate(index) },
                                                 label = { Text(label) },
                                             )
                                         }
+                                        FilterChip(
+                                            selected = browse,
+                                            onClick = {
+                                                focus.clearFocus()
+                                                browse = true
+                                            },
+                                            label = { Text(tr(R.string.explore)) },
+                                        )
                                     }
                                 }
                                 Box(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth()) {
                                     pages.SaveableStateProvider(
-                                        "$tab:$playlistId:$sourceId:$profileId"
+                                        "$tab:$playlistId:$sourceId:$profileId:$browse"
                                     ) {
                                         when {
+                                            browse ->
+                                                BrowseScreen(
+                                                    library = library,
+                                                    playingId = playing.id,
+                                                    hideDuplicates = hideDuplicates,
+                                                    onBack = { browse = false },
+                                                    onPlay = { track, tracks ->
+                                                        play(track, tracks)
+                                                    },
+                                                    onEditMetadata = { track, year, genre ->
+                                                        scope.launch {
+                                                            app.library.updateTrackMetadata(
+                                                                track.id,
+                                                                year,
+                                                                genre,
+                                                            )
+                                                        }
+                                                    },
+                                                )
                                             tab == -3 ->
                                                 Column(Modifier.fillMaxSize()) {
                                                     settingsPane(
