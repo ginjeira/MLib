@@ -1,5 +1,6 @@
 package app.spotygram
 
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -15,15 +16,19 @@ class MetadataEnrichmentTest {
             suspend (String, String, String, Long) -> RemoteMatch? =
             { _, _, _, _ -> null },
     ) : MetadataRemote {
-        val albumCalls = mutableListOf<Pair<String, String>>()
-        val trackCalls = mutableListOf<Triple<String, String, String>>()
+        private val albumCallQueue = ConcurrentLinkedQueue<Pair<String, String>>()
+        private val trackCallQueue = ConcurrentLinkedQueue<Triple<String, String, String>>()
+        val albumCalls: List<Pair<String, String>>
+            get() = albumCallQueue.toList()
+        val trackCalls: List<Triple<String, String, String>>
+            get() = trackCallQueue.toList()
 
         override suspend fun lookupAlbum(
             artist: String,
             title: String,
             providers: Set<MetadataProvider>,
         ): RemoteMatch? {
-            albumCalls += artist to title
+            albumCallQueue.add(artist to title)
             return albumLookup(artist, title)
         }
 
@@ -34,7 +39,7 @@ class MetadataEnrichmentTest {
             durationMs: Long,
             providers: Set<MetadataProvider>,
         ): RemoteMatch? {
-            trackCalls += Triple(artist, title, album)
+            trackCallQueue.add(Triple(artist, title, album))
             return trackLookup(artist, title, album, durationMs)
         }
     }
@@ -58,6 +63,7 @@ class MetadataEnrichmentTest {
         yearLocked: Boolean = false,
         genreLocked: Boolean = false,
         duration: Int = 320,
+        path: String = "",
     ) = Track(
         id = id,
         chatId = 0,
@@ -69,6 +75,7 @@ class MetadataEnrichmentTest {
         size = 0,
         source = "Source",
         date = 0,
+        path = path,
         year = year,
         genre = genre,
         yearLocked = yearLocked,
@@ -305,6 +312,153 @@ class MetadataEnrichmentTest {
                         setOf(MetadataProvider.ITUNES),
                     )
             }
+        }
+    }
+
+    @Test
+    fun localMetadataFillsFirstAndSkipsRemoteForResolvedFields() = runBlocking {
+        val local = track("a", path = "track.m4a")
+        val remote =
+            FakeRemote(
+                albumLookup = { _, _ -> error("album lookup must be skipped") },
+                trackLookup = { _, _, _, _ -> error("track lookup must be skipped") },
+            )
+        val preview =
+            MetadataEnrichment(
+                    remote,
+                    localMetadata = {
+                        AudioMetadata(
+                            0,
+                            album = "Discovery",
+                            artist = "Daft Punk",
+                            year = "2003-05-12",
+                            genre = "House",
+                        )
+                    },
+                )
+                .preview(listOf(local), emptyList(), setOf(MetadataProvider.ITUNES))
+
+        assertTrue(remote.albumCalls.isEmpty())
+        assertTrue(remote.trackCalls.isEmpty())
+        val candidate = preview.fill.candidates.single()
+        assertEquals(2003, candidate.year)
+        assertEquals(METADATA_SOURCE_TAG, candidate.yearSource)
+        assertEquals("House", candidate.genre)
+        assertEquals(METADATA_SOURCE_TAG, candidate.genreSource)
+        assertEquals(mapOf(METADATA_SOURCE_TAG to 2), preview.providerCounts)
+        assertEquals(0, preview.errors)
+    }
+
+    @Test
+    fun localYearLeavesOnlyTheMissingGenreToTheRemote() = runBlocking {
+        val local = track("a", path = "track.m4a")
+        val remote =
+            FakeRemote(
+                trackLookup = { _, _, _, _ ->
+                    match(provider = MetadataProvider.ITUNES, year = 1999, genre = "Rock")
+                }
+            )
+        val preview =
+            MetadataEnrichment(remote, localMetadata = { AudioMetadata(0, year = "2003") })
+                .preview(listOf(local), emptyList(), setOf(MetadataProvider.ITUNES))
+
+        assertEquals(1, remote.trackCalls.size)
+        val candidate = preview.fill.candidates.single()
+        assertEquals(2003, candidate.year)
+        assertEquals(METADATA_SOURCE_TAG, candidate.yearSource)
+        assertEquals("Rock", candidate.genre)
+        assertEquals(METADATA_SOURCE_ITUNES, candidate.genreSource)
+        assertEquals(
+            mapOf(METADATA_SOURCE_TAG to 1, METADATA_SOURCE_ITUNES to 1),
+            preview.providerCounts,
+        )
+    }
+
+    @Test
+    fun localAlbumTagsGroupUnlinkedTracksIntoOneLookup() = runBlocking {
+        val first = track("a", title = "One More Time", path = "a.m4a")
+        val second = track("b", title = "Aerodynamic", path = "b.m4a")
+        val remote =
+            FakeRemote(
+                albumLookup = { artist, title ->
+                    assertEquals("Daft Punk", artist)
+                    assertEquals("Discovery", title)
+                    match()
+                }
+            )
+        val preview =
+            MetadataEnrichment(
+                    remote,
+                    localMetadata = {
+                        AudioMetadata(0, album = "Discovery", artist = "Daft Punk")
+                    },
+                )
+                .preview(listOf(first, second), emptyList(), setOf(MetadataProvider.ITUNES))
+
+        assertEquals(1, remote.albumCalls.size)
+        assertTrue(remote.trackCalls.isEmpty())
+        assertEquals(setOf("a", "b"), preview.fill.candidates.map { it.trackId }.toSet())
+        assertEquals(mapOf(METADATA_SOURCE_ITUNES to 4), preview.providerCounts)
+    }
+
+    @Test
+    fun linkedAlbumTakesPrecedenceOverLocalAlbumTags() = runBlocking {
+        val only = track("a", path = "a.m4a")
+        val remote =
+            FakeRemote(
+                albumLookup = { artist, title ->
+                    assertEquals("Daft Punk", artist)
+                    assertEquals("Discovery", title)
+                    match()
+                }
+            )
+        MetadataEnrichment(
+                remote,
+                localMetadata = {
+                    AudioMetadata(0, album = "Wrong Album", artist = "Wrong Artist")
+                },
+            )
+            .preview(
+                listOf(only),
+                listOf(album("album", listOf("a"))),
+                setOf(MetadataProvider.ITUNES),
+            )
+
+        assertEquals(listOf("Daft Punk" to "Discovery"), remote.albumCalls)
+        assertTrue(remote.trackCalls.isEmpty())
+    }
+
+    @Test
+    fun parallelPreviewAppliesEveryResultWithoutDrops() = runBlocking {
+        for (concurrency in listOf(1, 4)) {
+            val tracks =
+                (1..24).map { index ->
+                    track("t$index", title = "Song $index", artist = "Artist $index")
+                }
+            val remote =
+                FakeRemote(
+                    trackLookup = { _, title, _, _ ->
+                        match(title = title, year = 2000, genre = "Pop")
+                    }
+                )
+            val preview =
+                MetadataEnrichment(remote, concurrency = concurrency)
+                    .preview(tracks, emptyList(), setOf(MetadataProvider.ITUNES))
+
+            assertEquals(tracks.size, remote.trackCalls.size)
+            assertEquals(
+                tracks.map { it.id }.toSet(),
+                preview.fill.candidates.map { it.trackId }.toSet(),
+            )
+            assertEquals(0, preview.errors)
+            assertEquals(
+                tracks.size * 2,
+                preview.fill.yearCount + preview.fill.genreCount,
+            )
+            assertEquals(
+                mapOf(METADATA_SOURCE_ITUNES to tracks.size * 2),
+                preview.providerCounts,
+            )
         }
     }
 

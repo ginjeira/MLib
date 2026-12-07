@@ -1096,7 +1096,8 @@ class Library(private val platform: Platform) : AutoCloseable {
     /**
      * Read-only preview of the safe "fill missing" batch. Only tracks whose stored year is
      * 0 and/or genre is blank are considered. Locked fields are skipped. For each still-missing
-     * field the local file tags are tried first, then the linked album. Nothing is written.
+     * field [Platform.metadata] is tried first (covers MP4/M4A), then [MetadataTags], then the
+     * linked album. Nothing is written.
      */
     suspend fun previewMissingMetadata(): MetadataFillPreview =
         withContext(Dispatchers.IO) {
@@ -1135,20 +1136,29 @@ class Library(private val platform: Platform) : AutoCloseable {
                         val yearMissing = storedYear == 0
                         val genreMissing = storedGenre.isEmpty()
                         if (!yearMissing && !genreMissing) continue
-                        val tag =
+                        val file = if (path.isNotEmpty()) File(path) else null
+                        val hasLocalFile = file?.isFile == true
+                        val local =
                             if (
-                                path.isNotEmpty() &&
+                                hasLocalFile &&
                                     (yearMissing && !yearLocked || genreMissing && !genreLocked)
                             ) {
-                                val file = File(path)
-                                if (file.isFile) MetadataTags.read(file) else null
+                                runCatching { platform.metadata(path) }.getOrNull()
                             } else null
+                        val localYear = localMetadataYear(local?.year)
+                        val localGenre = local?.genre?.trim()?.take(128).orEmpty()
+                        val needsTagFallback =
+                            hasLocalFile &&
+                                ((yearMissing && !yearLocked && localYear == 0) ||
+                                    (genreMissing && !genreLocked && localGenre.isEmpty()))
+                        val tag = file?.takeIf { needsTagFallback }?.let(MetadataTags::read)
                         var year = 0
                         var yearSource = ""
                         if (yearMissing) {
                             if (yearLocked) lockedSkipped++
                             else {
-                                val tagYear = tag?.year ?: 0
+                                val tagYear =
+                                    if (localYear != 0) localYear else tag?.year ?: 0
                                 if (tagYear != 0) {
                                     year = tagYear
                                     yearSource = METADATA_SOURCE_TAG
@@ -1166,7 +1176,8 @@ class Library(private val platform: Platform) : AutoCloseable {
                         if (genreMissing) {
                             if (genreLocked) lockedSkipped++
                             else {
-                                val tagGenre = tag?.genre?.trim().orEmpty()
+                                val tagGenre =
+                                    localGenre.ifEmpty { tag?.genre?.trim().orEmpty() }
                                 if (tagGenre.isNotEmpty()) {
                                     genre = tagGenre.take(128)
                                     genreSource = METADATA_SOURCE_TAG

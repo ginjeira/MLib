@@ -2,6 +2,12 @@ package app.spotygram
 
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -395,6 +401,101 @@ class MetadataRemoteTest {
             assertNull(
                 remote.lookupAlbum("Daft Punk", "Discovery", setOf(MetadataProvider.ITUNES))
             )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun concurrentDeezerLookupsStayWithinProviderLimit() = runBlocking {
+        val root = Files.createTempDirectory("mlib-remote-concurrency").toFile()
+        val active = AtomicInteger(0)
+        val maxActive = AtomicInteger(0)
+        val remote =
+            HttpMetadataRemote(
+                File(root, "cache.json"),
+                fetcher = { _ ->
+                    val now = active.incrementAndGet()
+                    maxActive.accumulateAndGet(now) { current, candidate ->
+                        maxOf(current, candidate)
+                    }
+                    delay(40)
+                    active.decrementAndGet()
+                    """
+                    {"data":[{"id":1,"title":"Title","duration":320,
+                     "release_date":"2001-03-12",
+                     "artist":{"id":2,"name":"Artist"}}]}
+                    """
+                },
+                nowMillis = { 0L },
+                sleep = {},
+            )
+        try {
+            coroutineScope {
+                (1..9)
+                    .map { index ->
+                        async {
+                            remote.lookupTrack(
+                                "Artist $index",
+                                "Title $index",
+                                "",
+                                0L,
+                                setOf(MetadataProvider.DEEZER),
+                            )
+                        }
+                    }
+                    .awaitAll()
+            }
+            assertTrue(maxActive.get() in 2..MetadataProvider.DEEZER.maxConcurrent)
+            assertEquals(0, active.get())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun musicBrainzLookupsRemainSerial() = runBlocking {
+        val root = Files.createTempDirectory("mlib-remote-mb-serial").toFile()
+        val active = AtomicInteger(0)
+        val maxActive = AtomicInteger(0)
+        val remote =
+            HttpMetadataRemote(
+                File(root, "cache.json"),
+                fetcher = { _ ->
+                    val now = active.incrementAndGet()
+                    maxActive.accumulateAndGet(now) { current, candidate ->
+                        maxOf(current, candidate)
+                    }
+                    delay(20)
+                    active.decrementAndGet()
+                    """
+                    {"release-groups":[{"score":100,"title":"Album",
+                     "first-release-date":"2001-03-12",
+                     "artist-credit":[{"name":"Artist"}],
+                     "tags":[{"name":"Rock"}]}]}
+                    """
+                },
+                nowMillis = { 0L },
+                sleep = {},
+            )
+        try {
+            val results =
+                coroutineScope {
+                    (1..4)
+                        .map { index ->
+                            async {
+                                remote.lookupAlbum(
+                                    "Artist $index",
+                                    "Album $index",
+                                    setOf(MetadataProvider.MUSICBRAINZ),
+                                )
+                            }
+                        }
+                        .awaitAll()
+                }
+            assertEquals(4, results.size)
+            assertEquals(1, maxActive.get())
+            assertEquals(0, active.get())
         } finally {
             root.deleteRecursively()
         }

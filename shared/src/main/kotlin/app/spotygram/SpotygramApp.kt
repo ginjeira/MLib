@@ -42,7 +42,17 @@ class SpotygramApp(val platform: Platform) {
     private val metadataRemote by lazy {
         HttpMetadataRemote(File(filesDir, "metadata-lookup-cache.json"))
     }
-    private val metadataEnrichment by lazy { MetadataEnrichment(metadataRemote) }
+    private val metadataEnrichment by lazy {
+        MetadataEnrichment(
+            metadataRemote,
+            localMetadata = { track ->
+                val file = track.path.takeIf(String::isNotBlank)?.let(::File)
+                if (file?.isFile == true) {
+                    runCatching { platform.metadata(track.path, track.title) }.getOrNull()
+                } else null
+            },
+        )
+    }
     val notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val playbackCheckpoints = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val busy = MutableStateFlow(false)

@@ -14,15 +14,24 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
-import java.util.concurrent.atomic.AtomicLongArray
 
-/** External metadata providers supported by the M2 lookup engine. */
-enum class MetadataProvider(val source: String, val minIntervalMillis: Long) {
-    ITUNES("ITUNES", 250L),
-    DEEZER("DEEZER", 250L),
-    MUSICBRAINZ("MUSICBRAINZ", 1_100L),
+/**
+ * External metadata providers supported by the M2 lookup engine. [maxConcurrent] bounds
+ * in-flight requests per provider; [minIntervalMillis] spaces request starts so a provider
+ * is never hammered even when several album/track lookups run in parallel.
+ */
+enum class MetadataProvider(
+    val source: String,
+    val minIntervalMillis: Long,
+    val maxConcurrent: Int,
+) {
+    ITUNES("ITUNES", 250L, 2),
+    DEEZER("DEEZER", 250L, 3),
+    MUSICBRAINZ("MUSICBRAINZ", 1_100L, 1),
 }
 
 /** A resolved external catalog match. Confidence is 0..1. */
@@ -408,23 +417,25 @@ private class MetadataRetryableHttpException(status: Int) :
 
 /**
  * HTTP-backed [MetadataRemote]. Responses are cached as raw JSON with a 30-day TTL
- * and bounded entry count. Rate limits are serialized per provider and cache hits
- * skip both the request and the provider delay.
+ * and bounded entry count. Requests are bounded per provider by
+ * [MetadataProvider.maxConcurrent] and spaced by [MetadataProvider.minIntervalMillis];
+ * cache hits skip both the request and the provider delay.
  */
 class HttpMetadataRemote(
     cacheFile: File?,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val sleep: suspend (Long) -> Unit = { millis ->
+        if (millis > 0L) delay(millis)
+    },
     private val fetcher: suspend (String) -> String? = { url -> defaultMetadataFetch(url) },
 ) : MetadataRemote {
     private enum class LookupKind { ALBUM, TRACK }
 
     private val cache = MetadataLookupCache(cacheFile)
-    private val providerLocks = MetadataProvider.entries.associateWith { Mutex() }
-    private val nextRequestAt =
-        AtomicLongArray(MetadataProvider.entries.size).also { array ->
-            MetadataProvider.entries.forEach { provider ->
-                array.set(provider.ordinal, 0L)
-            }
-        }
+    private val providerSlots =
+        MetadataProvider.entries.associateWith { provider -> Semaphore(provider.maxConcurrent) }
+    private val scheduleLock = Mutex()
+    private val nextRequestAt = LongArray(MetadataProvider.entries.size)
 
     override suspend fun lookupAlbum(
         artist: String,
@@ -616,9 +627,11 @@ class HttpMetadataRemote(
         var attempt = 0
         while (true) {
             currentCoroutineContext().ensureActive()
-            throttle(provider)
             try {
-                return fetcher(url)
+                return providerSlots.getValue(provider).withPermit {
+                    throttle(provider)
+                    fetcher(url)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: MetadataRetryableHttpException) {
@@ -631,16 +644,20 @@ class HttpMetadataRemote(
         }
     }
 
+    /**
+     * Reserves the next start slot under [scheduleLock] and waits for it while holding the
+     * provider permit. Reserving in permit order keeps request starts at least
+     * [MetadataProvider.minIntervalMillis] apart even when requests overlap.
+     */
     private suspend fun throttle(provider: MetadataProvider) {
-        val lock = providerLocks.getValue(provider)
         val waitMillis =
-            lock.withLock {
-                val now = System.currentTimeMillis()
-                val start = maxOf(now, nextRequestAt.get(provider.ordinal))
-                nextRequestAt.set(provider.ordinal, start + provider.minIntervalMillis)
+            scheduleLock.withLock {
+                val now = nowMillis()
+                val start = maxOf(now, nextRequestAt[provider.ordinal])
+                nextRequestAt[provider.ordinal] = start + provider.minIntervalMillis
                 start - now
             }
-        if (waitMillis > 0) delay(waitMillis)
+        sleep(waitMillis)
         currentCoroutineContext().ensureActive()
     }
 
