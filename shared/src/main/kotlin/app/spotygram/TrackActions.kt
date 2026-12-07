@@ -45,6 +45,8 @@ fun TrackActions(
     modifier: Modifier = Modifier,
 ) {
     val auth by app.telegram.auth.collectAsStateWithLifecycle()
+    val library by app.library.state.collectAsStateWithLifecycle()
+    var editingMetadata by remember(track.id) { mutableStateOf(false) }
     val environment = remember { HazeSourceSelection.Behind.where { it.zIndex == 0f } }
     val compact = LocalConfiguration.current.screenWidthDp >= 600
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
@@ -88,6 +90,9 @@ fun TrackActions(
             compact = compact,
             onClick = onPlaylist,
         )
+        ActionRow(Icons.Rounded.Edit, tr(R.string.edit_metadata), compact = compact) {
+            editingMetadata = true
+        }
         ActionRow(Icons.Rounded.QueuePlayNext, tr(R.string.play_next), compact = compact) {
             app.playback?.addNext(track)
             onClose()
@@ -136,6 +141,20 @@ fun TrackActions(
                 onClick = onOpenTelegram,
             )
         Spacer(Modifier.height(12.dp))
+    }
+    if (editingMetadata) {
+        TrackMetadataDialog(
+            track = library.byId[track.id] ?: track,
+            library = library,
+            onDismiss = { editingMetadata = false },
+            onSave = { year, genre, protect ->
+                editingMetadata = false
+                app.action {
+                    app.library.updateTrackMetadata(track.id, year, genre, protect)
+                }
+                onClose()
+            },
+        )
     }
 }
 

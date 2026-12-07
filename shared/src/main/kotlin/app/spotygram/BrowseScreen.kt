@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -26,7 +25,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,7 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -80,7 +77,7 @@ fun BrowseScreen(
     hideDuplicates: Boolean,
     onBack: () -> Unit,
     onPlay: (Track, List<Track>) -> Unit,
-    onEditMetadata: (Track, Int, String) -> Unit,
+    onEditMetadata: (Track, Int, String, Boolean) -> Unit,
 ) {
     var path by rememberSaveable(stateSaver = BrowsePathSaver) { mutableStateOf(FacetPath()) }
     var showTracks by rememberSaveable { mutableStateOf(false) }
@@ -292,13 +289,13 @@ fun BrowseScreen(
 
     val editing = editingId?.let(library.byId::get)
     if (editing != null) {
-        MetadataDialog(
+        TrackMetadataDialog(
             track = editing,
             library = library,
             onDismiss = { editingId = null },
-            onSave = { year, genre ->
+            onSave = { year, genre, protect ->
                 editingId = null
-                onEditMetadata(editing, year, genre)
+                onEditMetadata(editing, year, genre, protect)
             },
         )
     }
@@ -468,61 +465,6 @@ private fun TrackRow(
             Icon(Icons.Rounded.Edit, tr(R.string.edit_metadata))
         }
     }
-}
-
-@Composable
-private fun MetadataDialog(
-    track: Track,
-    library: LibraryState,
-    onDismiss: () -> Unit,
-    onSave: (Int, String) -> Unit,
-) {
-    val facets = library.facets(track)
-    var editYear by remember(track.id) {
-        mutableStateOf(facets.year.takeIf { it != 0 }?.toString().orEmpty())
-    }
-    var editGenre by remember(track.id) { mutableStateOf(facets.genre) }
-    val parsedYear = editYear.trim().toIntOrNull()
-    val yearValid = editYear.isBlank() || (parsedYear != null && parsedYear in 1000..2100)
-    GlassDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(tr(R.string.edit_metadata)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    track.title,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                OutlinedTextField(
-                    value = editYear,
-                    onValueChange = { value -> editYear = value.filter(Char::isDigit).take(4) },
-                    label = { Text(tr(R.string.year)) },
-                    singleLine = true,
-                    isError = editYear.isNotBlank() && !yearValid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = editGenre,
-                    onValueChange = { editGenre = it },
-                    label = { Text(tr(R.string.genre)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = yearValid,
-                onClick = { onSave(parsedYear ?: 0, editGenre.trim()) },
-            ) { Text(tr(R.string.save)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(tr(R.string.cancel)) }
-        },
-    )
 }
 
 @Composable
