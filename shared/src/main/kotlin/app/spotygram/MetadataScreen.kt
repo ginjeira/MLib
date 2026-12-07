@@ -14,12 +14,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -41,7 +44,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private const val FILTER_MISSING = "missing"
@@ -122,6 +128,15 @@ fun MetadataScreen(
     var preview by remember { mutableStateOf<MetadataFillPreview?>(null) }
     var confirmUndo by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var wizard by remember { mutableStateOf(false) }
+    var providers by remember {
+        mutableStateOf(setOf(MetadataProvider.ITUNES, MetadataProvider.DEEZER))
+    }
+    var externalPreview by remember { mutableStateOf<ExternalPreview?>(null) }
+    var onlineRunning by remember { mutableStateOf(false) }
+    var onlineDone by remember { mutableStateOf(0) }
+    var onlineTotal by remember { mutableStateOf(0) }
+    var onlineJob by remember { mutableStateOf<Job?>(null) }
 
     val summary = remember(library.tracks) { summarizeMetadata(library.tracks) }
     val tracks = remember(library.tracks, filter) { filterMetadataTracks(library.tracks, filter) }
@@ -133,6 +148,67 @@ fun MetadataScreen(
         scope.launch {
             try {
                 preview = app.library.previewMissingMetadata()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = friendly(e)
+            } finally {
+                busy = false
+                busyText = ""
+            }
+        }
+    }
+
+    fun startExternal() {
+        if (busy || providers.isEmpty()) return
+        val selected = providers
+        wizard = false
+        externalPreview = null
+        busy = true
+        onlineRunning = true
+        onlineDone = 0
+        onlineTotal = 0
+        val job =
+            scope.launch {
+                try {
+                    val result =
+                        app.previewExternalMetadata(selected) { done, total ->
+                            scope.launch(Dispatchers.Main.immediate) {
+                                onlineDone = done
+                                onlineTotal = total
+                            }
+                        }
+                    externalPreview = result
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    message = friendly(e)
+                } finally {
+                    onlineRunning = false
+                    busy = false
+                    onlineJob = null
+                }
+            }
+        onlineJob = job
+    }
+
+    fun cancelExternal() {
+        onlineJob?.cancel()
+        onlineJob = null
+    }
+
+    fun applyExternal(result: ExternalPreview) {
+        externalPreview = null
+        if (busy) return
+        busy = true
+        busyText = tr(R.string.metadata_busy_apply)
+        scope.launch {
+            try {
+                val applied = app.applyExternalMetadata(result)
+                app.library.reload()
+                message =
+                    if (applied > 0) tr(R.string.metadata_applied_online, applied)
+                    else tr(R.string.metadata_none_missing)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -239,6 +315,16 @@ fun MetadataScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     OutlinedButton(
+                        onClick = { wizard = true },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(tr(R.string.metadata_online)) }
+                    Text(
+                        tr(R.string.metadata_online_help),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
                         onClick = { confirmUndo = true },
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
@@ -327,6 +413,196 @@ fun MetadataScreen(
         )
     }
 
+    if (wizard) {
+        GlassDialog(
+            onDismissRequest = { if (!busy) wizard = false },
+            title = { Text(tr(R.string.metadata_online)) },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(tr(R.string.metadata_online_help))
+                    Text(
+                        tr(R.string.metadata_providers),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    MetadataProviderChoice(
+                        label = tr(R.string.metadata_provider_itunes),
+                        checked = MetadataProvider.ITUNES in providers,
+                        onCheckedChange = { checked ->
+                            providers = providers.toggle(MetadataProvider.ITUNES, checked)
+                        },
+                    )
+                    MetadataProviderChoice(
+                        label = tr(R.string.metadata_provider_deezer),
+                        checked = MetadataProvider.DEEZER in providers,
+                        onCheckedChange = { checked ->
+                            providers = providers.toggle(MetadataProvider.DEEZER, checked)
+                        },
+                    )
+                    MetadataProviderChoice(
+                        label = tr(R.string.metadata_provider_musicbrainz),
+                        checked = MetadataProvider.MUSICBRAINZ in providers,
+                        onCheckedChange = { checked ->
+                            providers = providers.toggle(MetadataProvider.MUSICBRAINZ, checked)
+                        },
+                    )
+                    Text(
+                        tr(R.string.metadata_online_privacy),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        tr(R.string.metadata_offline_mode),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = {
+                            wizard = false
+                            startPreview()
+                        },
+                        enabled = !busy,
+                    ) { Text(tr(R.string.metadata_fill_missing)) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = providers.isNotEmpty() && !busy,
+                    onClick = ::startExternal,
+                ) { Text(tr(R.string.metadata_start_online)) }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { wizard = false }) {
+                    Text(tr(R.string.metadata_cancel))
+                }
+            },
+        )
+    }
+
+    if (onlineRunning) {
+        GlassDialog(
+            onDismissRequest = {},
+            title = { Text(tr(R.string.metadata_online)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        Text(tr(R.string.metadata_progress, onlineDone, onlineTotal))
+                    }
+                    Text(
+                        tr(R.string.metadata_online_privacy),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = ::cancelExternal) {
+                    Text(tr(R.string.metadata_cancel))
+                }
+            },
+        )
+    }
+
+    externalPreview?.let { result ->
+        val empty = result.fill.candidates.isEmpty()
+        GlassDialog(
+            onDismissRequest = { if (!busy) externalPreview = null },
+            title = { Text(tr(R.string.metadata_preview)) },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        tr(
+                            R.string.metadata_preview_counts,
+                            result.fill.yearCount,
+                            result.fill.genreCount,
+                            result.fill.lockedSkipped,
+                        )
+                    )
+                    Text(
+                        tr(
+                            R.string.metadata_provider_counts,
+                            result.providerCounts[METADATA_SOURCE_ITUNES] ?: 0,
+                            result.providerCounts[METADATA_SOURCE_DEEZER] ?: 0,
+                            result.providerCounts[METADATA_SOURCE_MUSICBRAINZ] ?: 0,
+                        )
+                    )
+                    Text(
+                        tr(R.string.metadata_ambiguous) +
+                            ": " +
+                            result.ambiguous +
+                            " · " +
+                            tr(R.string.metadata_no_match) +
+                            ": " +
+                            result.noMatch +
+                            " · " +
+                            tr(R.string.metadata_errors) +
+                            ": " +
+                            result.errors
+                    )
+                    if (empty) {
+                        Text(tr(R.string.metadata_online_empty))
+                    } else {
+                        Text(
+                            tr(R.string.metadata_examples),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        result.examples.forEach { example ->
+                            val year =
+                                example.year.takeIf { it != 0 }?.toString()
+                                    ?: tr(R.string.unknown_year)
+                            val genre = example.genre.ifBlank { tr(R.string.unknown_genre) }
+                            Text("• ${example.title} — ${example.artist}")
+                            Text(
+                                "$year · $genre · ${metadataSourceLabel(example.provider)} · " +
+                                    tr(
+                                        R.string.metadata_confidence,
+                                        (example.confidence.coerceIn(0f, 1f) * 100f)
+                                            .roundToInt(),
+                                    ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Text(
+                        tr(R.string.metadata_online_help),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        if (empty) externalPreview = null else applyExternal(result)
+                    },
+                ) {
+                    Text(
+                        tr(
+                            if (empty) R.string.done
+                            else R.string.metadata_apply_online
+                        )
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { externalPreview = null }) {
+                    Text(tr(R.string.metadata_cancel))
+                }
+            },
+        )
+    }
+
     if (confirmUndo) {
         GlassDialog(
             onDismissRequest = { confirmUndo = false },
@@ -382,6 +658,30 @@ private fun candidateSummary(candidate: MetadataCandidate): String =
                 )
         }
         .joinToString(" · ")
+
+@Composable
+private fun MetadataProviderChoice(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().toggleable(
+            value = checked,
+            role = Role.Checkbox,
+            onValueChange = onCheckedChange,
+        ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Text(label, Modifier.padding(start = 8.dp))
+    }
+}
+
+private fun Set<MetadataProvider>.toggle(
+    provider: MetadataProvider,
+    enabled: Boolean,
+): Set<MetadataProvider> = if (enabled) this + provider else this - provider
 
 @Composable
 private fun SummaryCard(summary: MetadataSummary, busyText: String) {

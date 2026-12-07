@@ -2,7 +2,7 @@
 
 **Data:** 07-12-2026
 **Contexto:** 1434 de 1618 faixas com “Ano desconhecido”; não existe edição individual em Música; a atualização global foi evitada para não reescrever edições manuais.
-**Tipo:** proposta de produto/arquitetura. **M1 implementado na 0.1.52**; M2/M3 pendentes.
+**Tipo:** proposta de produto/arquitetura. **M1 implementado na 0.1.52**; **M2 (motor + UI) implementado**; M3 pendente.
 
 ---
 
@@ -12,10 +12,13 @@
 
 **M2a — Motor de metadados externos (sem UI): IMPLEMENTADO.**
 
+**M2b — Wizard online no Centro de Metadados: IMPLEMENTADO.**
+
 O motor M2a acrescenta iTunes, Deezer e MusicBrainz com correspondência por confiança,
 cache em disco, limites por fornecedor, pré-visualização segura e aplicação pelo job/undo
-do M1. A UI/wizard de seleção de fontes fica para a tarefa de UI seguinte; não há
-pré-visualização/aplicação automática em segundo plano.
+do M1. O M2b liga esse motor ao Centro de Metadados com seleção explícita de fornecedores,
+aviso de privacidade, progresso/cancelamento e relatório de correspondências. Continua a
+não haver pré-visualização/aplicação automática em segundo plano.
 
 O que já funciona:
 
@@ -30,6 +33,11 @@ O que já funciona:
 - **Centro de Metadados:** chip **Metadados** na Biblioteca com total, sem ano, sem género,
   bloqueadas e legado; **Preencher metadados em falta** mostra pré-visualização (contagens e
   exemplos), aplica e permite **Desfazer última atualização**.
+- **Pesquisa online (M2):** **Procurar metadados online** abre um wizard com iTunes/Deezer
+  (por omissão) e MusicBrainz opcional, aviso de privacidade e alternativa local. Mostra
+  progresso `feito/total` com **Cancelar**, pré-visualização com contagens por fornecedor,
+  ambíguas, sem correspondência, erros, exemplos com confiança e aplicação pelo mesmo
+  job/undo do M1. Só campos vazios e desbloqueados são escritos.
 - **Preenchimento seguro:** só ano/género vazios e desbloqueados; a fonte é primeiro a tag local
   (`MetadataTags`: ID3v2 `TYER`/`TDRC`/`TCON`, FLAC/Vorbis `DATE`/`YEAR`/`GENRE`) e depois o
   álbum ligado. Valores existentes, edições manuais e `LEGACY` não são reescritos.
@@ -40,8 +48,8 @@ O que já funciona:
 
 O que **não** está incluído:
 
-- **UI M2:** o wizard de fontes externas, seleção de modo online/offline e relatório visual
-  de correspondências. O motor já está disponível para essa UI.
+- **Serviço em segundo plano:** a pesquisa online corre em foreground e é cancelável; não há
+  job persistente para bibliotecas muito grandes.
 - **M3 / evolução:** fingerprint/AcoustID, edição em lote de campos (artista/álbum), desbloqueio
   por campo a partir do Centro e histórico/rollback mais rico. A edição em lote de ano/género
   por seleção também não está implementada.
@@ -227,7 +235,7 @@ Local: Biblioteca → **Metadados** (ou Settings → Saúde da biblioteca).
 | Fase | Entrega | Esforço |
 |---|---|---|
 | **M1 — Base segura** | schema 15 com `source`/`locked`; migração `LEGACY`; edição individual em Música + Explorar; lote “preencher vazios” com tags/álbum; preview/undo; filtros “Sem metadados” — **IMPLEMENTADO na 0.1.52** | 4–6 dias |
-| **M2 — Fontes externas** | MusicBrainz/iTunes/Deezer; matching/confiança; cache/rate-limit; modo offline; relatório — **PENDENTE** | 4–6 dias |
+| **M2 — Fontes externas** | MusicBrainz/iTunes/Deezer; matching/confiança; cache/rate-limit; modo offline; relatório — **IMPLEMENTADO (motor + UI)** | 4–6 dias |
 | **M3 — Avançado** | fingerprint/AcoustID; edição em lote de campos; histórico/rollback mais rico; sync de proveniência — **PENDENTE** | 3–5 dias |
 
 **Total M1+M2:** ~8–12 dias + validação. O M1 já resolve muitos “Sem ano” (tags/álbum) sem risco e dá a base de locks/preview/undo.
@@ -249,5 +257,5 @@ Local: Biblioteca → **Metadados** (ou Settings → Saúde da biblioteca).
 ## 12. Recomendação
 
 **M1 foi implementado na 0.1.52** (schema 15, edição individual com locks, Centro de Metadados,
-lote “preencher apenas vazios” com tags + álbum, preview e undo). O próximo passo é **M2**:
-MusicBrainz/iTunes/Deezer com confiança, cache, rate-limit e modo offline; M3 fica depois.
+lote “preencher apenas vazios” com tags + álbum, preview e undo). **M2 foi implementado** com
+iTunes/Deezer/MusicBrainz, confiança, cache, rate-limit, modo offline e wizard online; M3 fica depois.
