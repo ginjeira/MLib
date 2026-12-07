@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026)
-**Versão:** 1.8 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026)
+**Versão:** 1.9 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -340,3 +340,19 @@ Achados de inset inferior descobertos na auditoria de UI (`docs/mlib/UI-INSET-AU
 | CFV-07 | Crossfade — ganho de entrada | IMPLEMENTADO | `PlaybackQueue.kt` (`scheduleCrossfade`, `preloadNextReplayGain`, `onCrossfadeHandoff`); `AudioEffects.kt`; `LoudnessSetting.kt` | `LoudnessSettingTest`; `TrueCrossfadeTest` | O ReplayGain da faixa de entrada é calculado e aplicado ao motor B (`setNextTrackReplayGain`) e aguardado (até 750 ms) antes de `beginCrossfade`. No handoff, o `LoudnessEnhancer` só é desativado/reativado quando o alvo muda (`loudnessNeedsUpdate`), pelo que a reaplicação é idempotente e não introduz dip. Logs `MLibCrossfade` mostram próximo/início/handoff. Sem ficheiro local/ganho não há normalização fabricada. |
 
 > **Validação (0.1.50):** a publicação de **0.1.50** é o teste real da deteção automática a partir de 0.1.49; se a app já estiver na 0.1.50, não é esperada atualização. A validação de áudio do crossfade em dispositivo (`adb logcat -s MLibCrossfade`) e em Android Auto/DHU continua pendente.
+
+---
+
+## Smart Library A+B (0.1.51)
+
+**Data:** 07-12-2026.
+
+> **Natureza:** funcionalidade de produto (Fase A+B da Smart Library), não achado de remediação. Usa `IMPLEMENTADO`; as Fases C/D continuam pendentes e não são reivindicadas aqui.
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| SL-01 | Metadados por faixa | IMPLEMENTADO | `Library.kt` (schema 14, `addTrackFacetStorage`, `backfillTrackFacets`, `updateTrackMetadata`); `TrackFacets.kt`; `LibrarySync.kt` | `SmartLibraryTest` | `tracks.year`/`tracks.genre` com índices `tracks_year`/`tracks_genre` e backfill a partir de `album_tracks`/`albums`; `TrackFacets` aplica o fallback de álbum; edição por faixa; sync LWW no descritor de faixa (wire format 6 inalterado). |
+| SL-02 | Explorar / árvore de facetas | IMPLEMENTADO | `SmartLibrary.kt`; `BrowseScreen.kt`; `SpotygramUI.kt`; `shared/src/main/res/values*/strings.xml` | `SmartLibraryTest` | Entrada **Explorar** na Biblioteca; raízes Décadas/Géneros/Artistas/Álbuns/Sem metadados; drill-down Década→Género→Artista→Álbum→Faixas; Tocar tudo/Aleatório por nível; breadcrumbs; grupos desconhecidos; edição de ano/género por faixa ou pelo álbum. |
+| SL-03 | Validação | IMPLEMENTADO (desktop/CI) | — | 281 desktop + 52 server | Testes verdes na 0.1.51 e baseline Android em CI; a validação em dispositivo do fluxo Explorar continua recomendada. |
+
+**Limite:** Fase C (coleções inteligentes guardadas) e Fase D (Android Auto) **não** estão implementadas; ver [`SMART-LIBRARY-ORGANIZATION.md`](SMART-LIBRARY-ORGANIZATION.md).

@@ -409,3 +409,19 @@ Todas as definições (`equalizer_preset`, `normalize_volume`, `normalize_preamp
 3. **Pendente.** Validação de áudio em dispositivo (saída física, Bluetooth/headset, Android Auto, latência/handoff) e decisão de default-on. O caminho de motor único da 0.1.46 mantém-se o suportado por omissão.
 
 Detalhe canónico em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md); design em [`docs/mlib/AUDIO-QUALITY-PLAN.md`](docs/mlib/AUDIO-QUALITY-PLAN.md).
+
+---
+
+## 16. Pós-verificação 0.1.51 — Smart Library A+B
+
+**Data:** 07-12-2026
+**Versão:** 0.1.51 (Smart Library Fase A+B; tag e publicação no passo de release)
+
+Funcionalidades de produto (não achados de remediação). Não substitui os achados RC0–RC6.
+
+1. **SL-01 — Metadados por faixa.** Schema **14** acrescenta `tracks.year` e `tracks.genre` com índices e backfill a partir de `album_tracks`/`albums`; o álbum serve de fallback (`TrackFacets.kt`). `Library.updateTrackMetadata` edita por faixa; `year`/`genre` passam no descritor de sync (wire format 6). Teste: `SmartLibraryTest`.
+2. **SL-02 — Explorar / árvore de facetas.** `SmartLibrary.kt` e `BrowseScreen.kt` expõem Décadas/Géneros/Artistas/Álbuns/Sem metadados, drill-down Década→Género→Artista→Álbum→Faixas, Tocar tudo/Aleatório, breadcrumbs, grupos desconhecidos e edição de ano/género.
+3. **Validação.** 281 testes desktop + 52 de servidor; baseline Android em CI. A validação em dispositivo do fluxo Explorar continua recomendada.
+4. **Pendente.** Fase C (coleções inteligentes guardadas) e Fase D (Android Auto) **não** implementadas.
+
+Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/SMART-LIBRARY-ORGANIZATION.md`](docs/mlib/SMART-LIBRARY-ORGANIZATION.md).

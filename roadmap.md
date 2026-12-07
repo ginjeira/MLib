@@ -7,14 +7,14 @@
 
 Este é o plano de execução corrente. O histórico detalhado permanece em `docs/mlib/ROADMAP.md`.
 
-## 0. Estado das versões 0.1.27 a 0.1.50
+## 0. Estado das versões 0.1.27 a 0.1.51
 
 Verificado em **05-12-2026, 22:30 UTC**.
 
 | Item | Estado |
 |---|---|
-| Última release pública | **v0.1.42** (publicada em 05-12-2026 20:13:09) |
-| Versão corrente (local, não publicada) | **v0.1.50** (deteção automática de atualizações em cada abertura em foreground + verificação periódica de 15 min; ganho ReplayGain da faixa de entrada aplicado antes da sobreposição e handoff idempotente; tag e publicação no passo de release) |
+| Última release pública | **v0.1.50** |
+| Versão corrente (local, não publicada) | **v0.1.51** (Smart Library Fase A+B: ano/género por faixa com fallback de álbum e sync; Explorar com Décadas/Géneros/Artistas/Álbuns/Sem metadados, drill-down, Tocar tudo/Aleatório, breadcrumbs, edição de ano/género; Fases C/D pendentes; tag e publicação no passo de release) |
 | Versão anterior consolidada | **v0.1.43** (RC0–RC6 consolidadas; tag local) |
 | Tag `v0.1.27` | **Criada** (`fda3eb0`); build `45039489724` |
 | Tag `v0.1.28` | **Criada** (`6ccff1b`); build `45043559683` |
@@ -32,7 +32,7 @@ Verificado em **05-12-2026, 22:30 UTC**.
 | Tag `v0.1.40` | **Criada** (`41b950c`); build `47379064887` |
 | Tag `v0.1.41` | **Criada** (`a7d3b85`); build `47387165799` (attempt 2 após HTTP 429 do Maven Central) |
 | Tag `v0.1.42` | **Criada** (`836c79a`); build `47559324488` |
-| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035, 0.1.36 / 1036, 0.1.37 / 1037, 0.1.38 / 1038, 0.1.39 / 1039, 0.1.40 / 1040, 0.1.41 / 1041, 0.1.42 / 1042, 0.1.43 / 1043, 0.1.44 / 1044, 0.1.45 / 1045, 0.1.46 / 1046, 0.1.47 / 1047, 0.1.48 / 1048, 0.1.49 / 1049 e 0.1.50 / 1050 |
+| Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035, 0.1.36 / 1036, 0.1.37 / 1037, 0.1.38 / 1038, 0.1.39 / 1039, 0.1.40 / 1040, 0.1.41 / 1041, 0.1.42 / 1042, 0.1.43 / 1043, 0.1.44 / 1044, 0.1.45 / 1045, 0.1.46 / 1046, 0.1.47 / 1047, 0.1.48 / 1048, 0.1.49 / 1049, 0.1.50 / 1050 e 0.1.51 / 1051 |
 | Assinatura | `6e8fc1d09b55e70c6183b8cbbebad96d935f01a24558af356b697a942541e200` |
 | Publicação automática | **Desativada**; cada versão é acordada com o owner |
 | Próxima versão | **A acordar**; Wave 1 do servidor em validação; **Google TV congelada** |
@@ -156,6 +156,7 @@ Verificado em **05-12-2026, 22:30 UTC**.
 - **0.1.45:** patch de UI pós-0.1.44 — separador Definições deixa de ficar escondido atrás da barra do now-playing (`embeddedInDock`), detalhe de artista passa a reservar `LocalDockInset + 24.dp` em vez de 120dp fixos, e a folha da fila de reprodução ganha padding inferior. Auditoria de insets registada em `docs/mlib/UI-INSET-AUDIT.md`; baseline CI verde (`ace0858`, run 47702602185).
 - **0.1.46:** qualidade de áudio local por dispositivo — secção “Qualidade de reprodução” com equalizador (`OFF/FLAT/ROCK/POP/JAZZ/BASS/VOCAL` e reposição; `Equalizer` no Android, filtro `af` no mpv), normalização/ReplayGain em MP3/FLAC com limitação por pico e pré-amplificação (`LoudnessEnhancer` no Android, `replaygain` no mpv) e transição com fade-out/in em faixas automáticas (`0/2/4/6/8/12 s`, explicitamente sem sobreposição). Chaves locais fora de `LibrarySync.settings`; crossfade sobreposto fica para a evolução com dois motores/`AudioProcessor`. Mantém as correções de inset da 0.1.45.
 - **0.1.47:** crossfade verdadeiro/sobreposto em beta — `CrossfadePlayer` composto por dois `ExoPlayer` com pré-carregamento, sobreposição e handoff, efeitos (EQ/normalização) por motor, e recuo para o fade simples quando o segundo motor não está disponível. Novo interruptor local `true_crossfade` (desligado por omissão) em Definições → Qualidade de reprodução; o serviço lê a flag no arranque. Mantém a 0.1.46; requer validação de áudio em dispositivo.
+- **0.1.51:** Smart Library Fase A+B. As faixas passam a guardar ano e género próprios (schema 14, índices e backfill a partir dos álbuns, com o álbum como fallback e sincronização por faixa); nova entrada **Explorar** na Biblioteca com árvore Décadas/Géneros/Artistas/Álbuns/Sem metadados, drill-down Década→Género→Artista→Álbum→Faixas, Tocar tudo/Aleatório por nível, breadcrumbs, grupos de desconhecidos e edição de ano/género por faixa ou pelo álbum. Faixas sem ano nem género após o fallback aparecem em “Sem metadados”. Fases C (coleções inteligentes) e D (Android Auto) continuam pendentes.
 - **0.1.50:** deteção automática de atualizações e ganho no crossfade. As verificações automáticas passam a correr em cada abertura em foreground e a cada 15 min enquanto a UI está em foreground (sem agendamento em segundo plano), mantendo “Última verificação”, o backoff de falha e o `Retry-After`; uma versão nova gera snackbar uma vez por versão, além do banner, e as verificações manuais continuam a ignorar a janela local. A janela de sucesso de 15 min deixou de suprimir verificações. No crossfade, o ReplayGain da faixa de entrada é aplicado ao motor B antes da sobreposição e a reaplicação do `LoudnessEnhancer` no handoff é idempotente, removendo o dip de nível no fim da transição; logs `MLibCrossfade` registam próximo/início/handoff. A validação Android Auto/DHU continua pendente.
 - **0.1.49:** crossfade consolidado. A duração (Desligado/2/4/6/8/12 s) é a única definição; o interruptor experimental `true_crossfade` e o fade-out/fade-in simples foram removidos. O Android usa sempre o player de dois motores (`CrossfadePlayer`) e, se o segundo motor não estiver pronto ou o composto falhar, a transição é normal (sem fade). O leitor completo mostra um chip compacto XF + “Crossfade · N s” em vez de barras A/B/timeline; o mini-player e a fila mantêm indicadores XF; a notificação e o Android Auto mantêm `Crossfade: A → B` e arte XF. As Definições mostram apenas a duração (anotada “Apenas Android” no desktop). A validação Android Auto/DHU continua pendente.
 - **0.1.48:** verificação automática de atualizações a cada 15 min (em vez de 24 h), com “Última verificação” nas Definições e verificação imediata ao ativar o interruptor; as verificações manuais continuam a ignorar a janela e o `Retry-After` é respeitado. Visibilidade do crossfade Fase 1+2: cartão A/B com ganhos, linha temporal e etiquetas no leitor completo, badge no mini-player, marcadores de entrada/saída na fila, modo efetivo e pré-visualização do envelope nas Definições; subtítulo `Crossfade: A → B` / `Fade: ...` e arte gerada com badge `XF`/`FADE` na notificação e no Android Auto. O crossfade verdadeiro continua em beta, desligado por omissão, com recuo para o fade simples; o Android Auto precisa de validação com DHU/dispositivo.
