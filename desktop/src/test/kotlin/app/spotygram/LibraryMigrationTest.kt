@@ -453,6 +453,84 @@ class LibraryMigrationTest {
     }
 
     @Test
+    fun upgradingSchemaFourteenAddsMetadataProvenanceAndBackfillsLegacy(): Unit = runBlocking {
+        val root = Files.createTempDirectory("mlib-metadata-schema").toFile()
+        val initial = library(root)
+        try {
+            initial.reload()
+            initial.source(ChatChoice(1, "Source"), true)
+            initial.upsert(
+                listOf(
+                    Track(
+                        "1:10", 1, 10, 100, "Known", "Artist", 180, 1_000, "Source", 2,
+                        year = 1999,
+                        genre = "Rock",
+                    ),
+                    Track(
+                        "1:11", 1, 11, 101, "Empty", "Artist", 180, 1_000, "Source", 1,
+                    ),
+                ),
+            )
+        } finally {
+            initial.close()
+        }
+        DesktopDatabase(File(root, "library.db")).use { db ->
+            db.execSQL("DROP TABLE metadata_changes")
+            db.execSQL("DROP TABLE metadata_jobs")
+            db.execSQL("ALTER TABLE tracks DROP COLUMN year_source")
+            db.execSQL("ALTER TABLE tracks DROP COLUMN year_locked")
+            db.execSQL("ALTER TABLE tracks DROP COLUMN genre_source")
+            db.execSQL("ALTER TABLE tracks DROP COLUMN genre_locked")
+            db.execSQL("PRAGMA user_version=14")
+        }
+
+        val upgraded = library(root)
+        try {
+            upgraded.reload()
+            val known = upgraded.state.value.tracks.single { it.id == "1:10" }
+            val empty = upgraded.state.value.tracks.single { it.id == "1:11" }
+            assertEquals(1999, known.year)
+            assertEquals("Rock", known.genre)
+            assertEquals("LEGACY", known.yearSource)
+            assertEquals("LEGACY", known.genreSource)
+            assertTrue(!known.yearLocked && !known.genreLocked)
+            assertEquals("", empty.yearSource)
+            assertEquals("", empty.genreSource)
+        } finally {
+            upgraded.close()
+        }
+
+        DesktopDatabase(File(root, "library.db")).use { db ->
+            val columns =
+                db.rawQuery("PRAGMA table_info(tracks)", null).use { c ->
+                    buildList { while (c.moveToNext()) add(c.getString(1)) }
+                }
+            assertTrue(columns.containsAll(listOf("year_source", "year_locked", "genre_source", "genre_locked")))
+            val tables =
+                db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+                    buildList { while (c.moveToNext()) add(c.getString(0)) }
+                }
+            assertTrue(tables.containsAll(listOf("metadata_jobs", "metadata_changes")))
+            // A lock that already exists must survive a repeated upgrade pass.
+            db.execSQL("UPDATE tracks SET year_locked=1 WHERE id='1:10'")
+            db.execSQL("PRAGMA user_version=14")
+        }
+
+        val repeated = library(root)
+        try {
+            repeated.reload()
+            val known = repeated.state.value.tracks.single { it.id == "1:10" }
+            assertEquals("LEGACY", known.yearSource)
+            assertEquals("LEGACY", known.genreSource)
+            assertTrue(known.yearLocked)
+            assertTrue(!known.genreLocked)
+        } finally {
+            repeated.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun upgradingSchemaThirteenAddsAndBackfillsTrackFacets(): Unit = runBlocking {
         val root = Files.createTempDirectory("mlib-track-facets").toFile()
         val initial = library(root)

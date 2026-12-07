@@ -64,11 +64,18 @@ class LibrarySyncProtocolTest {
         assertEquals(2, LibrarySync.decode(packet).size)
     }
 
-    private fun trackDescriptor(art: String? = null, year: Int? = null, genre: String? = null) =
+    private fun trackDescriptor(
+        art: String? = null,
+        year: Int? = null,
+        genre: String? = null,
+        id: String = "123:456",
+        chat: Long = 123L,
+        message: Long = 456L,
+    ) =
         JSONObject()
-            .put("id", "123:456")
-            .put("chat", 123L)
-            .put("message", 456L)
+            .put("id", id)
+            .put("chat", chat)
+            .put("message", message)
             .put("title", "Song")
             .put("artist", "Artist")
             .put("duration", 200)
@@ -390,6 +397,248 @@ class LibrarySyncProtocolTest {
         val longGenre =
             JSONArray().put(row("track/123:456", 1, writerA, trackDescriptor(genre = "x".repeat(129))))
         assertTrue(runCatching { LibrarySync.decode(longGenre) }.isFailure)
+    }
+
+    @Test
+    fun descriptorIncludesMetadataProvenanceAndLocks() = runBlocking {
+        val root = Files.createTempDirectory("mlib-protocol-provenance").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            library.source(ChatChoice(1, "Source"), true)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            library.upsert(listOf(track))
+            library.reload()
+            library.updateTrackMetadata(track.id, 1999, "Rock")
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val descriptor = checkNotNull(library.sync.descriptor(db, track.id))
+                assertEquals("USER", descriptor.getString("year_source"))
+                assertEquals("USER", descriptor.getString("genre_source"))
+                assertTrue(descriptor.getBoolean("year_locked"))
+                assertTrue(descriptor.getBoolean("genre_locked"))
+            }
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun updateTrackMetadataMarksOnlyEditedFieldsAsUser() = runBlocking {
+        val root = Files.createTempDirectory("mlib-manual-provenance").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            library.source(ChatChoice(1, "Source"), true)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            library.upsert(listOf(track))
+            library.reload()
+
+            library.updateTrackMetadata(track.id, 1985, "Rock")
+            val edited = library.state.value.tracks.single()
+            assertEquals("USER", edited.yearSource)
+            assertEquals("USER", edited.genreSource)
+            assertTrue(edited.yearLocked)
+            assertTrue(edited.genreLocked)
+
+            library.updateTrackMetadata(track.id, 0, "")
+            val cleared = library.state.value.tracks.single()
+            assertEquals(0, cleared.year)
+            assertEquals("", cleared.genre)
+            assertEquals("", cleared.yearSource)
+            assertEquals("", cleared.genreSource)
+            // protect defaults to true even when a field is cleared.
+            assertTrue(cleared.yearLocked)
+            assertTrue(cleared.genreLocked)
+
+            library.updateTrackMetadata(track.id, 2001, "Jazz", protect = false)
+            val unprotected = library.state.value.tracks.single()
+            assertEquals("USER", unprotected.yearSource)
+            assertEquals("USER", unprotected.genreSource)
+            assertFalse(unprotected.yearLocked)
+            assertFalse(unprotected.genreLocked)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun untouchedFieldKeepsItsSourceWhenOnlyYearChanges() = runBlocking {
+        val root = Files.createTempDirectory("mlib-untouched-source").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            library.source(ChatChoice(1, "Source"), true)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            library.upsert(listOf(track))
+            library.reload()
+            library.updateTrackMetadata(track.id, 1985, "Rock")
+            library.updateTrackMetadata(track.id, 1990, "Rock")
+            val changed = library.state.value.tracks.single()
+            assertEquals("USER", changed.yearSource)
+            assertEquals("USER", changed.genreSource)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun peerMaterializesMetadataProvenanceAndLocks() = runBlocking {
+        val rootA = Files.createTempDirectory("mlib-provenance-a").toFile()
+        val rootB = Files.createTempDirectory("mlib-provenance-b").toFile()
+        val a = library(rootA)
+        val b = library(rootB)
+        try {
+            a.reload()
+            b.reload()
+            a.sync.bind(1L)
+            b.sync.bind(1L)
+            a.source(ChatChoice(1, "Source"), true)
+            b.source(ChatChoice(1, "Source"), true)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            a.upsert(listOf(track))
+            b.upsert(listOf(track))
+            a.reload()
+            b.reload()
+
+            a.updateTrackMetadata(track.id, 1985, "Rock")
+            b.sync.merge(a.sync.records())
+            b.reload()
+
+            val received = b.state.value.tracks.single { it.id == track.id }
+            assertEquals(1985, received.year)
+            assertEquals("Rock", received.genre)
+            assertEquals("USER", received.yearSource)
+            assertEquals("USER", received.genreSource)
+            assertTrue(received.yearLocked)
+            assertTrue(received.genreLocked)
+        } finally {
+            a.close()
+            b.close()
+            rootA.deleteRecursively()
+            rootB.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun oldPacketWithoutProvenanceKeepsLocalLocksAndSources() = runBlocking {
+        val root = Files.createTempDirectory("mlib-old-provenance").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            library.source(ChatChoice(1, "Source"), true)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            library.upsert(listOf(track))
+            library.reload()
+            library.updateTrackMetadata(track.id, 1985, "Rock")
+
+            val clock = library.sync.records().maxOfOrNull { it.clock } ?: 0L
+            val oldPackets = listOf(
+                LibrarySync.Record(
+                    "track/${track.id}",
+                    clock + 1,
+                    writerA,
+                    JSONObject().put("v", trackDescriptor(id = track.id, chat = 1L, message = 10L)).toString(),
+                )
+            )
+            library.sync.merge(oldPackets)
+            library.reload()
+
+            val kept = library.state.value.tracks.single { it.id == track.id }
+            assertEquals(1985, kept.year)
+            assertEquals("Rock", kept.genre)
+            assertEquals("USER", kept.yearSource)
+            assertEquals("USER", kept.genreSource)
+            assertTrue(kept.yearLocked)
+            assertTrue(kept.genreLocked)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun newerPacketCannotClearRemoteLock() = runBlocking {
+        val root = Files.createTempDirectory("mlib-lock-monotonic").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            library.source(ChatChoice(1, "Source"), true)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            library.upsert(listOf(track))
+            library.reload()
+            library.updateTrackMetadata(track.id, 1985, "Rock")
+
+            val clock = library.sync.records().maxOfOrNull { it.clock } ?: 0L
+            val unlock =
+                trackDescriptor(id = track.id, chat = 1L, message = 10L)
+                    .put("year", 1985)
+                    .put("genre", "Rock")
+                    .put("year_source", "USER")
+                    .put("genre_source", "USER")
+                    .put("year_locked", false)
+                    .put("genre_locked", false)
+            library.sync.merge(
+                listOf(
+                    LibrarySync.Record(
+                        "track/${track.id}",
+                        clock + 1,
+                        writerA,
+                        JSONObject().put("v", unlock).toString(),
+                    )
+                )
+            )
+            library.reload()
+
+            val kept = library.state.value.tracks.single { it.id == track.id }
+            assertTrue(kept.yearLocked)
+            assertTrue(kept.genreLocked)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun blankRemoteSourceDoesNotEraseLocalProvenance() = runBlocking {
+        val root = Files.createTempDirectory("mlib-blank-source").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            library.source(ChatChoice(1, "Source"), true)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            library.upsert(listOf(track))
+            library.reload()
+            library.updateTrackMetadata(track.id, 1985, "Rock")
+
+            val clock = library.sync.records().maxOfOrNull { it.clock } ?: 0L
+            val blank =
+                trackDescriptor(id = track.id, chat = 1L, message = 10L)
+                    .put("year_source", "")
+                    .put("genre_source", "")
+            library.sync.merge(
+                listOf(
+                    LibrarySync.Record(
+                        "track/${track.id}",
+                        clock + 1,
+                        writerA,
+                        JSONObject().put("v", blank).toString(),
+                    )
+                )
+            )
+            library.reload()
+
+            val kept = library.state.value.tracks.single { it.id == track.id }
+            assertEquals(1985, kept.year)
+            assertEquals("Rock", kept.genre)
+            assertEquals("USER", kept.yearSource)
+            assertEquals("USER", kept.genreSource)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
     }
 }
 

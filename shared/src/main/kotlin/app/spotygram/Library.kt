@@ -15,7 +15,7 @@ class Library(private val platform: Platform) : AutoCloseable {
     val sync: LibrarySync = LibrarySync(platform, { writableDatabase }, { reload() })
     private val publishing = Mutex()
     private val storage = lazy {
-        platform.openDatabase("library.db", 14, ::onCreate, ::onUpgrade, ::onOpen)
+        platform.openDatabase("library.db", 15, ::onCreate, ::onUpgrade, ::onOpen)
     }
     private val database
         get() = storage.value
@@ -32,12 +32,13 @@ class Library(private val platform: Platform) : AutoCloseable {
 
     private fun onCreate(db: SqlDatabase) {
         db.execSQL(
-            "CREATE TABLE tracks(id TEXT PRIMARY KEY,chat INTEGER,message INTEGER,file INTEGER,title TEXT,artist TEXT,duration INTEGER,size INTEGER,source TEXT,date INTEGER,art TEXT DEFAULT '',path TEXT DEFAULT '',liked INTEGER DEFAULT 0,available INTEGER DEFAULT 1,document INTEGER DEFAULT 0,file_key TEXT DEFAULT '',remote_id TEXT DEFAULT '',saved INTEGER DEFAULT 0,profile_user INTEGER NOT NULL DEFAULT 0,profile_position INTEGER NOT NULL DEFAULT -1,year INTEGER NOT NULL DEFAULT 0,genre TEXT NOT NULL DEFAULT '')"
+            "CREATE TABLE tracks(id TEXT PRIMARY KEY,chat INTEGER,message INTEGER,file INTEGER,title TEXT,artist TEXT,duration INTEGER,size INTEGER,source TEXT,date INTEGER,art TEXT DEFAULT '',path TEXT DEFAULT '',liked INTEGER DEFAULT 0,available INTEGER DEFAULT 1,document INTEGER DEFAULT 0,file_key TEXT DEFAULT '',remote_id TEXT DEFAULT '',saved INTEGER DEFAULT 0,profile_user INTEGER NOT NULL DEFAULT 0,profile_position INTEGER NOT NULL DEFAULT -1,year INTEGER NOT NULL DEFAULT 0,genre TEXT NOT NULL DEFAULT '',year_source TEXT NOT NULL DEFAULT '',year_locked INTEGER NOT NULL DEFAULT 0,genre_source TEXT NOT NULL DEFAULT '',genre_locked INTEGER NOT NULL DEFAULT 0)"
         )
         db.execSQL("CREATE INDEX tracks_file ON tracks(file)")
         db.execSQL("CREATE INDEX tracks_chat ON tracks(chat)")
         db.execSQL("CREATE INDEX tracks_year ON tracks(year)")
         db.execSQL("CREATE INDEX tracks_genre ON tracks(genre)")
+        createMetadataHistoryStorage(db)
         db.execSQL(
             "CREATE TABLE sources(id INTEGER PRIMARY KEY,title TEXT,cursor INTEGER DEFAULT 0,complete INTEGER DEFAULT 0,document_cursor INTEGER DEFAULT 0,documents_complete INTEGER DEFAULT 0,newest INTEGER DEFAULT 0,document_newest INTEGER DEFAULT 0)"
         )
@@ -123,6 +124,13 @@ class Library(private val platform: Platform) : AutoCloseable {
                 db.execSQL("ALTER TABLE playlists ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
         }
         if (oldVersion < 14) backfillTrackFacets(db)
+        if (oldVersion < 15) {
+            // Must run after the schema 14 facet backfill so values it inherits from an
+            // album are also stamped as legacy provenance.
+            addTrackMetadataStorage(db)
+            createMetadataHistoryStorage(db)
+            backfillTrackMetadataSources(db)
+        }
     }
 
     private fun addTrackFacetStorage(db: SqlDatabase) {
@@ -146,6 +154,53 @@ class Library(private val platform: Platform) : AutoCloseable {
         )
         db.execSQL(
             "UPDATE tracks SET genre=(SELECT a.genre FROM album_tracks at JOIN albums a ON a.id=at.album_id WHERE at.track=tracks.id AND TRIM(a.genre)<>'' ORDER BY at.position,at.album_id LIMIT 1) WHERE TRIM(COALESCE(genre,''))='' AND EXISTS(SELECT 1 FROM album_tracks at JOIN albums a ON a.id=at.album_id WHERE at.track=tracks.id AND TRIM(a.genre)<>'')"
+        )
+    }
+
+    /**
+     * Adds per-field provenance/lock columns idempotently. A database stamped with a
+     * previous version can be missing any subset of them and still be repaired.
+     */
+    private fun addTrackMetadataStorage(db: SqlDatabase) {
+        fun hasTrackColumn(name: String): Boolean =
+            db.rawQuery("PRAGMA table_info(tracks)", null).use { cursor ->
+                var found = false
+                while (cursor.moveToNext()) if (cursor.getString(1) == name) found = true
+                found
+            }
+        if (!hasTrackColumn("year_source"))
+            db.execSQL("ALTER TABLE tracks ADD COLUMN year_source TEXT NOT NULL DEFAULT ''")
+        if (!hasTrackColumn("year_locked"))
+            db.execSQL("ALTER TABLE tracks ADD COLUMN year_locked INTEGER NOT NULL DEFAULT 0")
+        if (!hasTrackColumn("genre_source"))
+            db.execSQL("ALTER TABLE tracks ADD COLUMN genre_source TEXT NOT NULL DEFAULT ''")
+        if (!hasTrackColumn("genre_locked"))
+            db.execSQL("ALTER TABLE tracks ADD COLUMN genre_locked INTEGER NOT NULL DEFAULT 0")
+    }
+
+    /**
+     * Stamps values that already existed before schema 15 as LEGACY. Idempotent: a source
+     * that is already known (LEGACY, USER, TAG, ALBUM, ...) is never rewritten, and locks
+     * are left untouched.
+     */
+    private fun backfillTrackMetadataSources(db: SqlDatabase) {
+        db.execSQL(
+            "UPDATE tracks SET year_source='LEGACY' WHERE year<>0 AND TRIM(COALESCE(year_source,''))=''"
+        )
+        db.execSQL(
+            "UPDATE tracks SET genre_source='LEGACY' WHERE TRIM(COALESCE(genre,''))<>'' AND TRIM(COALESCE(genre_source,''))=''"
+        )
+    }
+
+    private fun createMetadataHistoryStorage(db: SqlDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS metadata_jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL DEFAULT '',started_at INTEGER NOT NULL DEFAULT 0,finished_at INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT '',applied_count INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS metadata_changes(job_id INTEGER NOT NULL,track TEXT NOT NULL,field TEXT NOT NULL,old_value TEXT NOT NULL DEFAULT '',new_value TEXT NOT NULL DEFAULT '',old_source TEXT NOT NULL DEFAULT '',new_source TEXT NOT NULL DEFAULT '',old_locked INTEGER NOT NULL DEFAULT 0,new_locked INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(job_id,track,field))"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS metadata_changes_track ON metadata_changes(track)"
         )
     }
 
@@ -311,7 +366,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                 }
             val profileTitles = profiles.associate { it.id to it.title }
             db.rawQuery(
-                    "SELECT tracks.id,chat,message,file,tracks.title,artist,duration,size,source,date,art,tracks.path,liked,available,document,tracks.file_key,tracks.remote_id,saved,profile_user,profile_position,CASE WHEN temporary_audio.file_key IS NULL THEN 0 ELSE 1 END,CASE WHEN profile_user=0 OR liked=1 OR tracks.id IN(SELECT track FROM playlist_tracks) OR (profile_position>=0 AND profile_user IN(SELECT id FROM profiles WHERE selected=1)) THEN 1 ELSE 0 END,year,genre FROM tracks LEFT JOIN temporary_audio ON tracks.file_key=temporary_audio.file_key WHERE profile_user!=0 OR chat=0 OR tracks.path!='' OR liked=1 OR tracks.id IN (SELECT track FROM playlist_tracks) OR chat IN (SELECT id FROM sources) ORDER BY date DESC,tracks.id DESC",
+                    "SELECT tracks.id,chat,message,file,tracks.title,artist,duration,size,source,date,art,tracks.path,liked,available,document,tracks.file_key,tracks.remote_id,saved,profile_user,profile_position,CASE WHEN temporary_audio.file_key IS NULL THEN 0 ELSE 1 END,CASE WHEN profile_user=0 OR liked=1 OR tracks.id IN(SELECT track FROM playlist_tracks) OR (profile_position>=0 AND profile_user IN(SELECT id FROM profiles WHERE selected=1)) THEN 1 ELSE 0 END,year,genre,year_source,year_locked,genre_source,genre_locked FROM tracks LEFT JOIN temporary_audio ON tracks.file_key=temporary_audio.file_key WHERE profile_user!=0 OR chat=0 OR tracks.path!='' OR liked=1 OR tracks.id IN (SELECT track FROM playlist_tracks) OR chat IN (SELECT id FROM sources) ORDER BY date DESC,tracks.id DESC",
                     null,
                 )
                 .use { c ->
@@ -343,6 +398,10 @@ class Library(private val platform: Platform) : AutoCloseable {
                             inLibrary = c.getInt(21) == 1,
                             year = c.getInt(22),
                             genre = c.getString(23),
+                            yearSource = c.getString(24),
+                            yearLocked = c.getInt(25) == 1,
+                            genreSource = c.getString(26),
+                            genreLocked = c.getInt(27) == 1,
                         )
                 }
             val lists = mutableListOf<Playlist>()
@@ -446,6 +505,12 @@ class Library(private val platform: Platform) : AutoCloseable {
                     if (t.art.isNotEmpty()) put("art", t.art)
                     if (t.year != 0) put("year", t.year)
                     if (t.genre.isNotEmpty()) put("genre", t.genre)
+                    // Provenance/locks are additive: a plain upsert (legacy callers keep the
+                    // defaults) must never erase a source or clear a lock.
+                    if (t.yearSource.isNotEmpty()) put("year_source", t.yearSource)
+                    if (t.yearLocked) put("year_locked", 1)
+                    if (t.genreSource.isNotEmpty()) put("genre_source", t.genreSource)
+                    if (t.genreLocked) put("genre_locked", 1)
                     if (t.path.isNotEmpty())
                         put("path", t.path.takeIf { validAudioCopy(it, t.size) }.orEmpty())
                 }
@@ -966,20 +1031,60 @@ class Library(private val platform: Platform) : AutoCloseable {
         reload()
     }
 
-    suspend fun updateTrackMetadata(id: String, year: Int, genre: String) =
+    /**
+     * Applies a manual year/genre correction. Only fields whose value actually changes are
+     * marked with `USER` provenance (or `''` when cleared) and receive [protect] as their
+     * lock; untouched fields keep their previous source and lock untouched.
+     */
+    suspend fun updateTrackMetadata(id: String, year: Int, genre: String, protect: Boolean = true) =
         withContext(Dispatchers.IO) {
             require(year == 0 || year in 1000..2100) { "Invalid track year" }
             val value = genre.trim()
             require(value.length <= 128) { "Track genre is too long" }
             writableDatabase.transaction {
+                var currentYear = 0
+                var currentGenre = ""
+                var currentYearSource = ""
+                var currentGenreSource = ""
+                var currentYearLocked = false
+                var currentGenreLocked = false
                 val exists =
-                    rawQuery("SELECT 1 FROM tracks WHERE id=?", arrayOf(id)).use {
-                        it.moveToFirst()
-                    }
+                    rawQuery(
+                            "SELECT year,genre,year_source,genre_source,year_locked,genre_locked FROM tracks WHERE id=?",
+                            arrayOf(id),
+                        )
+                        .use { c ->
+                            if (!c.moveToFirst()) false
+                            else {
+                                currentYear = c.getInt(0)
+                                currentGenre = c.getString(1).trim()
+                                currentYearSource = c.getString(2)
+                                currentGenreSource = c.getString(3)
+                                currentYearLocked = c.getInt(4) == 1
+                                currentGenreLocked = c.getInt(5) == 1
+                                true
+                            }
+                        }
                 check(exists) { "Track not found" }
+                val yearEdited = year != currentYear
+                val genreEdited = value != currentGenre
+                val yearSource =
+                    if (yearEdited) (if (year != 0) "USER" else "") else currentYearSource
+                val genreSource =
+                    if (genreEdited) (if (value.isNotEmpty()) "USER" else "") else currentGenreSource
+                val yearLocked = if (yearEdited) protect else currentYearLocked
+                val genreLocked = if (genreEdited) protect else currentGenreLocked
                 execSQL(
-                    "UPDATE tracks SET year=?,genre=? WHERE id=?",
-                    arrayOf<Any>(year, value, id),
+                    "UPDATE tracks SET year=?,genre=?,year_source=?,genre_source=?,year_locked=?,genre_locked=? WHERE id=?",
+                    arrayOf<Any>(
+                        year,
+                        value,
+                        yearSource,
+                        genreSource,
+                        if (yearLocked) 1 else 0,
+                        if (genreLocked) 1 else 0,
+                        id,
+                    ),
                 )
                 sync.descriptor(this, id)?.let { descriptor ->
                     sync.edit(this, mapOf("track/$id" to descriptor))
@@ -987,6 +1092,326 @@ class Library(private val platform: Platform) : AutoCloseable {
             }
             reload()
         }
+
+    /**
+     * Read-only preview of the safe "fill missing" batch. Only tracks whose stored year is
+     * 0 and/or genre is blank are considered. Locked fields are skipped. For each still-missing
+     * field the local file tags are tried first, then the linked album. Nothing is written.
+     */
+    suspend fun previewMissingMetadata(): MetadataFillPreview =
+        withContext(Dispatchers.IO) {
+            val db = readableDatabase
+            val albumYear = mutableMapOf<String, Int>()
+            val albumGenre = mutableMapOf<String, String>()
+            db.rawQuery(
+                    "SELECT at.track,a.year,a.genre FROM album_tracks at JOIN albums a ON a.id=at.album_id WHERE a.account=? ORDER BY at.position,at.album_id",
+                    arrayOf(sync.account.toString()),
+                )
+                .use { c ->
+                    while (c.moveToNext()) {
+                        val track = c.getString(0)
+                        val year = albumYearValue(c.getString(1))
+                        if (year != 0) albumYear.putIfAbsent(track, year)
+                        val genre = c.getString(2).trim().take(128)
+                        if (genre.isNotEmpty()) albumGenre.putIfAbsent(track, genre)
+                    }
+                }
+            val candidates = mutableListOf<MetadataCandidate>()
+            var yearCount = 0
+            var genreCount = 0
+            var lockedSkipped = 0
+            db.rawQuery(
+                    "SELECT id,path,year,genre,year_locked,genre_locked FROM tracks ORDER BY id",
+                    null,
+                )
+                .use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getString(0)
+                        val path = c.getString(1)
+                        val storedYear = c.getInt(2)
+                        val storedGenre = c.getString(3).trim()
+                        val yearLocked = c.getInt(4) == 1
+                        val genreLocked = c.getInt(5) == 1
+                        val yearMissing = storedYear == 0
+                        val genreMissing = storedGenre.isEmpty()
+                        if (!yearMissing && !genreMissing) continue
+                        val tag =
+                            if (
+                                path.isNotEmpty() &&
+                                    (yearMissing && !yearLocked || genreMissing && !genreLocked)
+                            ) {
+                                val file = File(path)
+                                if (file.isFile) MetadataTags.read(file) else null
+                            } else null
+                        var year = 0
+                        var yearSource = ""
+                        if (yearMissing) {
+                            if (yearLocked) lockedSkipped++
+                            else {
+                                val tagYear = tag?.year ?: 0
+                                if (tagYear != 0) {
+                                    year = tagYear
+                                    yearSource = METADATA_SOURCE_TAG
+                                } else {
+                                    val album = albumYear[id] ?: 0
+                                    if (album != 0) {
+                                        year = album
+                                        yearSource = METADATA_SOURCE_ALBUM
+                                    }
+                                }
+                            }
+                        }
+                        var genre = ""
+                        var genreSource = ""
+                        if (genreMissing) {
+                            if (genreLocked) lockedSkipped++
+                            else {
+                                val tagGenre = tag?.genre?.trim().orEmpty()
+                                if (tagGenre.isNotEmpty()) {
+                                    genre = tagGenre.take(128)
+                                    genreSource = METADATA_SOURCE_TAG
+                                } else {
+                                    val album = albumGenre[id].orEmpty()
+                                    if (album.isNotEmpty()) {
+                                        genre = album
+                                        genreSource = METADATA_SOURCE_ALBUM
+                                    }
+                                }
+                            }
+                        }
+                        if (year != 0 || genre.isNotEmpty()) {
+                            if (year != 0) yearCount++
+                            if (genre.isNotEmpty()) genreCount++
+                            candidates += MetadataCandidate(id, year, yearSource, genre, genreSource)
+                        }
+                    }
+                }
+            MetadataFillPreview(candidates, yearCount, genreCount, lockedSkipped, candidates.take(5))
+        }
+
+    /**
+     * Applies only the fields that are still empty and unlocked at write time. The whole
+     * batch, its history rows and the sync descriptors share one transaction. Returns the
+     * number of applied fields (a track filling both year and genre counts twice).
+     */
+    suspend fun applyMissingMetadata(preview: MetadataFillPreview): Int =
+        withContext(Dispatchers.IO) {
+            if (preview.candidates.isEmpty()) return@withContext 0
+            val changed = linkedSetOf<String>()
+            var applied = 0
+            writableDatabase.transaction {
+                val now = System.currentTimeMillis()
+                val jobId =
+                    insertOrThrow(
+                        "metadata_jobs",
+                        null,
+                        Values().apply {
+                            put("kind", "fill_missing")
+                            put("started_at", now)
+                            put("finished_at", 0L)
+                            put("status", "RUNNING")
+                            put("applied_count", 0)
+                        },
+                    )
+                for (candidate in preview.candidates) {
+                    var year = 0
+                    var genre = ""
+                    var yearSource = ""
+                    var genreSource = ""
+                    var yearLocked = false
+                    var genreLocked = false
+                    val exists =
+                        rawQuery(
+                                "SELECT year,genre,year_source,genre_source,year_locked,genre_locked FROM tracks WHERE id=?",
+                                arrayOf(candidate.trackId),
+                            )
+                            .use { c ->
+                                if (!c.moveToFirst()) false
+                                else {
+                                    year = c.getInt(0)
+                                    genre = c.getString(1).trim()
+                                    yearSource = c.getString(2)
+                                    genreSource = c.getString(3)
+                                    yearLocked = c.getInt(4) == 1
+                                    genreLocked = c.getInt(5) == 1
+                                    true
+                                }
+                            }
+                    if (!exists) continue
+                    val fillYear =
+                        candidate.year != 0 &&
+                            year == 0 &&
+                            !yearLocked &&
+                            candidate.yearSource in
+                                setOf(METADATA_SOURCE_TAG, METADATA_SOURCE_ALBUM)
+                    val fillGenre =
+                        candidate.genre.isNotEmpty() &&
+                            genre.isEmpty() &&
+                            !genreLocked &&
+                            candidate.genreSource in
+                                setOf(METADATA_SOURCE_TAG, METADATA_SOURCE_ALBUM)
+                    if (!fillYear && !fillGenre) continue
+                    if (fillYear) {
+                        execSQL(
+                            "UPDATE tracks SET year=?,year_source=? WHERE id=?",
+                            arrayOf<Any>(candidate.year, candidate.yearSource, candidate.trackId),
+                        )
+                        execSQL(
+                            "INSERT OR REPLACE INTO metadata_changes(job_id,track,field,old_value,new_value,old_source,new_source,old_locked,new_locked) VALUES(?,?,?,?,?,?,?,?,?)",
+                            arrayOf<Any?>(
+                                jobId,
+                                candidate.trackId,
+                                "year",
+                                year.toString(),
+                                candidate.year.toString(),
+                                yearSource,
+                                candidate.yearSource,
+                                if (yearLocked) 1 else 0,
+                                if (yearLocked) 1 else 0,
+                            ),
+                        )
+                        applied++
+                    }
+                    if (fillGenre) {
+                        execSQL(
+                            "UPDATE tracks SET genre=?,genre_source=? WHERE id=?",
+                            arrayOf<Any>(candidate.genre, candidate.genreSource, candidate.trackId),
+                        )
+                        execSQL(
+                            "INSERT OR REPLACE INTO metadata_changes(job_id,track,field,old_value,new_value,old_source,new_source,old_locked,new_locked) VALUES(?,?,?,?,?,?,?,?,?)",
+                            arrayOf<Any?>(
+                                jobId,
+                                candidate.trackId,
+                                "genre",
+                                genre,
+                                candidate.genre,
+                                genreSource,
+                                candidate.genreSource,
+                                if (genreLocked) 1 else 0,
+                                if (genreLocked) 1 else 0,
+                            ),
+                        )
+                        applied++
+                    }
+                    changed += candidate.trackId
+                }
+                execSQL(
+                    "UPDATE metadata_jobs SET finished_at=?,status=?,applied_count=? WHERE id=?",
+                    arrayOf<Any?>(
+                        System.currentTimeMillis(),
+                        if (applied > 0) "DONE" else "EMPTY",
+                        applied,
+                        jobId,
+                    ),
+                )
+                if (changed.isNotEmpty()) {
+                    val values = linkedMapOf<String, Any?>()
+                    sync.references(this, changed, values)
+                    sync.edit(this, values)
+                }
+            }
+            if (applied > 0) reload()
+            applied
+        }
+
+    /**
+     * Reverts the most recent non-undone fill job. A field is restored only when its current
+     * value and source still equal what the job wrote, so later manual edits are never
+     * clobbered. Returns the number of restored fields.
+     */
+    suspend fun undoLastMetadataJob(): Int =
+        withContext(Dispatchers.IO) {
+            val jobId =
+                readableDatabase
+                    .rawQuery(
+                        "SELECT id FROM metadata_jobs WHERE status<>'UNDONE' AND applied_count>0 ORDER BY id DESC LIMIT 1",
+                        null,
+                    )
+                    .use { if (it.moveToFirst()) it.getLong(0) else 0L }
+            if (jobId == 0L) return@withContext 0
+            val changed = linkedSetOf<String>()
+            var restored = 0
+            writableDatabase.transaction {
+                val rows =
+                    rawQuery(
+                            "SELECT track,field,old_value,new_value,old_source,new_source,old_locked FROM metadata_changes WHERE job_id=? ORDER BY track,field",
+                            arrayOf(jobId.toString()),
+                        )
+                        .use { c ->
+                            buildList {
+                                while (c.moveToNext())
+                                    add(
+                                        MetadataUndo(
+                                            c.getString(0),
+                                            c.getString(1),
+                                            c.getString(2),
+                                            c.getString(3),
+                                            c.getString(4),
+                                            c.getString(5),
+                                            c.getInt(6),
+                                        )
+                                    )
+                            }
+                        }
+                for (row in rows) {
+                    val current =
+                        rawQuery(
+                                "SELECT year,genre,year_source,genre_source FROM tracks WHERE id=?",
+                                arrayOf(row.track),
+                            )
+                            .use { c ->
+                                if (!c.moveToFirst()) null
+                                else
+                                    when (row.field) {
+                                        "year" -> c.getInt(0).toString() to c.getString(2)
+                                        "genre" -> c.getString(1).trim() to c.getString(3)
+                                        else -> null
+                                    }
+                            } ?: continue
+                    if (current.first != row.newValue || current.second != row.newSource) continue
+                    when (row.field) {
+                        "year" ->
+                            execSQL(
+                                "UPDATE tracks SET year=?,year_source=?,year_locked=? WHERE id=?",
+                                arrayOf<Any?>(
+                                    row.oldValue.toIntOrNull() ?: 0,
+                                    row.oldSource,
+                                    row.oldLocked,
+                                    row.track,
+                                ),
+                            )
+                        "genre" ->
+                            execSQL(
+                                "UPDATE tracks SET genre=?,genre_source=?,genre_locked=? WHERE id=?",
+                                arrayOf<Any?>(row.oldValue, row.oldSource, row.oldLocked, row.track),
+                            )
+                    }
+                    restored++
+                    changed += row.track
+                }
+                execSQL(
+                    "UPDATE metadata_jobs SET status='UNDONE' WHERE id=?",
+                    arrayOf<Any?>(jobId),
+                )
+                if (changed.isNotEmpty()) {
+                    val values = linkedMapOf<String, Any?>()
+                    sync.references(this, changed, values)
+                    sync.edit(this, values)
+                }
+            }
+            if (restored > 0) reload()
+            restored
+        }
+
+    private data class MetadataUndo(
+        val track: String,
+        val field: String,
+        val oldValue: String,
+        val newValue: String,
+        val oldSource: String,
+        val newSource: String,
+        val oldLocked: Int,
+    )
 
     suspend fun reorderAlbum(id: String, order: List<String>) = withContext(Dispatchers.IO) {
         writableDatabase.transaction {
