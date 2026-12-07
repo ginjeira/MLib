@@ -214,6 +214,16 @@ fun SpotygramUI(
     }
     LaunchedEffect(auth.type) { if (auth.type == "authorizationStateReady") connect = false }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    // Foreground-only periodic check: it stops when the UI leaves STARTED (Android background,
+    // desktop hidden) and relies on updateCheckGate for failure backoff and Retry-After.
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                delay(UPDATE_PERIODIC_INTERVAL_MILLIS)
+                app.updates.check()
+            }
+        }
+    }
     LaunchedEffect(activeProfileId, auth.type, connection, lifecycle) {
         val id = activeProfileId ?: return@LaunchedEffect
         if (auth.type == "authorizationStateReady")

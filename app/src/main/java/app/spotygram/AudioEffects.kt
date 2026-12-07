@@ -18,6 +18,7 @@ class AudioEffects(private val exo: ExoPlayer) {
     private var equalizer: Equalizer? = null
     private var presetKey = EqualizerPreset.OFF.key
     private var loudness: LoudnessEnhancer? = null
+    private var appliedLoudness: LoudnessSetting? = null
     private var normalizationEnabled = false
     private var preampDb = 0f
     private var trackGainDb: Float? = null
@@ -63,6 +64,7 @@ class AudioEffects(private val exo: ExoPlayer) {
         this.preampDb = preampDb
         if (!enabled) {
             runCatching { loudness?.setEnabled(false) }
+            appliedLoudness = LoudnessSetting(gainMb = null, enabled = false)
             return
         }
         if (loudness == null) attachLoudness() else updateLoudness()
@@ -129,30 +131,31 @@ class AudioEffects(private val exo: ExoPlayer) {
     }
 
     private fun updateLoudness() {
-        val effect = loudness ?: return
-        runCatching {
-            val gain = trackGainDb
-            val millibels =
-                if (gain != null) {
-                    ReplayGain.normalizedGainMb(
-                        ReplayGainInfo(gain, trackPeak),
-                        normalizationEnabled,
-                        preampDb,
-                    )
-                } else {
-                    null
-                }
-            if (millibels != null) {
-                effect.setEnabled(false)
-                effect.setTargetGain(millibels)
-                effect.setEnabled(true)
-            } else {
-                effect.setEnabled(false)
-            }
+        val effect = loudness ?: run {
+            appliedLoudness = null
+            return
         }
+        val target = loudnessSetting(trackGainDb, trackPeak, normalizationEnabled, preampDb)
+        if (!loudnessNeedsUpdate(appliedLoudness, target)) return
+        // Toggling the effect is only necessary when the target actually changes. At a
+        // crossfade handoff the incoming engine already holds this exact target, so the
+        // repeated apply is a no-op and cannot dip the level.
+        val changed =
+            runCatching {
+                val millibels = target.gainMb
+                if (millibels != null) {
+                    effect.setEnabled(false)
+                    effect.setTargetGain(millibels)
+                    effect.setEnabled(true)
+                } else {
+                    effect.setEnabled(false)
+                }
+            }.isSuccess
+        if (changed) appliedLoudness = target
     }
 
     private fun releaseLoudness() {
+        appliedLoudness = null
         val current = loudness ?: return
         loudness = null
         runCatching { current.setEnabled(false) }
