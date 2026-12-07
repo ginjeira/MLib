@@ -1,15 +1,19 @@
 # MLib — Qualidade de reprodução: plano de áudio
 
-**Data:** 07-12-2026 (atualizado com a 0.1.49)
+**Data:** 07-12-2026 (atualizado com a 0.1.50)
 **Âmbito:** definições partilhadas, equalizador local (Android e desktop), normalização
 (ReplayGain) e crossfade. Sem alterações ao formato de sync.
 
 > Este documento complementa `docs/mlib/AUDIO-GAPS.md`. O equalizador, a normalização
 > (ReplayGain) e o crossfade verdadeiro (Android) estão implementados. O crossfade foi
-> consolidado na 0.1.49: a **duração** (Off/2/4/6/8/12 s) é a única definição, o interruptor
-> beta `true_crossfade` e o fade simples foram removidos, e o player composto
+> consolidado na 0.1.49: a **duração** (Off/2/4/6/8/12 s) é a única definição, o antigo
+> interruptor `true_crossfade` e o fade simples foram removidos, e o player composto
 > (`CrossfadePlayer`) é o motor Android por omissão. Se o composto não inicializar, a
-> reprodução continua num motor único com transição normal (sem fade). A visibilidade é
+> reprodução continua num motor único com transição normal (sem fade). Na 0.1.50, o ReplayGain
+> da faixa de entrada é aplicado ao motor B antes da sobreposição e a reaplicação do
+> `LoudnessEnhancer` no handoff é idempotente, removendo o dip de nível; a mesma versão corrige
+> a deteção automática de atualizações (verificação em cada abertura em foreground e a cada
+> 15 min enquanto a app está aberta, sem agendamento em background). A visibilidade é
 > compacta: XF + “Crossfade · N s”; a metadata na notificação/Auto mantém
 > `Crossfade: A → B` e o badge XF. A validação Android Auto/DHU continua pendente.
 
@@ -254,8 +258,8 @@ de ter `fadeFactor` e do volume `base * fade` (o volume é apenas o do utilizado
 ### 4.4 Interface
 
 `SettingsSheet.kt`, secção **“Qualidade de reprodução”**: linha “Crossfade” com o valor
-(Off ou `N s`) e diálogo com `Desligado / 2 / 4 / 6 / 8 / 12 s`. Não há interruptor beta nem
-resumo de modo/envelope.
+(Off ou `N s`) e diálogo com `Desligado / 2 / 4 / 6 / 8 / 12 s`. Não há interruptor adicional
+nem resumo de modo/envelope.
 
 O cartão do leitor completo é compacto: badge **XF**, “Crossfade · N s” e, durante a
 sobreposição, uma linha opcional `A → B`; sem barras A/B, timeline ou ganhos. O mini-player e
@@ -276,6 +280,10 @@ a fila mantêm apenas indicadores XF/entrada/saída.
   faixa de saída até ao handoff.
 - **Handoff.** Os ganhos `outgoing`/`incoming` são aplicados por motor; no fim, o player
   lógico passa para o motor de entrada uma única vez. Repeat-one desativa a sobreposição.
+- **Ganho de entrada.** Antes da sobreposição, `preloadNextReplayGain` aplica o ReplayGain da
+  faixa seguinte ao motor B e aguarda até 750 ms; no handoff, o `LoudnessEnhancer` só é
+  reconfigurado quando o alvo muda (`loudnessNeedsUpdate`), pelo que a reaplicação é
+  idempotente e não desativa/reativa o efeito.
 - **Efeitos por motor.** `AudioEffects.kt` cria equalizador e `LoudnessEnhancer` por motor;
   EQ e normalização continuam a funcionar no composto e no motor único de emergência.
 - **Sem segundo motor.** `beginCrossfade` devolve `false`, acrescenta `next` ao motor ativo e
@@ -297,6 +305,8 @@ a fila mantêm apenas indicadores XF/entrada/saída.
 
 - **Pendente:** validar áudio em dispositivo (saída física, Bluetooth/headset, Android Auto,
   latência/handoff) e a metadata/artwork no Android Auto/DHU.
+- A continuidade de nível no handoff pode ser observada com `adb logcat -s MLibCrossfade`
+  (próximo/início/handoff); continua a faltar validação auditiva em dispositivo.
 - Se a metadata for ignorada a meio da reprodução, o badge pode aparecer apenas no início da
   transição; a barra de progresso mantém a posição real.
 - O composto falhar não pode quebrar reprodução: o motor único de emergência não aplica fade.

@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026)
-**Versão:** 1.7 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026)
+**Versão:** 1.8 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -332,11 +332,11 @@ Achados de inset inferior descobertos na auditoria de UI (`docs/mlib/UI-INSET-AU
 
 ## Correção pós-0.1.49 — deteção de atualizações e ganho no crossfade
 
-**Data:** 07-12-2026. **Branch:** `fix/update-and-crossfade-gain` (a partir de `main` 0.1.49).
+**Data:** 07-12-2026. **Branch:** `fix/update-and-crossfade-gain` (a partir de `main` 0.1.49; merged em `main` via PR #17 e publicado na 0.1.50).
 
 | ID | Área | Estado | Evidência (file:line) | Teste | Notas |
 |---|---|---|---|---|---|
-| UPD-03 | Atualizações | IMPLEMENTADO | `AppUpdates.kt`; `SpotygramUI.kt`; `UpdateControls.kt` | `UpdateThrottleTest` | Removida a janela de sucesso de 15 min: cada abertura em foreground verifica novamente, mantendo apenas o backoff de falha de 10 min e o `Retry-After`. Verificação periódica de 15 min em foreground via `LaunchedEffect` (para quando a UI sai de `STARTED`). Uma versão nova não dispensada e ainda não notificada gera snackbar `update_available` uma vez por versão (`notified` nas preferências), além do banner existente. |
-| CFV-07 | Crossfade — ganho de entrada | IMPLEMENTADO | `PlaybackQueue.kt` (`scheduleCrossfade`, `preloadNextReplayGain`, `onCrossfadeHandoff`); `AudioEffects.kt`; `LoudnessSetting.kt` | `LoudnessSettingTest`; `TrueCrossfadeTest` | O ganho ReplayGain da faixa seguinte é aguardado (até 750 ms) antes de `beginCrossfade`; `LoudnessEnhancer` só é desativado/reativado quando o alvo muda, removendo o dip no handoff. Logs `MLibCrossfade` mostram o ganho/pico aplicados e o handoff. Sem ficheiro local/ganho não há normalização fabricada. |
+| UPD-03 | Atualizações | IMPLEMENTADO | `AppUpdates.kt`; `SpotygramUI.kt`; `UpdateControls.kt` | `UpdateThrottleTest` | Removida a janela de sucesso de 15 min: cada abertura em foreground verifica novamente e uma verificação periódica de 15 min corre enquanto a UI está em `STARTED` (para quando sai de foreground; sem agendamento em background). Mantêm-se a “Última verificação”, o backoff de falha de 10 min e o `Retry-After`. Uma versão nova não dispensada gera snackbar `update_available` uma vez por versão (`notified` nas preferências), além do banner existente; as verificações manuais continuam a ignorar a janela local. |
+| CFV-07 | Crossfade — ganho de entrada | IMPLEMENTADO | `PlaybackQueue.kt` (`scheduleCrossfade`, `preloadNextReplayGain`, `onCrossfadeHandoff`); `AudioEffects.kt`; `LoudnessSetting.kt` | `LoudnessSettingTest`; `TrueCrossfadeTest` | O ReplayGain da faixa de entrada é calculado e aplicado ao motor B (`setNextTrackReplayGain`) e aguardado (até 750 ms) antes de `beginCrossfade`. No handoff, o `LoudnessEnhancer` só é desativado/reativado quando o alvo muda (`loudnessNeedsUpdate`), pelo que a reaplicação é idempotente e não introduz dip. Logs `MLibCrossfade` mostram próximo/início/handoff. Sem ficheiro local/ganho não há normalização fabricada. |
 
-> **Limite de validação (0.1.49):** com a app instalada em 0.1.49 e 0.1.49 como última release, nenhuma verificação pode encontrar atualização; o teste real da deteção automática é a publicação de **0.1.50**. A validação de áudio do crossfade em dispositivo (`adb logcat -s MLibCrossfade`) e em Android Auto/DHU continua pendente.
+> **Validação (0.1.50):** a publicação de **0.1.50** é o teste real da deteção automática a partir de 0.1.49; se a app já estiver na 0.1.50, não é esperada atualização. A validação de áudio do crossfade em dispositivo (`adb logcat -s MLibCrossfade`) e em Android Auto/DHU continua pendente.
