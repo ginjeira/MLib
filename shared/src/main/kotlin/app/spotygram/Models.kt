@@ -27,6 +27,10 @@ data class Track(
     val inLibrary: Boolean = true,
     val year: Int = 0,
     val genre: String = "",
+    val yearSource: String = "",
+    val yearLocked: Boolean = false,
+    val genreSource: String = "",
+    val genreLocked: Boolean = false,
 ) {
     val local
         get() = path.isNotEmpty()

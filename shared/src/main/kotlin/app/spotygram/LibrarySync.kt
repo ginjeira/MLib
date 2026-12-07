@@ -50,6 +50,7 @@ class LibrarySync(
         private const val MAX_ALBUM_TEXT = 256
         private const val MAX_YEAR = 16
         private const val MAX_GENRE = 128
+        private const val MAX_SOURCE = 32
         private const val MAX_DESCRIPTION = 512
         private const val MAX_PLAYLIST_NAME = 80
         private val artSchemes = listOf("https://", "http://", "data:image/")
@@ -118,6 +119,14 @@ class LibrarySync(
                 put("art", sanitizeArt(optString("art")))
                 put("year", optInt("year").coerceIn(0, 3000))
                 put("genre", optString("genre").take(MAX_GENRE))
+                // Provenance/locks are additive. An older stored record lacks these keys and
+                // must not gain blank/false defaults that could erase a peer's values.
+                if (has("year_source"))
+                    put("year_source", optString("year_source").take(MAX_SOURCE))
+                if (has("year_locked")) put("year_locked", optBoolean("year_locked"))
+                if (has("genre_source"))
+                    put("genre_source", optString("genre_source").take(MAX_SOURCE))
+                if (has("genre_locked")) put("genre_locked", optBoolean("genre_locked"))
             }
 
         private fun sanitizeAlbumMetadata(value: JSONObject): JSONObject =
@@ -264,6 +273,12 @@ class LibrarySync(
                     require(sanitizeArt(art) == art)
                     require(value.optInt("year") in 0..3000)
                     require(value.optString("genre").length <= MAX_GENRE)
+                    if (value.has("year_source"))
+                        require(value.optString("year_source").length <= MAX_SOURCE)
+                    if (value.has("genre_source"))
+                        require(value.optString("genre_source").length <= MAX_SOURCE)
+                    if (value.has("year_locked")) require(value.opt("year_locked") is Boolean)
+                    if (value.has("genre_locked")) require(value.opt("genre_locked") is Boolean)
                 }
                 "favorite" ->
                     require(parts.size == 2 && trackId.matches(parts[1]) && value is Boolean)
@@ -580,7 +595,7 @@ class LibrarySync(
 
     fun descriptor(db: SqlDatabase, id: String): JSONObject? =
         db.rawQuery(
-                "SELECT id,chat,message,title,artist,duration,size,source,date,document,file_key,remote_id,profile_user,COALESCE((SELECT username FROM profiles WHERE profiles.id=tracks.profile_user),''),art,year,genre FROM tracks WHERE id=?",
+                "SELECT id,chat,message,title,artist,duration,size,source,date,document,file_key,remote_id,profile_user,COALESCE((SELECT username FROM profiles WHERE profiles.id=tracks.profile_user),''),art,year,genre,year_source,year_locked,genre_source,genre_locked FROM tracks WHERE id=?",
                 arrayOf(id),
             )
             .use { c ->
@@ -606,10 +621,14 @@ class LibrarySync(
             .put("art", sanitizeArt(c.getString(14)))
             .put("year", c.getInt(15).coerceIn(0, 3000))
             .put("genre", c.getString(16).take(MAX_GENRE))
+            .put("year_source", c.getString(17).take(MAX_SOURCE))
+            .put("year_locked", c.getInt(18) == 1)
+            .put("genre_source", c.getString(19).take(MAX_SOURCE))
+            .put("genre_locked", c.getInt(20) == 1)
 
     fun references(db: SqlDatabase, ids: Collection<String>, values: MutableMap<String, Any?>) {
         for (chunk in ids.distinct().chunked(400)) db.rawQuery(
-                "SELECT id,chat,message,title,artist,duration,size,source,date,document,file_key,remote_id,profile_user,COALESCE((SELECT username FROM profiles WHERE profiles.id=tracks.profile_user),''),art,year,genre FROM tracks WHERE id IN(${chunk.joinToString(",") { "?" }})",
+                "SELECT id,chat,message,title,artist,duration,size,source,date,document,file_key,remote_id,profile_user,COALESCE((SELECT username FROM profiles WHERE profiles.id=tracks.profile_user),''),art,year,genre,year_source,year_locked,genre_source,genre_locked FROM tracks WHERE id IN(${chunk.joinToString(",") { "?" }})",
                 chunk.toTypedArray(),
             )
             .use { c -> while (c.moveToNext()) values["track/${c.getString(0)}"] = descriptor(c) }
@@ -943,6 +962,24 @@ class LibrarySync(
             val genre = t.optString("genre").trim()
             if (genre.isNotEmpty())
                 db.execSQL("UPDATE tracks SET genre=? WHERE id=?", arrayOf(genre.take(MAX_GENRE), id))
+            // Additive provenance: a missing or blank source never erases a local one. Locks
+            // are monotonic across sync (true wins): a remote lock=true is never cleared by an
+            // old or stale packet, so unlocking is a local decision until a future protocol
+            // carries an explicit unlock tombstone. A packet without the field is ignored.
+            if (t.has("year_source")) {
+                val source = t.optString("year_source").trim().take(MAX_SOURCE)
+                if (source.isNotEmpty())
+                    db.execSQL("UPDATE tracks SET year_source=? WHERE id=?", arrayOf(source, id))
+            }
+            if (t.has("year_locked") && t.optBoolean("year_locked"))
+                db.execSQL("UPDATE tracks SET year_locked=1 WHERE id=?", arrayOf(id))
+            if (t.has("genre_source")) {
+                val source = t.optString("genre_source").trim().take(MAX_SOURCE)
+                if (source.isNotEmpty())
+                    db.execSQL("UPDATE tracks SET genre_source=? WHERE id=?", arrayOf(source, id))
+            }
+            if (t.has("genre_locked") && t.optBoolean("genre_locked"))
+                db.execSQL("UPDATE tracks SET genre_locked=1 WHERE id=?", arrayOf(id))
         }
         for (key in changed.filter { it.startsWith("favorite/") }) db.execSQL(
             "UPDATE tracks SET liked=? WHERE id=?",
