@@ -28,6 +28,9 @@ internal fun metadataSourceLabel(source: String): String =
         METADATA_SOURCE_LEGACY -> tr(R.string.metadata_legacy)
         METADATA_SOURCE_TAG -> tr(R.string.metadata_tag)
         METADATA_SOURCE_ALBUM -> tr(R.string.metadata_album)
+        METADATA_SOURCE_ITUNES -> tr(R.string.metadata_provider_itunes)
+        METADATA_SOURCE_DEEZER -> tr(R.string.metadata_provider_deezer)
+        METADATA_SOURCE_MUSICBRAINZ -> tr(R.string.metadata_provider_musicbrainz)
         "" -> "—"
         else -> tr(R.string.metadata_unknown_source)
     }
