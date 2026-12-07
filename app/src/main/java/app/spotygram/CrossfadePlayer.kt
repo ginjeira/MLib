@@ -52,6 +52,7 @@ class CrossfadePlayer(
     private var fallbackArmed = false
     private var released = false
     private var handoffListener: ((MediaItem?) -> Unit)? = null
+    private var uiStateListener: ((CrossfadeUiState) -> Unit)? = null
 
     private val ticker =
         object : Runnable {
@@ -65,6 +66,11 @@ class CrossfadePlayer(
 
     fun setHandoffListener(listener: (MediaItem?) -> Unit) {
         handoffListener = listener
+    }
+
+    /** Publishes presentation-ready snapshots to the in-process UI state. */
+    fun setUiStateListener(listener: ((CrossfadeUiState) -> Unit)?) {
+        uiStateListener = listener
     }
 
     fun setEqualizer(preset: String) {
@@ -124,6 +130,7 @@ class CrossfadePlayer(
         applyVolumes()
         incoming.playWhenReady = true
         incoming.play()
+        publishUiState(CrossfadePhase.CROSSFADING, 0f, fade)
         handler.postDelayed(ticker, CROSSFADE_STEP_MS)
         return true
     }
@@ -144,6 +151,7 @@ class CrossfadePlayer(
             }
         }
         applyVolumes()
+        publishUiState(CrossfadePhase.IDLE)
         invalidateState()
     }
 
@@ -445,12 +453,24 @@ class CrossfadePlayer(
 
     private fun tick() {
         if (released) return
-        val result = machine.tick(nowMs())
+        val now = nowMs()
+        val result = machine.tick(now)
         currentGains = result.gains
         applyVolumes()
         when (result.phase) {
-            CrossfadePhase.CROSSFADING -> handler.postDelayed(ticker, CROSSFADE_STEP_MS)
-            CrossfadePhase.HANDOFF -> finishHandoff()
+            CrossfadePhase.CROSSFADING -> {
+                val fadeMs = machine.fadeMs
+                val progress =
+                    if (fadeMs > 0L)
+                        ((now - machine.startedAtMs).toFloat() / fadeMs).coerceIn(0f, 1f)
+                    else 0f
+                publishUiState(CrossfadePhase.CROSSFADING, progress, fadeMs)
+                handler.postDelayed(ticker, CROSSFADE_STEP_MS)
+            }
+            CrossfadePhase.HANDOFF -> {
+                publishUiState(CrossfadePhase.HANDOFF, 1f, machine.fadeMs)
+                finishHandoff()
+            }
             else -> {}
         }
     }
@@ -483,8 +503,54 @@ class CrossfadePlayer(
         setPlayer(incoming)
         active.playWhenReady = logicalPlayWhenReady
         applyVolumes()
+        publishUiState(CrossfadePhase.IDLE)
         invalidateState()
     }
+
+    /** Publishes the current ramp to the shared in-process UI state at the existing tick. */
+    private fun publishUiState(
+        phase: CrossfadePhase,
+        progress: Float = 0f,
+        fadeMs: Long = 0L,
+    ) {
+        val listener = uiStateListener ?: return
+        val outgoing = logicalItems.getOrNull(currentIndex)
+        val incoming = logicalItems.getOrNull(currentIndex + 1)
+        val active =
+            phase == CrossfadePhase.PREROLL ||
+                phase == CrossfadePhase.CROSSFADING ||
+                phase == CrossfadePhase.HANDOFF
+        listener(
+            CrossfadeUiState(
+                active = active,
+                phase = phase,
+                trueCrossfade = true,
+                progress = clampCrossfadeProgress(progress),
+                fadeMs = fadeMs.coerceAtLeast(0L).toInt(),
+                outgoingTitle = titleOf(outgoing),
+                outgoingSubtitle = artistOf(outgoing),
+                outgoingArt = artworkOf(outgoing),
+                incomingTitle = titleOf(incoming),
+                incomingSubtitle = artistOf(incoming),
+                incomingArt = artworkOf(incoming),
+                outgoingGain = clampCrossfadeGain(currentGains.outgoing),
+                incomingGain = clampCrossfadeGain(currentGains.incoming),
+                fallback = false,
+                outgoingId = outgoing?.mediaId.orEmpty(),
+                incomingId = incoming?.mediaId.orEmpty(),
+                startedAtMs = if (active) machine.startedAtMs else 0L,
+            )
+        )
+    }
+
+    private fun titleOf(item: MediaItem?): String =
+        item?.mediaMetadata?.title?.toString().orEmpty()
+
+    private fun artistOf(item: MediaItem?): String =
+        item?.mediaMetadata?.artist?.toString().orEmpty()
+
+    private fun artworkOf(item: MediaItem?): String =
+        item?.mediaMetadata?.artworkUri?.toString().orEmpty()
 
     /** Appends next to the active engine only when overlap is impossible. */
     private fun armFallback(next: MediaItem) {

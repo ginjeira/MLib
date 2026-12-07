@@ -44,6 +44,10 @@ fun PlayerScreen(
     onSpeed: (IntRect) -> Unit,
     onOrder: (PlaybackOrder) -> Unit,
     onRepeat: (Int) -> Unit,
+    crossfade: CrossfadeUiState = CrossfadeUiState.IDLE,
+    crossfadeMode: CrossfadeMode = CrossfadeMode.OFF,
+    crossfadeSeconds: Int = 0,
+    onCrossfadeSettings: (() -> Unit)? = null,
 ) {
     val largeText = LocalConfiguration.current.fontScale > 1.2f
     val volumeInset = if (player?.supportsVolumeControl == true) 48.dp else 0.dp
@@ -51,6 +55,16 @@ fun PlayerScreen(
     var shareCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val controls: @Composable () -> Unit = {
         PlayerDetails(track, onLike)
+        if (crossfade.visible || crossfadeMode != CrossfadeMode.OFF) {
+            Spacer(Modifier.height(10.dp))
+            CrossfadeCard(
+                crossfade,
+                crossfadeMode,
+                crossfadeSeconds,
+                onCrossfadeSettings,
+            )
+            Spacer(Modifier.height(6.dp))
+        }
         PlayerTransport(
             track,
             state,
@@ -441,6 +455,7 @@ private fun PlayerProgress(track: Track, player: Player?) {
 @Composable
 fun QueueSheet(library: LibraryState, state: Playing, app: SpotygramApp) {
     val revision by app.queueRevision.collectAsStateWithLifecycle()
+    val crossfade by app.crossfadeState.collectAsStateWithLifecycle()
     val queue =
         remember(revision) {
             app.playback?.snapshot() ?: QueueSnapshot(emptyList(), emptyList(), -1)
@@ -508,6 +523,11 @@ fun QueueSheet(library: LibraryState, state: Playing, app: SpotygramApp) {
                                 )
                             }
                         }
+                        QueueCrossfadeStatus(
+                            crossfade,
+                            track.id,
+                            Modifier.padding(horizontal = 4.dp),
+                        )
                         if (!state.shuffle)
                             IconButton(
                                 onClick = { app.playback?.moveUp(index) },

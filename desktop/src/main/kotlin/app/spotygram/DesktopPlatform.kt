@@ -15,6 +15,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class DesktopPlatform : Platform, AutoCloseable {
+    override val isDesktop = true
     override val filesDir = System.getProperty("mlib.data.dir")?.let(::File) ?: when (DesktopTarget.os) {
         "windows" -> File(System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "MLib")
         "macos" -> File(System.getProperty("user.home"), "Library/Application Support/MLib")

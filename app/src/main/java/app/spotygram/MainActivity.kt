@@ -127,12 +127,23 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+            val reduceMotion =
+                remember(configuration) {
+                    runCatching {
+                            Settings.Global.getFloat(
+                                contentResolver,
+                                Settings.Global.ANIMATOR_DURATION_SCALE,
+                                1f,
+                            )
+                        }
+                        .getOrDefault(1f) <= 0f
+                }
             CompositionLocalProvider(
                 LocalApp provides app,
                 LocalClipboardManager provides sensitiveClipboard,
                 LocalConfiguration provides ViewConfiguration(configuration.screenWidthDp,
                     configuration.screenHeightDp, configuration.fontScale,
-                    listOf(configuration.locales[0])),
+                    listOf(configuration.locales[0]), reduceMotion),
             ) { SpotygramTheme(mode) {
                 SpotygramUI(
                     app,

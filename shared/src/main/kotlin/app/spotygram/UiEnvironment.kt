@@ -15,6 +15,8 @@ data class ViewConfiguration(
     val screenHeightDp: Int,
     val fontScale: Float = 1f,
     val locales: List<Locale> = listOf(Locale.getDefault()),
+    /** The host asked to reduce/disable non-essential animation. */
+    val reduceMotion: Boolean = false,
 )
 
 val LocalConfiguration = staticCompositionLocalOf { ViewConfiguration(400, 800) }

@@ -80,6 +80,15 @@ fun SpotygramUI(
     val startupError by app.startupError.collectAsStateWithLifecycle()
     val headerSticker by app.headerSticker.drawable.collectAsStateWithLifecycle()
     val playing = observePlayer(player).copy(order = mode.order, repeat = mode.repeat)
+    val crossfade by app.crossfadeState.collectAsStateWithLifecycle()
+    val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
+    val trueCrossfadeEnabled by app.trueCrossfade.collectAsStateWithLifecycle()
+    val crossfadeMode =
+        effectiveCrossfadeMode(
+            crossfadeSeconds,
+            trueCrossfadeEnabled && !app.platform.isDesktop,
+            player?.supportsTrueCrossfade == true && !app.platform.isDesktop,
+        )
     var localMode by rememberSaveable { mutableStateOf(app.prefs.getBoolean("local_mode", false)) }
     var connect by rememberSaveable { mutableStateOf(false) }
     val destinationKeys = listOf("music", "favorites", "playlists", "albums", "chats", "artists")
@@ -591,6 +600,10 @@ fun SpotygramUI(
                             },
                             onOrder = { app.changePlaybackOrder(it) },
                             onRepeat = { app.playback?.setMode(repeat = it) },
+                            crossfade = crossfade,
+                            crossfadeMode = crossfadeMode,
+                            crossfadeSeconds = crossfadeSeconds,
+                            onCrossfadeSettings = { sheet = "settings" },
                         )
                     else ->
                         Scaffold(
@@ -1688,6 +1701,8 @@ private fun MiniPlayer(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
 ) {
+    val app = LocalApp.current
+    val crossfade by app.crossfadeState.collectAsStateWithLifecycle()
     val state = observePlayer(player)
     val narrow = LocalConfiguration.current.screenWidthDp < 360
     val controlSize =
@@ -1738,6 +1753,10 @@ private fun MiniPlayer(
                                 maxLines = 1,
                             )
                     }
+                if (crossfade.visible) {
+                    Spacer(Modifier.height(2.dp))
+                    CrossfadeMiniBadge(crossfade)
+                }
             }
             IconButton(onClick = onPrevious, modifier = Modifier.size(controlSize)) {
                 Icon(Icons.Rounded.SkipPrevious, tr(R.string.previous_track))
