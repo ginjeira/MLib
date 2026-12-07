@@ -125,6 +125,22 @@ fun UpdateSettings(app: SpotygramApp) {
     TextButton(onClick = { app.updates.check(manual = true) }, enabled = !update.checking) {
         Text(tr(if (update.checking) R.string.update_checking else R.string.update_check))
     }
+    if (update.lastChecked > 0) {
+        val age = lastCheckedAge(update.lastChecked, System.currentTimeMillis())
+        val ageText = when (age) {
+            LastCheckedAge.Never -> ""
+            LastCheckedAge.JustNow -> tr(R.string.update_last_checked_just_now)
+            is LastCheckedAge.Minutes -> tr(R.string.update_last_checked_minutes, age.minutes)
+            is LastCheckedAge.Hours -> tr(R.string.update_last_checked_hours, age.hours)
+            is LastCheckedAge.Days -> tr(R.string.update_last_checked_days, age.days)
+        }
+        if (ageText.isNotEmpty())
+            Text(
+                tr(R.string.update_last_checked, ageText),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+    }
     if (update.result != 0) Text(tr(update.result), style = MaterialTheme.typography.bodySmall)
     val version = install.version.ifEmpty { update.version }
     if (version.isNotEmpty()) {
