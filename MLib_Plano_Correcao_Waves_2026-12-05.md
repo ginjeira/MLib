@@ -463,3 +463,21 @@ Funcionalidade de produto (não achado de remediação). O M2 acrescenta a pesqu
 7. **Pendente.** M3 (fingerprint/AcoustID, edição em lote de campos, histórico mais rico), serviço persistente para bibliotecas muito grandes e gestor dedicado de locks no Centro; o desbloqueio por campo existe na edição individual.
 
 Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/METADATA-BULK-UPDATE.md`](docs/mlib/METADATA-BULK-UPDATE.md).
+
+---
+
+## 19. Pós-verificação 0.1.54 — velocidade local-first do Metadata Center
+
+**Data:** 07-12-2026
+**Versão:** 0.1.54 (otimização do M2; tag e publicação no passo de release)
+
+Otimização de desempenho, sem alterar a segurança: só campos vazios e desbloqueados são escritos, e `USER`/`LEGACY` continuam protegidos.
+
+1. **M1/M2 — tags locais.** `Platform.metadata(path)` é tentado antes de `MetadataTags` e do álbum, cobrindo MP4/M4A; os campos `TAG` resolvidos localmente não geram rede. Testes: `MetadataTagsTest`, `MetadataEnrichmentTest`.
+2. **M2 — agrupamento por álbum.** Grupos a partir do álbum ligado e das tags locais de álbum/artista; cada álbum é consultado uma vez e só as faixas restantes usam lookup individual. Teste: `MetadataEnrichmentTest`.
+3. **M2 — concorrência/limites.** 4 grupos/faixas por omissão; Deezer 3, iTunes 2 e MusicBrainz 1 pedido em curso, com inícios a 250/250/1100 ms e cache fora do limitador. Testes: `MetadataEnrichmentTest`, `MetadataRemoteTest`.
+4. **UI.** Contagem de preenchimentos locais `TAG`, nota do limite de ~1 pedido/s do MusicBrainz e progresso com decorrido, ETA e ritmo. Teste: `LocalizationGuardTest`.
+5. **Validação.** 336 testes desktop + 52 de servidor; baseline Android em CI. A validação em dispositivo (rede lenta/offline, cancelar/retomar) continua recomendada.
+6. **Limites.** MusicBrainz ~1 pedido/s; quotas de iTunes/Deezer; ficheiros sem tags nem álbum continuam a precisar de lookup por faixa; não há promessa de tempo fixo.
+
+Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/METADATA-BULK-UPDATE.md`](docs/mlib/METADATA-BULK-UPDATE.md).

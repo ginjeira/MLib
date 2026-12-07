@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026)
-**Versão:** 1.11 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026)
+**Versão:** 1.12 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -395,3 +395,21 @@ Achados de inset inferior descobertos na auditoria de UI (`docs/mlib/UI-INSET-AU
 | MC2-07 | Validação | IMPLEMENTADO (desktop/CI) | — | 328 desktop + 52 server | Suite verde na 0.1.53; baseline Android em CI; validação em dispositivo do wizard (rede lenta/offline, cancelar/retomar) continua recomendada. |
 
 **Limite:** M3 (fingerprint/AcoustID, edição em lote de campos, histórico/rollback mais rico) **não** está implementado; a pesquisa online corre em foreground e não há serviço persistente para bibliotecas muito grandes. O desbloqueio por campo existe na edição individual, não num gestor dedicado do Centro. Ver [`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).
+
+---
+
+## Metadata Center M2 — velocidade local-first (0.1.54)
+
+**Data:** 07-12-2026.
+
+> **Natureza:** otimização de desempenho do M2. Não altera a regra de segurança do M1: só campos vazios e desbloqueados são escritos, e `USER`/`LEGACY` continuam protegidos. Não promete tempos fixos.
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| MC2S-01 | Tags locais/platforma | IMPLEMENTADO | `MetadataTags.kt` (`platformYear`); `SpotygramApp.kt` (`LocalMetadataSource` chama `Platform.metadata`) | `MetadataTagsTest`; `MetadataEnrichmentTest` | `Platform.metadata(path)` cobre MP4/M4A e é tentado antes de `MetadataTags` e do álbum; preenchimentos `TAG` não geram rede. |
+| MC2S-02 | Agrupamento por álbum | IMPLEMENTADO | `MetadataEnrichment.kt` (`AlbumGroup`, `localAlbums`, `groups`) | `MetadataEnrichmentTest` | Grupos a partir do álbum ligado e das tags locais de álbum/artista; cada álbum é consultado uma vez e só as faixas restantes vão a lookup individual. |
+| MC2S-03 | Concorrência/limites | IMPLEMENTADO | `MetadataEnrichment.kt` (`METADATA_DEFAULT_CONCURRENCY = 4`, chunks); `MetadataRemote.kt` (`MetadataProvider`, `Semaphore`, 250/250/1100 ms) | `MetadataEnrichmentTest`; `MetadataRemoteTest` | 4 grupos/faixas por omissão; Deezer 3, iTunes 2 e MusicBrainz 1 em curso; cache não passa pelo limitador. |
+| MC2S-04 | UI/progresso | IMPLEMENTADO | `MetadataScreen.kt` (contagem `TAG`, nota MusicBrainz, decorrido/ETA/ritmo); `strings.xml`/`values-pt-rPT` | `LocalizationGuardTest` | Preenchimentos locais aparecem separados e o progresso mostra decorrido, ETA e ritmo. |
+| MC2S-05 | Validação | IMPLEMENTADO (desktop/CI) | — | 336 desktop + 52 server | Suite verde na 0.1.54; baseline Android em CI. Validação em dispositivo (rede lenta/offline, cancelar/retomar) continua recomendada. |
+
+**Limites:** MusicBrainz ~1 pedido/s; quotas de iTunes/Deezer; ficheiros sem tags nem álbum continuam a precisar de lookup por faixa; não há promessa de tempo fixo. Ver [`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).

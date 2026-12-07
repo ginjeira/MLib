@@ -2,11 +2,11 @@
 
 **Data:** 07-12-2026
 **Contexto:** 1434 de 1618 faixas com “Ano desconhecido”; não existe edição individual em Música; a atualização global foi evitada para não reescrever edições manuais.
-**Tipo:** proposta de produto/arquitetura. **M1 implementado na 0.1.52**; **M2 (motor + UI) implementado na 0.1.53**; M3 pendente.
+**Tipo:** proposta de produto/arquitetura. **M1 implementado na 0.1.52**; **M2 (motor + UI) implementado na 0.1.53 e otimizado na 0.1.54**; M3 pendente.
 
 ---
 
-## 0. Estado de implementação (0.1.53)
+## 0. Estado de implementação (0.1.54)
 
 **M1 — Base segura: IMPLEMENTADO.**
 
@@ -21,6 +21,20 @@ cache em disco de 30 dias/500 entradas e limites por fornecedor (250 ms iTunes/D
 motor ao Centro de Metadados com seleção explícita de fornecedores, aviso de privacidade,
 início manual, progresso/cancelamento e relatório de correspondências. Não há consulta
 automática nem escrita em segundo plano.
+
+Na **0.1.54** o M2 fica mais rápido e local-first. Antes de qualquer chamada externa, cada faixa
+passa por `Platform.metadata(path)` (que cobre MP4/M4A, além de MP3/FLAC), depois por
+`MetadataTags` e pelo álbum ligado; os campos resolvidos localmente ficam com fonte `TAG` e não
+geram pedidos de rede. As faixas são agrupadas pelo álbum ligado ou pelas tags locais de
+álbum/artista, pelo que cada álbum é consultado uma única vez, e só as faixas que continuam em
+falta seguem para lookup individual. Os grupos de álbuns e as consultas por faixa correm em
+paralelo limitado (4 por omissão), com um limitador por fornecedor (`Semaphore`): Deezer 3, iTunes
+2 e MusicBrainz 1 pedido em curso, e inícios espaçados em 250/250/1100 ms. Os acertos de cache não
+passam pelo limitador. A UI separa os preenchimentos locais `TAG`, avisa que o MusicBrainz está
+limitado a ~1 pedido/s e mostra progresso com tempo decorrido, ETA e ritmo. A segurança não mudou:
+só campos vazios e desbloqueados são escritos, `USER`/`LEGACY` ficam protegidos, nada é escrito
+abaixo do limiar de confiança e a pesquisa continua a exigir início explícito, pré-visualização,
+aplicação e desfazer, sem tarefa em segundo plano.
 
 O que já funciona:
 
@@ -221,13 +235,28 @@ Local: Biblioteca → **Metadados** (ou Settings → Saúde da biblioteca).
 - Divulgar o que é enviado (artista/título/álbum) e permitir desativar online.
 - Resultado do job: resolvidas, ambíguas, sem match, bloqueadas; exportar relatório local.
 
+### 8.1 Local-first e concorrência (0.1.54)
+
+- **Ordem local:** `Platform.metadata(path)` → `MetadataTags` → álbum ligado → fornecedores. Os
+  campos já resolvidos localmente não gastam rede.
+- **Um lookup por álbum:** grupos a partir do álbum ligado e das tags locais de álbum/artista;
+  lookup individual apenas para as faixas restantes.
+- **Paralelismo limitado:** 4 grupos/faixas por omissão, com resultados aplicados em sequência
+  (sem corridas nos contadores).
+- **Limites por fornecedor:** Deezer 3, iTunes 2, MusicBrainz 1 em curso; inícios a 250/250/1100 ms.
+  A cache (30 dias) não é sujeita ao limitador.
+- **Limites que se mantêm:** MusicBrainz ~1 pedido/s; quotas de iTunes e Deezer; ficheiros sem
+  tags nem álbum continuam a precisar de lookup por faixa. **Não é prometido um tempo fixo** — a
+  duração depende da rede, dos fornecedores e da cache.
+
 ---
 
 ## 9. Testes
 
 - Unidade: prioridade de fontes; locks; modos (vazios/não confirmados/completo); `LEGACY`; preview; undo; sync de locks; migração.
 - Providers falsos (tag/álbum/MB/iTunes) para deterministicidade.
-- Performance: 1.600+ faixas; progresso/cancelamento; cache.
+- Performance: 1.600+ faixas; progresso/cancelamento; cache. Na 0.1.54, 336 testes desktop + 52
+  de servidor verdes, incluindo agrupamento local, concorrência limitada e limitador por fornecedor.
 - UI: edição individual em Música; wizard; preview; filtros; “Sem metadados”.
 - Dispositivo: lote real, rede lenta/offline, cancelar/retomar, sync entre dispositivos.
 
@@ -238,7 +267,7 @@ Local: Biblioteca → **Metadados** (ou Settings → Saúde da biblioteca).
 | Fase | Entrega | Esforço |
 |---|---|---|
 | **M1 — Base segura** | schema 15 com `source`/`locked`; migração `LEGACY`; edição individual em Música + Explorar; lote “preencher vazios” com tags/álbum; preview/undo; filtros “Sem metadados” — **IMPLEMENTADO na 0.1.52** | 4–6 dias |
-| **M2 — Fontes externas** | MusicBrainz/iTunes/Deezer; matching/confiança; cache/rate-limit; modo offline; relatório — **IMPLEMENTADO (motor + UI)** | 4–6 dias |
+| **M2 — Fontes externas** | MusicBrainz/iTunes/Deezer; matching/confiança; cache/rate-limit; modo offline; relatório — **IMPLEMENTADO (motor + UI); otimizado na 0.1.54** | 4–6 dias |
 | **M3 — Avançado** | fingerprint/AcoustID; edição em lote de campos; histórico/rollback mais rico; sync de proveniência — **PENDENTE** | 3–5 dias |
 
 **Total M1+M2:** ~8–12 dias + validação. O M1 já resolve muitos “Sem ano” (tags/álbum) sem risco e dá a base de locks/preview/undo.
@@ -261,4 +290,6 @@ Local: Biblioteca → **Metadados** (ou Settings → Saúde da biblioteca).
 
 **M1 foi implementado na 0.1.52** (schema 15, edição individual com locks, Centro de Metadados,
 lote “preencher apenas vazios” com tags + álbum, preview e undo). **M2 foi implementado** com
-iTunes/Deezer/MusicBrainz, confiança, cache, rate-limit, modo offline e wizard online; M3 fica depois.
+iTunes/Deezer/MusicBrainz, confiança, cache, rate-limit, modo offline e wizard online, e **ficou
+mais rápido na 0.1.54** com resolução local-first, agrupamento por álbum e concorrência limitada;
+M3 fica depois.
