@@ -96,6 +96,7 @@ fun SpotygramUI(
     }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     var browse by rememberSaveable { mutableStateOf(false) }
+    var metadata by rememberSaveable { mutableStateOf(false) }
     var sheet by remember { mutableStateOf("") }
     var acquisitionSeed by remember { mutableStateOf("") }
     var acquisitionPrefillOnly by remember { mutableStateOf(false) }
@@ -297,6 +298,7 @@ fun SpotygramUI(
         focus.clearFocus()
         selectionReset++
         browse = false
+        metadata = false
         tab = index
         sourceId = null
         profileId = null
@@ -493,6 +495,7 @@ fun SpotygramUI(
                 !authVisible &&
                 (fullPlayer ||
                     browse ||
+                    metadata ||
                     tab == -3 ||
                     sourceId != null ||
                     profileId != null ||
@@ -501,6 +504,7 @@ fun SpotygramUI(
     ) {
         when {
             fullPlayer -> fullPlayer = false
+            metadata -> metadata = false
             browse -> browse = false
             tab == -3 -> navigate(-1)
             connect -> connect = false
@@ -851,26 +855,46 @@ fun SpotygramUI(
                                             5 to tr(R.string.artists),
                                         ).forEach { (index, label) ->
                                             FilterChip(
-                                                selected = !browse && tab == index,
+                                                selected = !browse && !metadata && tab == index,
                                                 onClick = { navigate(index) },
                                                 label = { Text(label) },
                                             )
                                         }
                                         FilterChip(
-                                            selected = browse,
+                                            selected = browse && !metadata,
                                             onClick = {
                                                 focus.clearFocus()
                                                 browse = true
+                                                metadata = false
                                             },
                                             label = { Text(tr(R.string.explore)) },
+                                        )
+                                        FilterChip(
+                                            selected = metadata,
+                                            onClick = {
+                                                focus.clearFocus()
+                                                metadata = true
+                                                browse = false
+                                            },
+                                            label = { Text(tr(R.string.metadata_center)) },
                                         )
                                     }
                                 }
                                 Box(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth()) {
                                     pages.SaveableStateProvider(
-                                        "$tab:$playlistId:$sourceId:$profileId:$browse"
+                                        "$tab:$playlistId:$sourceId:$profileId:$browse:$metadata"
                                     ) {
                                         when {
+                                            metadata ->
+                                                MetadataScreen(
+                                                    app = app,
+                                                    library = library,
+                                                    playingId = playing.id,
+                                                    onBack = { metadata = false },
+                                                    onPlay = { track, tracks ->
+                                                        play(track, tracks)
+                                                    },
+                                                )
                                             browse ->
                                                 BrowseScreen(
                                                     library = library,
@@ -880,12 +904,13 @@ fun SpotygramUI(
                                                     onPlay = { track, tracks ->
                                                         play(track, tracks)
                                                     },
-                                                    onEditMetadata = { track, year, genre ->
+                                                    onEditMetadata = { track, year, genre, protect ->
                                                         scope.launch {
                                                             app.library.updateTrackMetadata(
                                                                 track.id,
                                                                 year,
                                                                 genre,
+                                                                protect,
                                                             )
                                                         }
                                                     },
