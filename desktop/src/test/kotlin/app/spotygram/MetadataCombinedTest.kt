@@ -3,6 +3,7 @@ package app.spotygram
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -111,6 +112,48 @@ class MetadataCombinedTest {
         assertEquals(3, merged.yearCount)
         assertEquals(3, merged.genreCount)
         assertEquals(2, merged.lockedSkipped)
+    }
+
+    @Test
+    fun localOnlyCombinationSkipsOnlineAndCountsEachSource() {
+        val local =
+            MetadataFillPreview(
+                candidates =
+                    listOf(
+                        candidate(
+                            "a",
+                            year = 2003,
+                            yearSource = METADATA_SOURCE_TAG,
+                            genre = "House",
+                            genreSource = METADATA_SOURCE_ALBUM,
+                        ),
+                        candidate(
+                            "b",
+                            year = 1985,
+                            yearSource = METADATA_SOURCE_ALBUM,
+                        ),
+                    ),
+                yearCount = 2,
+                genreCount = 1,
+                lockedSkipped = 1,
+            )
+
+        val combined = combineMetadataPreviews(local, null, emptySet())
+
+        assertNull(combined.online)
+        assertTrue(combined.providers.isEmpty())
+        assertEquals(2, combined.fill.yearCount)
+        assertEquals(1, combined.fill.genreCount)
+        assertEquals(
+            LocalMetadataCounts(
+                tagYear = 1,
+                tagGenre = 0,
+                albumYear = 1,
+                albumGenre = 1,
+                lockedSkipped = 1,
+            ),
+            combined.localCounts,
+        )
     }
 
     @Test
