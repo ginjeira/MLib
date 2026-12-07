@@ -10,6 +10,13 @@
 
 **M1 — Base segura: IMPLEMENTADO.**
 
+**M2a — Motor de metadados externos (sem UI): IMPLEMENTADO.**
+
+O motor M2a acrescenta iTunes, Deezer e MusicBrainz com correspondência por confiança,
+cache em disco, limites por fornecedor, pré-visualização segura e aplicação pelo job/undo
+do M1. A UI/wizard de seleção de fontes fica para a tarefa de UI seguinte; não há
+pré-visualização/aplicação automática em segundo plano.
+
 O que já funciona:
 
 - **Schema 15:** `tracks.year_source`/`year_locked` e `genre_source`/`genre_locked`, com migração
@@ -27,12 +34,14 @@ O que já funciona:
   (`MetadataTags`: ID3v2 `TYER`/`TDRC`/`TCON`, FLAC/Vorbis `DATE`/`YEAR`/`GENRE`) e depois o
   álbum ligado. Valores existentes, edições manuais e `LEGACY` não são reescritos.
 - **Testes:** `MetadataTagsTest` e `MetadataBulkTest` (parser, prioridade tag→álbum, locks,
-  preview/aplicação/undo, migração) além da suite desktop/servidor.
+  preview/aplicação/undo, migração), `MetadataRemoteTest` (parsers iTunes/Deezer/MusicBrainz,
+  matching/confiança, cache) e `MetadataEnrichmentTest` (álbum-primeiro, fallback por faixa,
+  locks, ambíguas/sem match, cancelamento) além da suite desktop/servidor.
 
 O que **não** está incluído:
 
-- **M2 — fontes externas:** MusicBrainz, iTunes e Deezer, matching/confiança, cache,
-  rate-limit, modo offline e relatório de correspondências. Não há lookup online nesta versão.
+- **UI M2:** o wizard de fontes externas, seleção de modo online/offline e relatório visual
+  de correspondências. O motor já está disponível para essa UI.
 - **M3 / evolução:** fingerprint/AcoustID, edição em lote de campos (artista/álbum), desbloqueio
   por campo a partir do Centro e histórico/rollback mais rico. A edição em lote de ano/género
   por seleção também não está implementada.

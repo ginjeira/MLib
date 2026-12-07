@@ -39,6 +39,10 @@ class SpotygramApp(val platform: Platform) {
     lateinit var library: Library
     lateinit var telegram: Telegram
     val prefs by lazy { platform.preferences("settings") }
+    private val metadataRemote by lazy {
+        HttpMetadataRemote(File(filesDir, "metadata-lookup-cache.json"))
+    }
+    private val metadataEnrichment by lazy { MetadataEnrichment(metadataRemote) }
     val notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val playbackCheckpoints = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val busy = MutableStateFlow(false)
@@ -1085,6 +1089,21 @@ class SpotygramApp(val platform: Platform) {
         }
                 result.takeUnless { it.isEmpty }
     }
+
+    /** Previews external (iTunes/Deezer/MusicBrainz) fills without writing anything. */
+    suspend fun previewExternalMetadata(
+        providers: Set<MetadataProvider>,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): ExternalPreview {
+        val state = library.state.value
+        return withContext(Dispatchers.IO) {
+            metadataEnrichment.preview(state.tracks, state.albums, providers, onProgress)
+        }
+    }
+
+    /** Applies an external preview through the safe M1 job/undo/sync path. */
+    suspend fun applyExternalMetadata(preview: ExternalPreview): Int =
+        library.applyMissingMetadata(preview.fill)
 
     suspend fun prepareCover(bytes: ByteArray): String? = withContext(Dispatchers.IO) {
         if (bytes.isEmpty()) return@withContext null

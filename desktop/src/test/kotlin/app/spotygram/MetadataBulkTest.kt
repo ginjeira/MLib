@@ -205,6 +205,51 @@ class MetadataBulkTest {
         root.deleteRecursively()
     }
 
+    @Test
+    fun appliesExternalSourcesThroughTheSafeJobPath() = runBlocking {
+        val root = Files.createTempDirectory("mlib-bulk-external").toFile()
+        val library = bulkLibrary(root)
+        try {
+            library.reload()
+            library.source(ChatChoice(1, "Source"), true)
+            val empty = track("1:10", 10)
+            library.upsert(listOf(empty))
+            library.reload()
+
+            val preview =
+                MetadataFillPreview(
+                    candidates =
+                        listOf(
+                            MetadataCandidate(
+                                empty.id,
+                                2001,
+                                METADATA_SOURCE_ITUNES,
+                                "Electronic",
+                                METADATA_SOURCE_MUSICBRAINZ,
+                            )
+                        ),
+                    yearCount = 1,
+                    genreCount = 1,
+                    lockedSkipped = 0,
+                )
+            assertEquals(2, library.applyMissingMetadata(preview))
+            val filled = library.state.value.tracks.single { it.id == empty.id }
+            assertEquals(2001, filled.year)
+            assertEquals(METADATA_SOURCE_ITUNES, filled.yearSource)
+            assertEquals("Electronic", filled.genre)
+            assertEquals(METADATA_SOURCE_MUSICBRAINZ, filled.genreSource)
+            assertEquals(2, library.undoLastMetadataJob())
+            val restored = library.state.value.tracks.single { it.id == empty.id }
+            assertEquals(0, restored.year)
+            assertEquals("", restored.yearSource)
+            assertEquals("", restored.genre)
+            assertEquals("", restored.genreSource)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
     private fun track(
         id: String,
         message: Long,
