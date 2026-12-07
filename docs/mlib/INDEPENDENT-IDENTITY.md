@@ -1,6 +1,6 @@
 # MLib independent application identity
 
-> **HISTÓRICO / HISTORICAL (05-12-2026).** This document records the identity decision and its first implementation. Current MLib version is **0.1.54** and CloudSync uses wire format **6** (`mlib-sync/6`); references below to version `0.1.0` and `mlib-sync/5` are the historical starting point. The installed package remains `pt.ginjeira.mlib` (debug `.dev`).
+> **HISTÓRICO / HISTORICAL (05-12-2026).** This document records the identity decision and its first implementation. Current MLib version is **0.1.55** and CloudSync uses wire format **6** (`mlib-sync/6`); references below to version `0.1.0` and `mlib-sync/5` are the historical starting point. The installed package remains `pt.ginjeira.mlib` (debug `.dev`).
 
 ## Decision
 
@@ -13,7 +13,7 @@ The owner does not possess Spotygram's Android or desktop release-signing privat
 - Release application ID: `pt.ginjeira.mlib`.
 - Debug application ID: `pt.ginjeira.mlib.dev`.
 - The inherited Kotlin/Android namespace remains `app.spotygram` temporarily. It is a source-code namespace, not the installed application identity; retaining it avoids a broad generated-`R` and manifest-class refactor in the same change.
-- MLib started with versionName `0.1.0`; the current version is `0.1.54`. Android `versionCode` is derived monotonically from `MAJOR.MINOR.PATCH` as `MAJOR * 1,000,000 + MINOR * 1,000 + PATCH` (minor and patch must each be below 1000). It has no update relationship with Spotygram.
+- MLib started with versionName `0.1.0`; the current version is `0.1.55`. Android `versionCode` is derived monotonically from `MAJOR.MINOR.PATCH` as `MAJOR * 1,000,000 + MINOR * 1,000 + PATCH` (minor and patch must each be below 1000). It has no update relationship with Spotygram.
 - Android's per-package sandbox, SharedPreferences, databases, files, Android Keystore UID scope and FileProvider authority are now distinct from Spotygram.
 - The database encryption alias is MLib-specific.
 - Android release assets use `mlib-VERSION-arm64.apk` and `mlib-VERSION-x86_64.apk`; the updater and manual release workflow use the same naming contract.

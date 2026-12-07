@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026)
-**Versão:** 1.12 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026)
+**Versão:** 1.12 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -413,3 +413,27 @@ Achados de inset inferior descobertos na auditoria de UI (`docs/mlib/UI-INSET-AU
 | MC2S-05 | Validação | IMPLEMENTADO (desktop/CI) | — | 336 desktop + 52 server | Suite verde na 0.1.54; baseline Android em CI. Validação em dispositivo (rede lenta/offline, cancelar/retomar) continua recomendada. |
 
 **Limites:** MusicBrainz ~1 pedido/s; quotas de iTunes/Deezer; ficheiros sem tags nem álbum continuam a precisar de lookup por faixa; não há promessa de tempo fixo. Ver [`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).
+
+---
+
+## Metadata Center — fluxo consolidado M1→M2 (0.1.55)
+
+**Data:** 07-12-2026.
+
+> **Natureza:** consolidação de produto/UI sobre o M1 e o M2 já existentes. A regra de segurança
+> não muda: só campos vazios e desbloqueados são escritos, e `USER`/`LEGACY` continuam protegidos.
+> **M3 fingerprint/AcoustID não está implementado** nesta versão.
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| MCC-01 | Fluxo único M1→M2 | IMPLEMENTADO | `MetadataScreen.kt` (`startCombined`, `previewAllMetadata`); `SpotygramApp.kt` | `MetadataCombinedTest` | **Preencher metadados em falta** corre primeiro a etapa local do M1 (plataforma/tags/álbum) e depois o M2 online apenas para o que falta; um único preview/apply/undo. |
+| MCC-02 | Fornecedores/privacidade | IMPLEMENTADO | `MetadataScreen.kt` (seleção iTunes/Deezer/MusicBrainz, aviso); `strings.xml`/`values-pt-rPT` | `LocalizationGuardTest` | Seleção explícita e aviso de privacidade; sem fornecedores a execução é local-only e não faz rede, com aviso na UI. |
+| MCC-03 | Progresso/ETA/cancelar | IMPLEMENTADO | `MetadataScreen.kt` (etapas local/online, decorrido/ETA/ritmo, cancelar) | `MetadataCombinedTest`; `LocalizationGuardTest` | Etapas visíveis, tempo decorrido, ETA e cancelamento; sem tarefa em segundo plano. |
+| MCC-04 | Edição em lote filtrada | IMPLEMENTADO | `MetadataBulk.kt` (`planBulkMetadata`); `MetadataScreen.kt` (`BulkMetadataDialog`) | `MetadataCombinedTest`; `MetadataBulkTest` | Definir/limpar ano e género, proteger/desbloquear; preview das faixas afetadas; campos bloqueados só mudam com inclusão explícita. |
+| MCC-05 | Segurança | IMPLEMENTADO | `MetadataBulk.kt`; `MetadataEnrichment.kt`; `Library.applyMissingMetadata` | `MetadataBulkTest`; `MetadataEnrichmentTest` | Só vazios/desbloqueados; `USER`/`LEGACY` protegidos; nenhuma correspondência abaixo do limiar é escrita; undo preserva edições manuais posteriores. |
+| MCC-06 | M3 fingerprint/AcoustID | **NÃO IMPLEMENTADO** | — | — | Exige Chromaprint nativo (Android/desktop) e uma chave AcoustID; não há Chromaprint nem pedidos AcoustID no projeto. |
+| MCC-07 | Validação | IMPLEMENTADO (desktop/CI) | — | 342 desktop + 52 servidor | Suite verde na 0.1.55; baseline Android em CI. Validação em dispositivo (rede lenta/offline, cancelar/retomar, lote real) continua recomendada. |
+
+**Limite:** o M3 não está incluído; a edição em lote continua limitada a ano/género e
+proteção/desbloqueio, e a pesquisa online corre em foreground. Ver
+[`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).

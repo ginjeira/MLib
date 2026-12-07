@@ -1,12 +1,12 @@
 # MLib — Organização musical: “Smart Library”
 
 **Data:** 07-12-2026
-**Tipo:** proposta de produto/arquitetura. **Fase A+B IMPLEMENTADO na 0.1.51**; a 0.1.52 acrescenta o Metadata Center M1 (schema 15) e a 0.1.53 o M2 de pesquisa online. Fases C/D/E pendentes.
+**Tipo:** proposta de produto/arquitetura. **Fase A+B IMPLEMENTADO na 0.1.51**; a 0.1.52 acrescenta o Metadata Center M1 (schema 15), a 0.1.53 o M2 de pesquisa online e a 0.1.55 consolida M1+M2 num único fluxo com edição em lote da lista filtrada. Fases C/D/E pendentes; o M3 fingerprint/AcoustID não está incluído.
 **Pergunta:** organizar por Anos 80 → Rock → AC/DC, tocando em qualquer nível.
 
 ---
 
-## 0. Estado de implementação (0.1.51; schema 15 na 0.1.52; M2 online na 0.1.53)
+## 0. Estado de implementação (0.1.51; schema 15 na 0.1.52; M2 online na 0.1.53; fluxo consolidado na 0.1.55)
 
 As secções 1–12 abaixo mantêm-se como o documento de proposta original. O que já existe no
 código e o que falta:
@@ -27,6 +27,11 @@ código e o que falta:
 - A 0.1.53 acrescenta a pesquisa online (M2) sobre a mesma base de proveniência/locks, com
   iTunes/Deezer/MusicBrainz, confiança, cache e limites por fornecedor; não altera o schema 15
   nem o wire format 6 e continua a preencher apenas campos vazios e desbloqueados.
+- A 0.1.54 acelera o M2 (resolução local-first, agrupamento por álbum e concorrência limitada) e a
+  0.1.55 consolida M1+M2 num só botão **Preencher metadados em falta** (local primeiro, online só
+  para o que falta, apenas local sem fornecedores, preview/apply/undo único) e acrescenta a
+  edição em lote da lista filtrada para ano/género e proteção/desbloqueio. O M3
+  fingerprint/AcoustID não está incluído: exige Chromaprint nativo e uma chave AcoustID.
 
 **Fase B — Árvore de facetas (IMPLEMENTADO)**
 - `SmartLibrary.kt`: `FacetFilter`/`FacetPath`/`FacetOption`, `browseTracks`, `tracksFor`,
@@ -35,8 +40,8 @@ código e o que falta:
 - `BrowseScreen.kt` + entrada **Explorar** na Biblioteca: raízes Décadas/Géneros/Artistas/Álbuns/
   Sem metadados, drill-down Década→Género→Artista→Álbum→Faixas, **Tocar tudo**/**Aleatório** em
   cada nível, breadcrumbs, grupos “Sem ano/género/artista” e edição de ano/género.
-- Testes: `SmartLibraryTest` (desktop) + atualizações de UI/strings EN/PT; 328 testes desktop e
-  52 de servidor verdes na validação da 0.1.53 (300 desktop na 0.1.52, 281 na 0.1.51).
+- Testes: `SmartLibraryTest` (desktop) + atualizações de UI/strings EN/PT; 342 testes desktop e
+  52 de servidor verdes na validação da 0.1.55 (328 desktop na 0.1.53, 300 na 0.1.52, 281 na 0.1.51).
 
 **Pendente**
 - **Fase C — Coleções inteligentes:** builder de regras, fixar/editar no menu, “Guardar como

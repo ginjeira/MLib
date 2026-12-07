@@ -2,17 +2,29 @@
 
 **Data:** 07-12-2026
 **Contexto:** 1434 de 1618 faixas com “Ano desconhecido”; não existe edição individual em Música; a atualização global foi evitada para não reescrever edições manuais.
-**Tipo:** proposta de produto/arquitetura. **M1 implementado na 0.1.52**; **M2 (motor + UI) implementado na 0.1.53 e otimizado na 0.1.54**; M3 pendente.
+**Tipo:** proposta de produto/arquitetura. **M1 implementado na 0.1.52**; **M2 (motor + UI) implementado na 0.1.53, otimizado na 0.1.54 e consolidado com o M1 num único fluxo na 0.1.55**; M3 pendente.
 
 ---
 
-## 0. Estado de implementação (0.1.54)
+## 0. Estado de implementação (0.1.55)
 
 **M1 — Base segura: IMPLEMENTADO.**
 
 **M2a — Motor de metadados externos (sem UI): IMPLEMENTADO.**
 
 **M2b — Wizard online no Centro de Metadados: IMPLEMENTADO.**
+
+**M1+M2 — Fluxo consolidado num só botão: IMPLEMENTADO na 0.1.55.**
+
+Na **0.1.55** o botão **Preencher metadados em falta** deixa de separar M1 e M2 em duas ações. A
+execução começa sempre pela etapa local do M1 (metadados da plataforma, `MetadataTags` e álbum
+ligado); os fornecedores online selecionados só procuram depois os campos que continuam em falta.
+O utilizador escolhe iTunes/Deezer/MusicBrainz e vê o aviso de privacidade; se não selecionar
+nenhum fornecedor, a execução fica **apenas local** e não faz pedidos de rede. Há progresso por
+etapas (local/online), tempo decorrido, ETA e cancelamento, e um único preview/apply/undo para
+toda a execução. A mesma área passa a ter uma pequena **edição em lote da lista filtrada** para
+definir/limpar ano e género e proteger/desbloquear campos, com pré-visualização das faixas
+afetadas. O M3 (fingerprint/AcoustID) **não** está incluído.
 
 O motor M2a acrescenta iTunes, Deezer e MusicBrainz com correspondência por confiança
 (limiar de 0,75; abaixo disso a faixa fica ambígua ou sem correspondência e nada é escrito),
@@ -47,14 +59,19 @@ O que já funciona:
   mesma caixa de diálogo, fonte por campo e proteção. Uma edição manual grava `USER` e bloqueia
   o campo por omissão; é possível desbloquear explicitamente.
 - **Centro de Metadados:** chip **Metadados** na Biblioteca com total, sem ano, sem género,
-  bloqueadas e legado; **Preencher metadados em falta** mostra pré-visualização (contagens e
-  exemplos), aplica e permite **Desfazer última atualização**.
-- **Pesquisa online (M2):** **Procurar metadados online** abre um wizard com iTunes/Deezer
-  (por omissão) e MusicBrainz opcional, aviso de privacidade e alternativa local. A pesquisa
-  é álbum-primeiro e só recorre a faixas individuais para o que continuar em falta. Mostra
-  progresso `feito/total` com **Cancelar**, pré-visualização com contagens por fornecedor,
-  ambíguas, sem correspondência, erros, exemplos com confiança e aplicação pelo mesmo
-  job/undo do M1. Só campos vazios e desbloqueados são escritos.
+  bloqueadas e legado. **Preencher metadados em falta** é agora um único fluxo: primeiro o M1
+  local (metadados da plataforma, tags e álbum) e depois o M2 online apenas para o que continuar
+  em falta, com seleção de fornecedores e aviso de privacidade. Sem fornecedores selecionados
+  corre apenas localmente, sem rede. Mostra progresso por etapas com tempo decorrido, ETA e
+  **Cancelar**, uma única pré-visualização (contagens locais/online e exemplos), aplicação e
+  **Desfazer última atualização**.
+- **Pesquisa online (M2):** usa iTunes/Deezer (por omissão) e MusicBrainz opcional. A pesquisa
+  é álbum-primeiro e só recorre a faixas individuais para o que continuar em falta. Reporta
+  contagens por fornecedor, ambíguas, sem correspondência, erros e exemplos com confiança; a
+  aplicação usa o mesmo job/undo do M1. Só campos vazios e desbloqueados são escritos.
+- **Edição em lote da lista filtrada:** definir/limpar ano, definir/limpar género e
+  proteger/desbloquear, com pré-visualização do número de faixas afetadas e dos campos
+  bloqueados ignorados; campos bloqueados só mudam com inclusão explícita.
 - **Preenchimento seguro:** só ano/género vazios e desbloqueados; a fonte é primeiro a tag local
   (`MetadataTags`: ID3v2 `TYER`/`TDRC`/`TCON`, FLAC/Vorbis `DATE`/`YEAR`/`GENRE`) e depois o
   álbum ligado. Valores existentes, edições manuais e `LEGACY` não são reescritos.
@@ -67,9 +84,11 @@ O que **não** está incluído:
 
 - **Serviço em segundo plano:** a pesquisa online corre em foreground e é cancelável; não há
   job persistente para bibliotecas muito grandes.
-- **M3 / evolução:** fingerprint/AcoustID, edição em lote de campos (artista/álbum), desbloqueio
-  por campo a partir do Centro e histórico/rollback mais rico. A edição em lote de ano/género
-  por seleção também não está implementada.
+- **M3 — fingerprint/AcoustID: NÃO IMPLEMENTADO.** Não há Chromaprint no projeto nem pedidos
+  AcoustID. Esta etapa exige uma biblioteca nativa Chromaprint empacotada para Android/desktop e
+  uma chave de API AcoustID; sem ambas não é possível gerar fingerprints nem resolver AcoustID.
+  Também não há edição em lote de artista/álbum, desbloqueio por campo a partir do Centro nem
+  histórico/rollback mais rico.
 - **UI de gestão de locks:** o desbloqueio existe na edição individual; não há ainda um gestor
   dedicado de bloqueios no Centro.
 
@@ -249,14 +268,27 @@ Local: Biblioteca → **Metadados** (ou Settings → Saúde da biblioteca).
   tags nem álbum continuam a precisar de lookup por faixa. **Não é prometido um tempo fixo** — a
   duração depende da rede, dos fornecedores e da cache.
 
+### 8.2 O que cada etapa faz no fluxo único (0.1.55)
+
+- **M1 (sempre, local):** preenche apenas ano/género vazios e desbloqueados a partir dos
+  metadados da plataforma (incluindo MP4/M4A), das tags do ficheiro e do álbum ligado. Não usa
+  rede; os valores ficam com fonte `TAG`/`ALBUM`.
+- **M2 (depois, online opcional):** procura apenas os campos que continuam em falta, primeiro por
+  álbum e depois por faixa, nos fornecedores selecionados, com confiança, cache e limites. Sem
+  fornecedores selecionados esta etapa é ignorada e a execução termina local-only.
+- **Uma só operação:** ambas as etapas alimentam o mesmo preview, a mesma aplicação e o mesmo
+  undo; a segurança é comum (vazios/desbloqueados, `USER`/`LEGACY` protegidos, sem escrita abaixo
+  do limiar).
+
 ---
 
 ## 9. Testes
 
 - Unidade: prioridade de fontes; locks; modos (vazios/não confirmados/completo); `LEGACY`; preview; undo; sync de locks; migração.
 - Providers falsos (tag/álbum/MB/iTunes) para deterministicidade.
-- Performance: 1.600+ faixas; progresso/cancelamento; cache. Na 0.1.54, 336 testes desktop + 52
-  de servidor verdes, incluindo agrupamento local, concorrência limitada e limitador por fornecedor.
+- Performance: 1.600+ faixas; progresso/cancelamento; cache. Na 0.1.55, 342 testes desktop + 52
+  de servidor verdes, incluindo o fluxo combinado M1→M2 (contagens, apenas-local sem
+  fornecedores, preview único) e a edição em lote da lista filtrada.
 - UI: edição individual em Música; wizard; preview; filtros; “Sem metadados”.
 - Dispositivo: lote real, rede lenta/offline, cancelar/retomar, sync entre dispositivos.
 
@@ -267,8 +299,8 @@ Local: Biblioteca → **Metadados** (ou Settings → Saúde da biblioteca).
 | Fase | Entrega | Esforço |
 |---|---|---|
 | **M1 — Base segura** | schema 15 com `source`/`locked`; migração `LEGACY`; edição individual em Música + Explorar; lote “preencher vazios” com tags/álbum; preview/undo; filtros “Sem metadados” — **IMPLEMENTADO na 0.1.52** | 4–6 dias |
-| **M2 — Fontes externas** | MusicBrainz/iTunes/Deezer; matching/confiança; cache/rate-limit; modo offline; relatório — **IMPLEMENTADO (motor + UI); otimizado na 0.1.54** | 4–6 dias |
-| **M3 — Avançado** | fingerprint/AcoustID; edição em lote de campos; histórico/rollback mais rico; sync de proveniência — **PENDENTE** | 3–5 dias |
+| **M2 — Fontes externas** | MusicBrainz/iTunes/Deezer; matching/confiança; cache/rate-limit; modo offline; relatório — **IMPLEMENTADO (motor + UI); otimizado na 0.1.54; consolidado com o M1 num só botão na 0.1.55** | 4–6 dias |
+| **M3 — Avançado** | fingerprint/AcoustID; edição em lote de campos; histórico/rollback mais rico; sync de proveniência — **PENDENTE**; o fingerprint exige Chromaprint nativo (Android/desktop) e uma chave AcoustID, que não estão no projeto | 3–5 dias |
 
 **Total M1+M2:** ~8–12 dias + validação. O M1 já resolve muitos “Sem ano” (tags/álbum) sem risco e dá a base de locks/preview/undo.
 
@@ -290,6 +322,8 @@ Local: Biblioteca → **Metadados** (ou Settings → Saúde da biblioteca).
 
 **M1 foi implementado na 0.1.52** (schema 15, edição individual com locks, Centro de Metadados,
 lote “preencher apenas vazios” com tags + álbum, preview e undo). **M2 foi implementado** com
-iTunes/Deezer/MusicBrainz, confiança, cache, rate-limit, modo offline e wizard online, e **ficou
-mais rápido na 0.1.54** com resolução local-first, agrupamento por álbum e concorrência limitada;
-M3 fica depois.
+iTunes/Deezer/MusicBrainz, confiança, cache, rate-limit, modo offline e wizard online, **ficou
+mais rápido na 0.1.54** com resolução local-first, agrupamento por álbum e concorrência limitada,
+e **foi consolidado com o M1 na 0.1.55**: um só botão corre o local primeiro e o online só para o
+que falta, com uma edição em lote da lista filtrada. **M3 fingerprint/AcoustID fica depois** e
+exige Chromaprint nativo e uma chave AcoustID; não está nesta versão.

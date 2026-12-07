@@ -481,3 +481,22 @@ Otimização de desempenho, sem alterar a segurança: só campos vazios e desblo
 6. **Limites.** MusicBrainz ~1 pedido/s; quotas de iTunes/Deezer; ficheiros sem tags nem álbum continuam a precisar de lookup por faixa; não há promessa de tempo fixo.
 
 Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/METADATA-BULK-UPDATE.md`](docs/mlib/METADATA-BULK-UPDATE.md).
+
+---
+
+## 20. Pós-verificação 0.1.55 — fluxo consolidado M1→M2
+
+**Data:** 07-12-2026
+**Versão:** 0.1.55 (consolidação do preenchimento de metadados; tag e publicação no passo de release)
+
+Consolidação de produto/UI sobre o M1 e o M2 existentes, sem alterar a regra de segurança: só campos vazios e desbloqueados são escritos, e `USER`/`LEGACY` continuam protegidos.
+
+1. **Fluxo único.** **Preencher metadados em falta** corre primeiro a etapa local do M1 (metadados da plataforma/MP4-M4A, tags e álbum ligado) e depois o M2 online apenas para os campos que continuam em falta, com um único preview/apply/undo. Testes: `MetadataCombinedTest`.
+2. **Fornecedores/privacidade.** Seleção explícita de iTunes/Deezer/MusicBrainz e aviso de privacidade; sem fornecedores selecionados a execução é local-only, sem pedidos de rede. Teste: `LocalizationGuardTest`.
+3. **Progresso/ETA/cancelar.** Etapas local/online visíveis, com tempo decorrido, ETA, ritmo e cancelamento; sem tarefa em segundo plano.
+4. **Edição em lote filtrada.** Definir/limpar ano e género e proteger/desbloquear, com preview das faixas afetadas; campos bloqueados só mudam com inclusão explícita. Testes: `MetadataCombinedTest`, `MetadataBulkTest`.
+5. **Segurança.** Só vazios/desbloqueados; `USER`/`LEGACY` protegidos; nenhuma correspondência abaixo do limiar é escrita; o undo preserva edições manuais posteriores. Testes: `MetadataBulkTest`, `MetadataEnrichmentTest`.
+6. **Validação.** 342 testes desktop + 52 de servidor; baseline Android em CI. A validação em dispositivo (rede lenta/offline, cancelar/retomar, lote real) continua recomendada.
+7. **M3 não incluído.** Fingerprint/AcoustID **não** está implementado nesta versão: exige Chromaprint nativo (Android/desktop) e uma chave AcoustID, que não estão no projeto. A edição em lote continua limitada a ano/género e proteção/desbloqueio.
+
+Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/METADATA-BULK-UPDATE.md`](docs/mlib/METADATA-BULK-UPDATE.md).
