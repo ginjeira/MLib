@@ -5,13 +5,13 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Local, per-device fade transition between automatic tracks. A real overlapping crossfade
- * needs two engines or a custom AudioProcessor; this model only describes a fade-out at the
- * end of the current track followed by a fade-in at the start of the next one.
+ * Local, per-device overlapping crossfade between automatic tracks. A true crossfade needs two
+ * engines; the Android composite owns them. Desktop does not support the feature and leaves the
+ * normal track transition untouched.
  */
 val ALLOWED_CROSSFADE_SECONDS: List<Int> = listOf(0, 2, 4, 6, 8, 12)
 
-/** Smallest ramp step used by the queue when animating the fade volume. */
+/** Smallest tick used by the composite while applying the overlap envelope. */
 const val CROSSFADE_STEP_MS = 50L
 
 /**
@@ -28,44 +28,17 @@ fun allowedCrossfadeSeconds(seconds: Int): Int {
 }
 
 /**
- * Linear envelope used by the queue. At `step == 0` the factor is [from]; at
- * `step == steps` it is [to]. Inputs are clamped so an interrupted or misconfigured ramp can
- * never push the volume outside `0..1`.
- */
-fun fadeFactor(step: Int, steps: Int, from: Float, to: Float): Float {
-    val start = from.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
-    val end = to.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
-    if (steps <= 0) return end
-    val progress = step.coerceIn(0, steps).toFloat() / steps
-    return (start + (end - start) * progress).coerceIn(0f, 1f)
-}
-
-/**
- * Wall-clock delay before the fade-out must start, or a value <= 0 when there is not enough
+ * Wall-clock delay before the overlap must start, or a value <= 0 when there is not enough
  * time left. [durationMs] and [positionMs] are media time; [speed] converts the remaining
  * media time to real time. Invalid speeds fall back to `1x`.
  */
-fun fadeOutDelayMs(durationMs: Long, positionMs: Long, speed: Float, fadeMs: Long): Long {
+fun crossfadeDelayMs(durationMs: Long, positionMs: Long, speed: Float, fadeMs: Long): Long {
     val remaining = (durationMs - positionMs).coerceAtLeast(0L)
     val safeSpeed = if (speed.isFinite() && speed > 0f) speed else 1f
     return (remaining / safeSpeed).toLong() - fadeMs
 }
 
-/**
- * Policy for the whole queue: only automatic item transitions fade. Manual next/previous,
- * seeking, playlist edits and repeat-one restarts restore the full volume instead.
- */
-fun shouldFadeTransition(crossfadeSeconds: Int, repeatMode: Int, reason: Int): Boolean =
-    crossfadeSeconds > 0 &&
-        repeatMode != Player.REPEAT_MODE_ONE &&
-        reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
-
 // --- True (overlapping) crossfade ---------------------------------------------------------
-//
-// The Android composite player owns two engines. This file contains only the audio-agnostic
-// policy and envelope so the state machine can be unit-tested in shared without an SDK.
-// The composite feeds real timestamps into [TrueCrossfadeMachine] and applies the returned
-// gains to the outgoing/incoming engines.
 
 /** Lifecycle of one true-crossfade attempt. */
 enum class CrossfadePhase {
@@ -73,8 +46,6 @@ enum class CrossfadePhase {
     PREROLL,
     CROSSFADING,
     HANDOFF,
-    /** True overlap was requested but the engine could not provide it. */
-    FALLBACK,
     CANCELLED,
 }
 
@@ -150,8 +121,8 @@ class TrueCrossfadeMachine {
 
     /**
      * Starts a fade when a next item exists, the incoming engine is ready, the user did not
-     * select repeat-one and the duration is positive. Returns false and leaves the machine in
-     * a non-overlapping state when the caller must fall back to the single-engine fade.
+     * select repeat-one and the duration is positive. Returns false when no overlap can start;
+     * the caller then keeps the normal single-engine transition.
      */
     fun begin(
         nowMs: Long,
@@ -186,7 +157,6 @@ class TrueCrossfadeMachine {
                 when (phase) {
                     CrossfadePhase.IDLE,
                     CrossfadePhase.PREROLL,
-                    CrossfadePhase.FALLBACK,
                     CrossfadePhase.CANCELLED -> CrossfadeGains.IDLE
                     CrossfadePhase.HANDOFF -> CrossfadeGains(0f, 1f)
                     CrossfadePhase.CROSSFADING -> CrossfadeGains.IDLE

@@ -88,32 +88,9 @@ class PlaybackService : MediaLibraryService() {
 
         // The true-crossfade composite owns both engines. Only the active engine (A for the
         // first track) handles audio focus; the preloaded engine never requests focus or ducks
-        // the audible track. When the local flag is off the service keeps the 0.1.46 path.
-        val crossfadePlayer =
-            if (app.trueCrossfade.value) {
-                CrossfadePlayer(
-                    buildEngine(handleAudioFocus = true),
-                    buildEngine(handleAudioFocus = false),
-                    CrossfadeText(
-                        label = { fallback, outgoing, incoming ->
-                            val mode =
-                                crossfadeMetadataMode(active = true, fallback = fallback)
-                            tr(checkNotNull(mode.labelRes()), outgoing, incoming)
-                        },
-                        badge = { fallback ->
-                            val mode =
-                                crossfadeMetadataMode(active = true, fallback = fallback)
-                            tr(checkNotNull(mode.badgeRes()))
-                        },
-                    ),
-                ).also { composite ->
-                    // Phase 1 visualizers and the Phase 2 notification/Auto metadata share this.
-                    composite.setUiStateListener { state -> app.crossfadeState.value = state }
-                }
-            } else {
-                null
-            }
-        val player: Player = crossfadePlayer ?: buildEngine(handleAudioFocus = true)
+        // the audible track. If composite initialization fails, playback falls back to a normal
+        // single engine with no crossfade and no fade.
+        val player: Player = buildCrossfadePlayer() ?: buildEngine(handleAudioFocus = true)
 
         val callback = object : MediaLibrarySession.Callback {
             override fun onConnect(
@@ -315,6 +292,41 @@ class PlaybackService : MediaLibraryService() {
                     }
             }
         }
+    }
+
+    /** Builds the dual-engine composite; returns null so the caller keeps normal playback. */
+    private fun buildCrossfadePlayer(): CrossfadePlayer? {
+        val engineA = runCatching { buildEngine(handleAudioFocus = true) }.getOrNull() ?: return null
+        val engineB =
+            runCatching { buildEngine(handleAudioFocus = false) }.getOrElse {
+                engineA.release()
+                return null
+            }
+        return runCatching {
+                CrossfadePlayer(
+                    engineA,
+                    engineB,
+                    CrossfadeText(
+                        label = { outgoing, incoming ->
+                            val mode = crossfadeMetadataMode(active = true)
+                            tr(checkNotNull(mode.labelRes()), outgoing, incoming)
+                        },
+                        badge = {
+                            val mode = crossfadeMetadataMode(active = true)
+                            tr(checkNotNull(mode.badgeRes()))
+                        },
+                    ),
+                ).also { composite ->
+                    // The full player/mini-player and the notification/Auto metadata share this.
+                    composite.setUiStateListener { state -> app.crossfadeState.value = state }
+                }
+            }
+            .onFailure {
+                android.util.Log.w("PlaybackService", "crossfade composite unavailable", it)
+                runCatching { engineA.release() }
+                runCatching { engineB.release() }
+            }
+            .getOrNull()
     }
 
     /** Shared engine builder so both true-crossfade engines use the same sources/buffering. */

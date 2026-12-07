@@ -99,13 +99,7 @@ fun SettingsSheet(
     val normalizeVolume by app.normalizeVolume.collectAsStateWithLifecycle()
     val normalizePreampDb by app.normalizePreampDb.collectAsStateWithLifecycle()
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
-    val trueCrossfade by app.trueCrossfade.collectAsStateWithLifecycle()
-    val crossfadeMode =
-        effectiveCrossfadeMode(
-            crossfadeSeconds,
-            trueCrossfade && !app.platform.isDesktop,
-            app.player?.supportsTrueCrossfade == true && !app.platform.isDesktop,
-        )
+    val crossfadeSupported = !app.platform.isDesktop
     var editingResume by rememberSaveable { mutableStateOf(false) }
     var editingSyncKey by rememberSaveable { mutableStateOf(false) }
     var repairSync by rememberSaveable { mutableStateOf(false) }
@@ -203,42 +197,18 @@ fun SettingsSheet(
                     headlineContent = { Text(tr(R.string.crossfade)) },
                     supportingContent = {
                         Text(
-                            if (crossfadeSeconds <= 0) tr(R.string.crossfade_off)
-                            else
-                                "${crossfadeLabel(crossfadeSeconds)} · " +
-                                    tr(crossfadeModeLabel(crossfadeMode))
+                            if (!crossfadeSupported) tr(R.string.crossfade_android_only)
+                            else if (crossfadeSeconds <= 0) tr(R.string.crossfade_off)
+                            else crossfadeLabel(crossfadeSeconds)
                         )
                     },
                     leadingContent = { Icon(Icons.Rounded.SwapVert, null) },
                     trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
-                    modifier = Modifier.clickable { crossfadeDialog = true },
+                    modifier =
+                        Modifier.clickable(enabled = crossfadeSupported) {
+                            crossfadeDialog = true
+                        },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                Row(
-                    Modifier.fillMaxWidth()
-                        .toggleable(
-                            value = trueCrossfade,
-                            role = Role.Switch,
-                            onValueChange = app::changeTrueCrossfade,
-                        )
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(tr(R.string.true_crossfade))
-                        Text(
-                            tr(R.string.true_crossfade_help),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    GlassSwitch(checked = trueCrossfade, onCheckedChange = null)
-                }
-                CrossfadeModeSummary(
-                    crossfadeMode,
-                    crossfadeSeconds,
-                    app.platform.isDesktop,
-                    Modifier.padding(top = 4.dp, bottom = 8.dp),
                 )
             }
             item(key = "health") {

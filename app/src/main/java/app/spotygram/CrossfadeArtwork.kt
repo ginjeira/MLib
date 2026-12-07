@@ -10,15 +10,15 @@ import java.io.ByteArrayOutputStream
 
 /**
  * Text and badge providers injected by the service so the player keeps no hardcoded
- * user-facing English or Portuguese. Both functions are only called when a fade starts.
+ * user-facing English or Portuguese. Both functions are only called when an overlap starts.
  */
 class CrossfadeText(
-    val label: (fallback: Boolean, outgoing: String, incoming: String) -> String,
-    val badge: (fallback: Boolean) -> String,
+    val label: (outgoing: String, incoming: String) -> String,
+    val badge: () -> String,
 )
 
 /**
- * Small placeholder cover used by the notification and Android Auto during a fade.
+ * Small placeholder cover used by the notification and Android Auto during an overlap.
  *
  * The bitmap is generated once per badge text and cached as PNG bytes. It is deliberately
  * static: Android Auto does not accept canvas/animation, and the notification must not

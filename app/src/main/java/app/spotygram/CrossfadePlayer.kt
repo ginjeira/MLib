@@ -26,8 +26,8 @@ import kotlin.math.abs
  * timeline exposed to MediaSession is synthesized as `previous, current, next`, and the logical
  * current item stays on the outgoing track until the handoff.
  *
- * If the incoming engine is not ready, [beginCrossfade] returns false after appending `next` to
- * the active engine so the queue's existing single-engine fade/auto-advance still works.
+ * If the incoming engine is not ready, [beginCrossfade] skips the overlap and appends `next` to
+ * the active engine so playback continues with the normal transition; no fade is applied.
  */
 @UnstableApi
 class CrossfadePlayer(
@@ -52,17 +52,16 @@ class CrossfadePlayer(
     private var incomingEngine: ExoPlayer? = null
     private var currentGains = CrossfadeGains.IDLE
     private var pendingDiscontinuity: Pair<Int, Long>? = null
-    private var fallbackArmed = false
+    private var normalAdvanceArmed = false
     private var released = false
     private var handoffListener: ((MediaItem?) -> Unit)? = null
     private var uiStateListener: ((CrossfadeUiState) -> Unit)? = null
 
-    // Notification/Auto metadata is switched only when a fade actually starts or ends; the
+    // Notification/Auto metadata is switched only when an overlap actually starts or ends; the
     // ramp ticker never rewrites it.
     private var metadataMode = CrossfadeMetadataMode.NONE
     private var metadataLabel = ""
     private var metadataArtwork: ByteArray? = null
-    private var metadataReset: Runnable? = null
 
     private val ticker =
         object : Runnable {
@@ -126,25 +125,31 @@ class CrossfadePlayer(
         if (logicalRepeatMode == Player.REPEAT_MODE_ONE || !ready || fade <= 0L) {
             machine.reset()
             if (logicalRepeatMode != Player.REPEAT_MODE_ONE) {
-                armFallback(next)
-                beginMetadata(fallback = true, fadeMs = fadeMs)
+                Log.d(
+                    TAG,
+                    "skip overlap ready=$ready fadeMs=$fade; normal transition",
+                )
+                armNormalAdvance(next)
             }
             invalidateState()
             return false
         }
         if (!machine.begin(nowMs(), fade, logicalRepeatMode, true, ready)) {
-            armFallback(next)
-            beginMetadata(fallback = true, fadeMs = fadeMs)
+            Log.d(TAG, "skip overlap; normal transition")
+            armNormalAdvance(next)
             invalidateState()
             return false
         }
+        // The overlap takes over the transition, so the active engine no longer needs the
+        // queued next item used by the normal auto-advance path.
+        disarmNormalAdvance()
         outgoingEngine = outgoing
         incomingEngine = incoming
         currentGains = CrossfadeGains(1f, 0f)
         applyVolumes()
         incoming.playWhenReady = true
         incoming.play()
-        beginMetadata(fallback = false, fadeMs = fade)
+        beginMetadata(fadeMs = fade)
         publishUiState(CrossfadePhase.CROSSFADING, 0f, fade)
         handler.postDelayed(ticker, CROSSFADE_STEP_MS)
         return true
@@ -172,6 +177,9 @@ class CrossfadePlayer(
         clearMetadata(invalidate = false)
         applyVolumes()
         publishUiState(CrossfadePhase.IDLE)
+        // Keep normal playback safe after cancelling (seek, pause, edits): the active engine
+        // must still be able to auto-advance to the next item without any fade.
+        logicalItems.getOrNull(currentIndex + 1)?.let(::armNormalAdvance)
         invalidateState()
     }
 
@@ -188,7 +196,7 @@ class CrossfadePlayer(
                 .setPlaybackState(Player.STATE_IDLE)
                 .build()
         }
-        syncFallbackIndex()
+        syncNormalAdvanceIndex()
         builder.setPlaylist(logicalItems.mapIndexed { index, item -> mediaItemData(item, index) })
         builder.setCurrentMediaItemIndex(currentIndex.coerceIn(logicalItems.indices))
         builder.setContentPositionMs(
@@ -249,7 +257,7 @@ class CrossfadePlayer(
         logicalItems =
             logicalItems.toMutableList().apply { addAll(insert, mediaItems) }
         if (beforeCurrent) currentIndex += mediaItems.size
-        fallbackArmed = false
+        normalAdvanceArmed = false
         cancelCrossfade()
         refreshAfterPlaylistEdit()
         return Futures.immediateVoidFuture()
@@ -264,7 +272,7 @@ class CrossfadePlayer(
         val removedBefore = (from until to).count { it < currentIndex }
         logicalItems =
             logicalItems.toMutableList().apply { subList(from, to).clear() }
-        fallbackArmed = false
+        normalAdvanceArmed = false
         cancelCrossfade()
         if (logicalItems.isEmpty()) {
             clearEverything()
@@ -300,7 +308,7 @@ class CrossfadePlayer(
             currentItem?.let { item ->
                 logicalItems.indexOfFirst { it.mediaId == item.mediaId }.coerceAtLeast(0)
             } ?: 0
-        fallbackArmed = false
+        normalAdvanceArmed = false
         cancelCrossfade()
         refreshAfterPlaylistEdit()
         return Futures.immediateVoidFuture()
@@ -319,7 +327,7 @@ class CrossfadePlayer(
         mutable.subList(from, to).clear()
         mutable.addAll(from, mediaItems)
         logicalItems = mutable
-        fallbackArmed = false
+        normalAdvanceArmed = false
         cancelCrossfade()
         if (logicalItems.isEmpty()) {
             clearEverything()
@@ -523,7 +531,7 @@ class CrossfadePlayer(
         incomingEngine = null
         currentGains = CrossfadeGains.IDLE
         machine.completeHandoff()
-        fallbackArmed = false
+        normalAdvanceArmed = false
         active = incoming
         applyEngineRepeat()
         setPlayer(incoming)
@@ -550,7 +558,6 @@ class CrossfadePlayer(
             CrossfadeUiState(
                 active = active,
                 phase = phase,
-                trueCrossfade = true,
                 progress = clampCrossfadeProgress(progress),
                 fadeMs = fadeMs.coerceAtLeast(0L).toInt(),
                 outgoingTitle = titleOf(outgoing),
@@ -561,7 +568,6 @@ class CrossfadePlayer(
                 incomingArt = artworkOf(incoming),
                 outgoingGain = clampCrossfadeGain(currentGains.outgoing),
                 incomingGain = clampCrossfadeGain(currentGains.incoming),
-                fallback = false,
                 outgoingId = outgoing?.mediaId.orEmpty(),
                 incomingId = incoming?.mediaId.orEmpty(),
                 startedAtMs = if (active) machine.startedAtMs else 0L,
@@ -579,15 +585,24 @@ class CrossfadePlayer(
         item?.mediaMetadata?.artworkUri?.toString().orEmpty()
 
     /** Appends next to the active engine only when overlap is impossible. */
-    private fun armFallback(next: MediaItem) {
-        if (fallbackArmed) return
+    private fun armNormalAdvance(next: MediaItem) {
+        if (normalAdvanceArmed) return
         if (active.currentMediaItem?.mediaId != logicalItems.getOrNull(currentIndex)?.mediaId) return
         if (active.mediaItemCount == 0) return
         if (active.mediaItemCount > 1 &&
             active.currentMediaItemIndex < active.mediaItemCount - 1
         ) return
         active.addMediaItem(next)
-        fallbackArmed = true
+        normalAdvanceArmed = true
+    }
+
+    /** Removes the queued next item when a true overlap takes over the transition. */
+    private fun disarmNormalAdvance() {
+        if (!normalAdvanceArmed) return
+        normalAdvanceArmed = false
+        val currentAt = active.currentMediaItemIndex
+        if (currentAt < 0 || active.mediaItemCount <= currentAt + 1) return
+        runCatching { active.removeMediaItems(currentAt + 1, active.mediaItemCount) }
     }
 
     private fun loadCurrent(positionMs: Long) {
@@ -633,7 +648,9 @@ class CrossfadePlayer(
 
     private fun rebuildActive() {
         val current = active.currentMediaItem ?: return
-        if (fallbackArmed && active.mediaItemCount > 1) return
+        // The caller always preloads afterwards, so the normal auto-advance is re-armed
+        // against the rebuilt window.
+        normalAdvanceArmed = false
         val previous = logicalItems.getOrNull(currentIndex - 1)
         val currentAt = active.currentMediaItemIndex
         if (currentAt < 0) return
@@ -672,6 +689,9 @@ class CrossfadePlayer(
         }
         target.playWhenReady = false
         machine.markPrerolled()
+        // Keep the active engine able to continue when no overlap is requested or when the
+        // second engine never becomes ready. A real overlap disarms this again.
+        armNormalAdvance(next)
         applyVolumes()
     }
 
@@ -680,7 +700,7 @@ class CrossfadePlayer(
         machine.reset()
         logicalItems = emptyList()
         currentIndex = 0
-        fallbackArmed = false
+        normalAdvanceArmed = false
         runCatching {
             engineA.clearMediaItems()
             engineB.clearMediaItems()
@@ -718,7 +738,7 @@ class CrossfadePlayer(
     /**
      * Notification and Android Auto read the logical current item, which stays on the outgoing
      * track until the handoff. The title is kept (the song still playing) and both subtitle and
-     * artist carry the fade label because Auto surfaces differ in which field they render.
+     * artist carry the crossfade label because Auto surfaces differ in which field they render.
      */
     private fun crossfadeMetadata(base: MediaMetadata): MediaMetadata =
         base.buildUpon()
@@ -729,34 +749,20 @@ class CrossfadePlayer(
             }
             .build()
 
-    private fun beginMetadata(fallback: Boolean, fadeMs: Long) {
+    private fun beginMetadata(fadeMs: Long) {
         val outgoing = logicalItems.getOrNull(currentIndex) ?: return
         val incoming = logicalItems.getOrNull(currentIndex + 1) ?: return
-        val mode = crossfadeMetadataMode(active = true, fallback = fallback)
+        val mode = crossfadeMetadataMode(active = true)
         val outgoingTitle = titleOf(outgoing).ifBlank { outgoing.mediaId }
         val incomingTitle = titleOf(incoming).ifBlank { incoming.mediaId }
         metadataMode = mode
-        metadataLabel = text.label(fallback, outgoingTitle, incomingTitle)
-        metadataArtwork = CrossfadeArtwork.badge(text.badge(fallback))
+        metadataLabel = text.label(outgoingTitle, incomingTitle)
+        metadataArtwork = CrossfadeArtwork.badge(text.badge())
         Log.d(
             TAG,
-            "start metadata mode=$mode fallback=$fallback outgoing=${outgoing.mediaId} " +
+            "start metadata mode=$mode outgoing=${outgoing.mediaId} " +
                 "incoming=${incoming.mediaId} fadeMs=$fadeMs",
         )
-        metadataReset?.let(handler::removeCallbacks)
-        metadataReset = null
-        if (fallback) {
-            // The queue drives the simple fade after beginCrossfade() returns false. Clear the
-            // label at the end of that window in case the engine never auto-advances.
-            val reset = Runnable {
-                if (metadataMode == CrossfadeMetadataMode.FADE) {
-                    Log.d(TAG, "fallback end")
-                    clearMetadata(invalidate = true)
-                }
-            }
-            metadataReset = reset
-            handler.postDelayed(reset, fadeMs.coerceAtLeast(0L) + 250L)
-        }
         invalidateState()
     }
 
@@ -765,8 +771,6 @@ class CrossfadePlayer(
         metadataMode = CrossfadeMetadataMode.NONE
         metadataLabel = ""
         metadataArtwork = null
-        metadataReset?.let(handler::removeCallbacks)
-        metadataReset = null
         if (invalidate) invalidateState()
     }
 
@@ -810,20 +814,16 @@ class CrossfadePlayer(
         return if (engine === active) 1f else 0f
     }
 
-    /** Detects an auto-advance that happened after [armFallback] and moves the logical item. */
-    private fun syncFallbackIndex() {
-        if (!fallbackArmed) return
+    /** Detects a normal auto-advance after [armNormalAdvance] and moves the logical item. */
+    private fun syncNormalAdvanceIndex() {
+        if (!normalAdvanceArmed) return
         val playing = active.currentMediaItem?.mediaId ?: return
         val index = logicalItems.indexOfFirst { it.mediaId == playing }
         if (index > currentIndex && index in logicalItems.indices) {
             currentIndex = index
-            fallbackArmed = false
+            normalAdvanceArmed = false
             pendingDiscontinuity =
                 Player.DISCONTINUITY_REASON_AUTO_TRANSITION to active.currentPosition
-            if (metadataMode == CrossfadeMetadataMode.FADE) {
-                Log.d(TAG, "fallback end")
-                clearMetadata(invalidate = false)
-            }
         }
     }
 

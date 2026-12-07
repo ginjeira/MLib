@@ -6,29 +6,25 @@ import kotlin.math.roundToInt
 /** The mode the user effectively hears for the configured crossfade. */
 enum class CrossfadeMode {
     OFF,
-    FADE,
     CROSSFADE,
-    FALLBACK,
 }
 
 /** Compact badge shown on visual surfaces; text carries the meaning, never colour alone. */
 enum class CrossfadeBadge {
     NONE,
     XF,
-    FADE,
 }
 
 /**
  * One immutable snapshot of the crossfade for every UI surface.
  *
- * The engine publishes this at the existing ramp steps. It is deliberately presentation-ready
- * (titles, artwork, gains and ids) so the notification/Auto phase can reuse it without a second
- * state machine or high-frequency IPC.
+ * The composite publishes this while an overlap is active. It is deliberately
+ * presentation-ready (titles, artwork, gains and ids) so the notification/Auto metadata can
+ * reuse it without a second state machine or high-frequency IPC.
  */
 data class CrossfadeUiState(
     val active: Boolean = false,
     val phase: CrossfadePhase = CrossfadePhase.IDLE,
-    val trueCrossfade: Boolean = false,
     /** Overlap progress in `0..1`. */
     val progress: Float = 0f,
     /** Effective overlap duration in milliseconds. */
@@ -43,8 +39,6 @@ data class CrossfadeUiState(
     val outgoingGain: Float = 1f,
     /** Incoming engine gain in `0..1`. */
     val incomingGain: Float = 0f,
-    /** True when the simple fade is used instead of a true overlap. */
-    val fallback: Boolean = false,
     val outgoingId: String = "",
     val incomingId: String = "",
     /** Engine clock at the start of the fade; lets the UI animate without service ticks. */
@@ -75,67 +69,52 @@ fun clampCrossfadeGain(value: Float): Float =
     if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
 
 /**
- * Linear gains for the single-engine fade. The outgoing track fades `1 -> 0` before the
- * transition and the incoming track fades `0 -> 1` afterwards, so the pair never overlaps.
- */
-fun simpleFadeGains(progress: Float, incoming: Boolean): CrossfadeGains {
-    val value = clampCrossfadeProgress(progress)
-    return if (incoming) CrossfadeGains(0f, value)
-    else CrossfadeGains(1f - value, 0f)
-}
-
-/**
- * Selects what the user will actually hear. A true-crossfade request without a dual-engine
- * player is a fallback, not a crossfade; a disabled duration always wins.
+ * Selects what the user will actually hear. Crossfade is true overlap or nothing, so a
+ * platform without the dual-engine player keeps the normal transition.
  */
 fun effectiveCrossfadeMode(
     seconds: Int,
-    trueCrossfade: Boolean,
     supportsTrueCrossfade: Boolean,
 ): CrossfadeMode =
     when {
         allowedCrossfadeSeconds(seconds) <= 0 -> CrossfadeMode.OFF
-        !trueCrossfade -> CrossfadeMode.FADE
         supportsTrueCrossfade -> CrossfadeMode.CROSSFADE
-        else -> CrossfadeMode.FALLBACK
+        else -> CrossfadeMode.OFF
     }
 
 fun CrossfadeUiState.displayMode(): CrossfadeMode =
-    when {
-        !active -> CrossfadeMode.OFF
-        fallback -> if (trueCrossfade) CrossfadeMode.FALLBACK else CrossfadeMode.FADE
-        trueCrossfade -> CrossfadeMode.CROSSFADE
-        else -> CrossfadeMode.FADE
-    }
+    if (visible) CrossfadeMode.CROSSFADE else CrossfadeMode.OFF
 
 fun CrossfadeUiState.badge(): CrossfadeBadge = displayMode().badge()
 
 fun CrossfadeMode.badge(): CrossfadeBadge =
     when (this) {
         CrossfadeMode.OFF -> CrossfadeBadge.NONE
-        CrossfadeMode.FADE,
-        CrossfadeMode.FALLBACK -> CrossfadeBadge.FADE
         CrossfadeMode.CROSSFADE -> CrossfadeBadge.XF
     }
 
 fun crossfadeModeLabel(mode: CrossfadeMode): Int =
     when (mode) {
         CrossfadeMode.OFF -> R.string.crossfade_off
-        CrossfadeMode.FADE -> R.string.crossfade_mode_fade
         CrossfadeMode.CROSSFADE -> R.string.crossfade_mode_crossfade
-        CrossfadeMode.FALLBACK -> R.string.crossfade_mode_fallback
     }
 
 fun crossfadeBadgeLabel(badge: CrossfadeBadge): Int =
     when (badge) {
         CrossfadeBadge.NONE -> R.string.crossfade_off
         CrossfadeBadge.XF -> R.string.crossfade_badge_xf
-        CrossfadeBadge.FADE -> R.string.crossfade_badge_fade
     }
 
 /**
+ * Duration shown by the compact surface: the live overlap when one is running, otherwise the
+ * configured value. Used by the full-player chip and its tests.
+ */
+fun crossfadeDisplaySeconds(state: CrossfadeUiState, configuredSeconds: Int): Int =
+    if (state.fadeMs > 0) (state.fadeMs + 500) / 1000 else allowedCrossfadeSeconds(configuredSeconds)
+
+/**
  * Progress derived from the published start clock, or the last published value when a clock is
- * not available (the simple fade path publishes each step directly).
+ * not available.
  */
 fun crossfadeProgressAt(state: CrossfadeUiState, nowMs: Long): Float {
     if (state.fadeMs <= 0) return state.safeProgress

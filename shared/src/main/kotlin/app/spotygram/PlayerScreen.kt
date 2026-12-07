@@ -45,7 +45,6 @@ fun PlayerScreen(
     onOrder: (PlaybackOrder) -> Unit,
     onRepeat: (Int) -> Unit,
     crossfade: CrossfadeUiState = CrossfadeUiState.IDLE,
-    crossfadeMode: CrossfadeMode = CrossfadeMode.OFF,
     crossfadeSeconds: Int = 0,
     onCrossfadeSettings: (() -> Unit)? = null,
 ) {
@@ -55,11 +54,11 @@ fun PlayerScreen(
     var shareCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val controls: @Composable () -> Unit = {
         PlayerDetails(track, onLike)
-        if (crossfade.visible || crossfadeMode != CrossfadeMode.OFF) {
+        val crossfadeSupported = player?.supportsTrueCrossfade == true
+        if (crossfade.visible || (crossfadeSupported && crossfadeSeconds > 0)) {
             Spacer(Modifier.height(10.dp))
             CrossfadeCard(
                 crossfade,
-                crossfadeMode,
                 crossfadeSeconds,
                 onCrossfadeSettings,
             )
