@@ -425,3 +425,22 @@ Funcionalidades de produto (não achados de remediação). Não substitui os ach
 4. **Pendente.** Fase C (coleções inteligentes guardadas) e Fase D (Android Auto) **não** implementadas.
 
 Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/SMART-LIBRARY-ORGANIZATION.md`](docs/mlib/SMART-LIBRARY-ORGANIZATION.md).
+
+---
+
+## 17. Pós-verificação 0.1.52 — Metadata Center M1
+
+**Data:** 07-12-2026
+**Versão:** 0.1.52 (M1 local; tag e publicação no passo de release)
+
+Funcionalidade de produto (não achado de remediação). O M1 é local e não inclui fornecedores externos.
+
+1. **MC-01 — Schema 15 e proveniência.** `Library.kt` acrescenta `year_source`/`year_locked` e `genre_source`/`genre_locked`, `metadata_jobs`/`metadata_changes` e backfill `LEGACY` idempotente; a migração é aditiva. Teste: `MetadataBulkTest` / `LibraryMigrationTest`.
+2. **MC-02 — Sync aditivo.** `LibrarySync.kt` transporta proveniência e locks no descritor de faixa, mantendo o wire format 6; os locks são monotónicos e clientes antigos ignoram os campos.
+3. **MC-03 — Tags locais.** `MetadataTags.kt` lê ano/género de ID3v2 (`TYER`/`TDRC`, `TCON`) e FLAC/Vorbis (`DATE`/`YEAR`, `GENRE`), sem escrever nos ficheiros. Teste: `MetadataTagsTest`.
+4. **MC-04 — Lote seguro.** `previewMissingMetadata`/`applyMissingMetadata`/`undoLastMetadataJob` preenchem apenas campos vazios e desbloqueados, primeiro por tag e depois pelo álbum; edições `USER`/locks/valores existentes ficam intactos e o undo preserva edições posteriores. Teste: `MetadataBulkTest`.
+5. **MC-05 — UI.** Chip **Metadados** na Biblioteca (contagens, filtros, preview/apply/undo) e **Editar metadados** em Música e Explorar com fonte e proteção; edição manual fica `USER` e bloqueada por omissão. Teste: `LocalizationGuardTest`.
+6. **Validação.** 300 testes desktop + 52 de servidor; baseline Android em CI. A validação em dispositivo do fluxo de metadados continua recomendada.
+7. **Pendente.** M2 (MusicBrainz/iTunes/Deezer, matching/confiança, cache, rate-limit, modo offline) e M3 (fingerprint/AcoustID, edição em lote de campos, histórico mais rico) **não** implementados; o desbloqueio por campo existe na edição individual, não num gestor dedicado.
+
+Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/METADATA-BULK-UPDATE.md`](docs/mlib/METADATA-BULK-UPDATE.md).

@@ -1,12 +1,12 @@
 # MLib — Organização musical: “Smart Library”
 
 **Data:** 07-12-2026
-**Tipo:** proposta de produto/arquitetura. **Fase A+B IMPLEMENTADO na 0.1.51**; Fases C/D/E pendentes.
+**Tipo:** proposta de produto/arquitetura. **Fase A+B IMPLEMENTADO na 0.1.51**; a 0.1.52 acrescenta o Metadata Center M1 (schema 15). Fases C/D/E pendentes.
 **Pergunta:** organizar por Anos 80 → Rock → AC/DC, tocando em qualquer nível.
 
 ---
 
-## 0. Estado de implementação (0.1.51)
+## 0. Estado de implementação (0.1.51; schema 15 na 0.1.52)
 
 As secções 1–12 abaixo mantêm-se como o documento de proposta original. O que já existe no
 código e o que falta:
@@ -15,7 +15,9 @@ código e o que falta:
 - Schema **14**: `tracks.year INTEGER NOT NULL DEFAULT 0` e `tracks.genre TEXT NOT NULL DEFAULT ''`,
   com índices `tracks_year` e `tracks_genre`. A migração `13→14` adiciona as colunas e faz backfill
   a partir de `album_tracks`/`albums` (`Library.kt`). Ano `0` e genre vazio são os valores
-  “desconhecido”, não erros.
+  “desconhecido”, não erros. A 0.1.52 acrescenta o schema **15** com `year_source`/`year_locked`
+  e `genre_source`/`genre_locked`, backfill `LEGACY`, `metadata_jobs`/`metadata_changes` e sync
+  aditivo dos locks.
 - Fallback de álbum no cálculo de facetas (`TrackFacets.kt`: `LibraryState.facets`,
   `albumYearByTrack`/`albumGenreByTrack`); `decadeStart` e `genreTokens` tratam ano/género.
 - Edição por faixa (`Library.updateTrackMetadata(id, year, genre)`) e por álbum (metadados do
@@ -30,8 +32,8 @@ código e o que falta:
 - `BrowseScreen.kt` + entrada **Explorar** na Biblioteca: raízes Décadas/Géneros/Artistas/Álbuns/
   Sem metadados, drill-down Década→Género→Artista→Álbum→Faixas, **Tocar tudo**/**Aleatório** em
   cada nível, breadcrumbs, grupos “Sem ano/género/artista” e edição de ano/género.
-- Testes: `SmartLibraryTest` (desktop) + atualizações de UI/strings EN/PT; 281 testes desktop e
-  52 de servidor verdes na validação.
+- Testes: `SmartLibraryTest` (desktop) + atualizações de UI/strings EN/PT; 300 testes desktop e
+  52 de servidor verdes na validação da 0.1.52 (281 desktop na 0.1.51).
 
 **Pendente**
 - **Fase C — Coleções inteligentes:** builder de regras, fixar/editar no menu, “Guardar como

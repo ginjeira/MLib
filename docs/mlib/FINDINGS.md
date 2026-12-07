@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026)
-**Versão:** 1.9 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026)
+**Versão:** 1.10 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -356,3 +356,22 @@ Achados de inset inferior descobertos na auditoria de UI (`docs/mlib/UI-INSET-AU
 | SL-03 | Validação | IMPLEMENTADO (desktop/CI) | — | 281 desktop + 52 server | Testes verdes na 0.1.51 e baseline Android em CI; a validação em dispositivo do fluxo Explorar continua recomendada. |
 
 **Limite:** Fase C (coleções inteligentes guardadas) e Fase D (Android Auto) **não** estão implementadas; ver [`SMART-LIBRARY-ORGANIZATION.md`](SMART-LIBRARY-ORGANIZATION.md).
+
+---
+
+## Metadata Center M1 (0.1.52)
+
+**Data:** 07-12-2026.
+
+> **Natureza:** funcionalidade de produto. O M1 é **local** (tags do ficheiro + fallback do álbum); os fornecedores externos MusicBrainz/iTunes/Deezer são M2 e **não** são reivindicados aqui.
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| MC-01 | Schema/proveniência | IMPLEMENTADO | `Library.kt` (schema 15, `addTrackMetadataStorage`, `backfillTrackMetadataSources`, `createMetadataHistoryStorage`, `metadata_jobs`, `metadata_changes`); `Models.kt` | `MetadataBulkTest`; `LibraryMigrationTest` | `year_source`/`year_locked` e `genre_source`/`genre_locked`; migração aditiva; valores anteriores ficam `LEGACY` (idempotente); histórico do último lote com valores anteriores. |
+| MC-02 | Sync aditivo | IMPLEMENTADO | `LibrarySync.kt` (descritor de faixa e validação) | `MetadataBulkTest`; `LibrarySyncConvergenceTest` | `*_source`/`*_locked` viajam no descritor; wire format **6** inalterado; clientes antigos ignoram os campos; locks são monotónicos (um lock não é removido por outro dispositivo). |
+| MC-03 | Tags locais | IMPLEMENTADO | `MetadataTags.kt` | `MetadataTagsTest` | ID3v2.2/2.3/2.4 (`TYER`/`TDRC`, `TCON`) e FLAC/Vorbis (`DATE`/`YEAR`, `GENRE`); leitura limitada; outros contentores/ficheiros inválidos devolvem `null`; nada é escrito nos ficheiros. |
+| MC-04 | Lote seguro | IMPLEMENTADO | `Library.kt` (`previewMissingMetadata`, `applyMissingMetadata`, `undoLastMetadataJob`, `updateTrackMetadata(..., protect)`) | `MetadataBulkTest` | Preenche só ano/género vazios e desbloqueados, primeiro por tag e depois pelo álbum; `USER`/`locked`/valores existentes não são tocados; undo repõe o lote e preserva edições manuais posteriores. |
+| MC-05 | UI | IMPLEMENTADO | `MetadataScreen.kt`; `TrackMetadataDialog.kt`; `TrackActions.kt`; `BrowseScreen.kt`; `SpotygramUI.kt`; `values*/strings.xml` | `LocalizationGuardTest` | Chip **Metadados** na Biblioteca com contagens/filtros, preview/apply/undo; **Editar metadados** em Música e Explorar com fonte e proteção; edição manual grava `USER` e bloqueia por omissão, com desbloqueio explícito. |
+| MC-06 | Validação | IMPLEMENTADO (desktop/CI) | — | 300 desktop + 52 server | Suite verde na 0.1.52; baseline Android em CI; validação em dispositivo do fluxo de metadados continua recomendada. |
+
+**Limite:** M2 (MusicBrainz/iTunes/Deezer, matching/confiança, cache, rate-limit, modo offline) e M3 (fingerprint/AcoustID, edição em lote de campos, histórico mais rico) **não** estão implementados; ver [`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).
