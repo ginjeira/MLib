@@ -116,6 +116,8 @@ class LibrarySync(
                     put(field, optString(field).take(MAX_TEXT))
                 put("username", optString("username").take(MAX_USERNAME))
                 put("art", sanitizeArt(optString("art")))
+                put("year", optInt("year").coerceIn(0, 3000))
+                put("genre", optString("genre").take(MAX_GENRE))
             }
 
         private fun sanitizeAlbumMetadata(value: JSONObject): JSONObject =
@@ -260,6 +262,8 @@ class LibrarySync(
                     require(value.optString("username").length <= 64)
                     val art = value.optString("art")
                     require(sanitizeArt(art) == art)
+                    require(value.optInt("year") in 0..3000)
+                    require(value.optString("genre").length <= MAX_GENRE)
                 }
                 "favorite" ->
                     require(parts.size == 2 && trackId.matches(parts[1]) && value is Boolean)
@@ -576,7 +580,7 @@ class LibrarySync(
 
     fun descriptor(db: SqlDatabase, id: String): JSONObject? =
         db.rawQuery(
-                "SELECT id,chat,message,title,artist,duration,size,source,date,document,file_key,remote_id,profile_user,COALESCE((SELECT username FROM profiles WHERE profiles.id=tracks.profile_user),''),art FROM tracks WHERE id=?",
+                "SELECT id,chat,message,title,artist,duration,size,source,date,document,file_key,remote_id,profile_user,COALESCE((SELECT username FROM profiles WHERE profiles.id=tracks.profile_user),''),art,year,genre FROM tracks WHERE id=?",
                 arrayOf(id),
             )
             .use { c ->
@@ -600,10 +604,12 @@ class LibrarySync(
             .put("profile", c.getLong(12))
             .put("username", c.getString(13).take(MAX_USERNAME))
             .put("art", sanitizeArt(c.getString(14)))
+            .put("year", c.getInt(15).coerceIn(0, 3000))
+            .put("genre", c.getString(16).take(MAX_GENRE))
 
     fun references(db: SqlDatabase, ids: Collection<String>, values: MutableMap<String, Any?>) {
         for (chunk in ids.distinct().chunked(400)) db.rawQuery(
-                "SELECT id,chat,message,title,artist,duration,size,source,date,document,file_key,remote_id,profile_user,COALESCE((SELECT username FROM profiles WHERE profiles.id=tracks.profile_user),''),art FROM tracks WHERE id IN(${chunk.joinToString(",") { "?" }})",
+                "SELECT id,chat,message,title,artist,duration,size,source,date,document,file_key,remote_id,profile_user,COALESCE((SELECT username FROM profiles WHERE profiles.id=tracks.profile_user),''),art,year,genre FROM tracks WHERE id IN(${chunk.joinToString(",") { "?" }})",
                 chunk.toTypedArray(),
             )
             .use { c -> while (c.moveToNext()) values["track/${c.getString(0)}"] = descriptor(c) }
@@ -932,6 +938,11 @@ class LibrarySync(
             if (t.has("art") && t.optString("art").isNotBlank()) {
                 db.execSQL("UPDATE tracks SET art=? WHERE id=?", arrayOf(t.optString("art"), id))
             }
+            val year = t.optInt("year")
+            if (year != 0) db.execSQL("UPDATE tracks SET year=? WHERE id=?", arrayOf(year, id))
+            val genre = t.optString("genre").trim()
+            if (genre.isNotEmpty())
+                db.execSQL("UPDATE tracks SET genre=? WHERE id=?", arrayOf(genre.take(MAX_GENRE), id))
         }
         for (key in changed.filter { it.startsWith("favorite/") }) db.execSQL(
             "UPDATE tracks SET liked=? WHERE id=?",
