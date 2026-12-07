@@ -1100,6 +1100,38 @@ class SpotygramApp(val platform: Platform) {
                 result.takeUnless { it.isEmpty }
     }
 
+    /**
+     * One combined preview: M1 local tags/platform metadata/album first, then M2 providers only
+     * for fields that are still empty. Nothing is written. [onStage] reports
+     * [METADATA_STAGE_LOCAL] or [METADATA_STAGE_ONLINE]; [onProgress] is the online done/total.
+     * With an empty [providers] set the online stage is skipped and the result is local-only.
+     */
+    suspend fun previewAllMetadata(
+        providers: Set<MetadataProvider>,
+        onStage: (stage: String) -> Unit = {},
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): CombinedMetadataPreview {
+        onStage(METADATA_STAGE_LOCAL)
+        val local = withContext(Dispatchers.IO) { library.previewMissingMetadata() }
+        currentCoroutineContext().ensureActive()
+        if (providers.isEmpty()) {
+            return combineMetadataPreviews(local, null, emptySet())
+        }
+        onStage(METADATA_STAGE_ONLINE)
+        val state = library.state.value
+        val tracks = tracksWithLocalFills(state.tracks, local)
+        val online =
+            withContext(Dispatchers.IO) {
+                metadataEnrichment.preview(tracks, state.albums, providers, onProgress)
+            }
+        currentCoroutineContext().ensureActive()
+        return combineMetadataPreviews(local, online, providers)
+    }
+
+    /** Applies a combined preview through the single M1 job/undo/sync path. */
+    suspend fun applyAllMetadata(preview: CombinedMetadataPreview): Int =
+        library.applyMissingMetadata(preview.fill)
+
     /** Previews external (iTunes/Deezer/MusicBrainz) fills without writing anything. */
     suspend fun previewExternalMetadata(
         providers: Set<MetadataProvider>,
