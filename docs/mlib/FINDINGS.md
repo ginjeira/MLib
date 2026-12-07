@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026)
-**Versão:** 1.12 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026)
+**Versão:** 1.13 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -436,4 +436,28 @@ Achados de inset inferior descobertos na auditoria de UI (`docs/mlib/UI-INSET-AU
 
 **Limite:** o M3 não está incluído; a edição em lote continua limitada a ano/género e
 proteção/desbloqueio, e a pesquisa online corre em foreground. Ver
+[`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).
+
+---
+
+## Metadata Center — tarefa em segundo plano (0.1.56)
+
+**Data:** 07-12-2026.
+
+> **Natureza:** a execução do fluxo consolidado passa a sobreviver a sair do ecrã/app. A
+> aplicação continua explícita: a pré-visualização Ready é persistida, mas nunca aplicada
+> automaticamente. **M3 fingerprint/AcoustID continua não implementado.**
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| MCB-01 | Serviço Android | IMPLEMENTADO | `MetadataService.kt` (`dataSync`, progresso/cancelar, conclusão); `AndroidPlatform.kt` | baseline Android; `MetadataJobStoreTest` | Serviço em foreground; a app pode ser minimizada ou o ecrã abandonado; ao voltar mostra Running/Ready. |
+| MCB-02 | Persistência Ready | IMPLEMENTADO | `MetadataJob.kt` (`MetadataPendingStore`); `SpotygramApp.kt` (`metadata-pending.json`) | `MetadataJobStoreTest` | JSON versionado, escrita atómica, permissões privadas; **Aplicar**/**Descartar** explícitos; sem auto-apply. |
+| MCB-03 | Desktop in-process | IMPLEMENTADO | `Platform.kt` (`startMetadataJob` em `app.scope`) | 348 desktop | Corre no âmbito da app e emite aviso de conclusão. |
+| MCB-04 | Notificações Android 13+ | IMPLEMENTADO | `MainActivity.kt` (`POST_NOTIFICATIONS`); `AndroidManifest.xml` | baseline Android | Pedido uma vez; recusa não bloqueia a tarefa. |
+| MCB-05 | Segurança | IMPLEMENTADO | `SpotygramApp.kt` (`applyMetadataJob`, `discardMetadataJob`) | `MetadataJobStoreTest`; suites de metadados | Só vazios/desbloqueados; `USER`/`LEGACY` protegidos; sem escritas silenciosas. |
+| MCB-06 | M3 fingerprint/AcoustID | **NÃO IMPLEMENTADO** | — | — | Continua a exigir Chromaprint nativo e uma chave AcoustID. |
+| MCB-07 | Validação | IMPLEMENTADO (desktop/CI) | — | 348 desktop + 52 servidor | Suite verde na 0.1.56; baseline Android em CI. Validação em dispositivo (Doze/OEM, permissão de notificações, rede lenta/offline, cancelar/retomar) recomendada. |
+
+**Limites:** Doze/OEM podem atrasar ou matar o serviço; sem permissão de notificações o progresso
+não é visível; a execução em segundo plano não aplica nada sozinha. Ver
 [`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).

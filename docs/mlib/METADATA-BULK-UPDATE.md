@@ -2,11 +2,11 @@
 
 **Data:** 07-12-2026
 **Contexto:** 1434 de 1618 faixas com “Ano desconhecido”; não existe edição individual em Música; a atualização global foi evitada para não reescrever edições manuais.
-**Tipo:** proposta de produto/arquitetura. **M1 implementado na 0.1.52**; **M2 (motor + UI) implementado na 0.1.53, otimizado na 0.1.54 e consolidado com o M1 num único fluxo na 0.1.55**; M3 pendente.
+**Tipo:** proposta de produto/arquitetura. **M1 implementado na 0.1.52**; **M2 (motor + UI) implementado na 0.1.53, otimizado na 0.1.54 e consolidado com o M1 num único fluxo na 0.1.55**; **tarefa em segundo plano implementada na 0.1.56**; M3 pendente.
 
 ---
 
-## 0. Estado de implementação (0.1.55)
+## 0. Estado de implementação (0.1.56)
 
 **M1 — Base segura: IMPLEMENTADO.**
 
@@ -15,6 +15,8 @@
 **M2b — Wizard online no Centro de Metadados: IMPLEMENTADO.**
 
 **M1+M2 — Fluxo consolidado num só botão: IMPLEMENTADO na 0.1.55.**
+
+**Tarefa em segundo plano: IMPLEMENTADA na 0.1.56.**
 
 Na **0.1.55** o botão **Preencher metadados em falta** deixa de separar M1 e M2 em duas ações. A
 execução começa sempre pela etapa local do M1 (metadados da plataforma, `MetadataTags` e álbum
@@ -25,6 +27,18 @@ etapas (local/online), tempo decorrido, ETA e cancelamento, e um único preview/
 toda a execução. A mesma área passa a ter uma pequena **edição em lote da lista filtrada** para
 definir/limpar ano e género e proteger/desbloquear campos, com pré-visualização das faixas
 afetadas. O M3 (fingerprint/AcoustID) **não** está incluído.
+
+Na **0.1.56** a execução deixa de estar presa ao ecrã. No Android, **Preencher metadados em
+falta** corre num serviço em foreground (`dataSync`) com notificação de progresso e **Cancelar**,
+notificação de conclusão, e a app pode ser minimizada ou usada durante a tarefa; ao voltar ao
+Centro de Metadados, o estado observável `app.metadataJob` mostra Running ou Ready. A
+pré-visualização pronta é persistida em `filesDir/metadata-pending.json` (escrita atómica e
+permissões privadas quando suportadas) e só é aplicada com **Aplicar** ou descartada com
+**Descartar** — nunca há aplicação automática. No desktop a mesma tarefa corre em processo no
+âmbito da app (`app.scope`) e emite um aviso de conclusão. No Android 13+ é pedida a permissão
+`POST_NOTIFICATIONS`; a recusa não impede a tarefa, apenas esconde o progresso e as notificações.
+A segurança não muda: só campos vazios e desbloqueados, `USER`/`LEGACY` protegidos e nenhuma
+escrita silenciosa.
 
 O motor M2a acrescenta iTunes, Deezer e MusicBrainz com correspondência por confiança
 (limiar de 0,75; abaixo disso a faixa fica ambígua ou sem correspondência e nada é escrito),
@@ -65,6 +79,12 @@ O que já funciona:
   corre apenas localmente, sem rede. Mostra progresso por etapas com tempo decorrido, ETA e
   **Cancelar**, uma única pré-visualização (contagens locais/online e exemplos), aplicação e
   **Desfazer última atualização**.
+- **Tarefa em segundo plano (0.1.56):** no Android corre num serviço em foreground (`dataSync`)
+  com notificação de progresso/cancelar e de conclusão; a app pode ser minimizada ou o ecrã
+  abandonado e, ao voltar, o Centro mostra Running/Ready. A pré-visualização Ready fica em
+  `filesDir/metadata-pending.json` e exige **Aplicar** ou **Descartar** — nunca aplica sozinha.
+  No desktop corre em processo no âmbito da app, com aviso de conclusão. `POST_NOTIFICATIONS`
+  (Android 13+) é opcional para a execução.
 - **Pesquisa online (M2):** usa iTunes/Deezer (por omissão) e MusicBrainz opcional. A pesquisa
   é álbum-primeiro e só recorre a faixas individuais para o que continuar em falta. Reporta
   contagens por fornecedor, ambíguas, sem correspondência, erros e exemplos com confiança; a
@@ -77,13 +97,17 @@ O que já funciona:
   álbum ligado. Valores existentes, edições manuais e `LEGACY` não são reescritos.
 - **Testes:** `MetadataTagsTest` e `MetadataBulkTest` (parser, prioridade tag→álbum, locks,
   preview/aplicação/undo, migração), `MetadataRemoteTest` (parsers iTunes/Deezer/MusicBrainz,
-  matching/confiança, cache) e `MetadataEnrichmentTest` (álbum-primeiro, fallback por faixa,
-  locks, ambíguas/sem match, cancelamento) além da suite desktop/servidor.
+  matching/confiança, cache), `MetadataEnrichmentTest` (álbum-primeiro, fallback por faixa,
+  locks, ambíguas/sem match, cancelamento) e `MetadataJobStoreTest` (persistência versionada,
+  round-trip do preview e restauro de Ready) além da suite desktop/servidor.
 
 O que **não** está incluído:
 
-- **Serviço em segundo plano:** a pesquisa online corre em foreground e é cancelável; não há
-  job persistente para bibliotecas muito grandes.
+- **Limites de dispositivo:** a tarefa em segundo plano depende do sistema. Doze, gestores de
+  bateria de fabricantes (OEM) e a morte do processo/serviço podem atrasar ou interromper a
+  execução; a permissão de notificações no Android 13+ pode ser recusada (a tarefa continua, mas
+  sem progresso visível). A validação em dispositivo real (Doze/OEM, rede lenta/offline,
+  cancelar/retomar) continua recomendada.
 - **M3 — fingerprint/AcoustID: NÃO IMPLEMENTADO.** Não há Chromaprint no projeto nem pedidos
   AcoustID. Esta etapa exige uma biblioteca nativa Chromaprint empacotada para Android/desktop e
   uma chave de API AcoustID; sem ambas não é possível gerar fingerprints nem resolver AcoustID.
@@ -280,15 +304,35 @@ Local: Biblioteca → **Metadados** (ou Settings → Saúde da biblioteca).
   undo; a segurança é comum (vazios/desbloqueados, `USER`/`LEGACY` protegidos, sem escrita abaixo
   do limiar).
 
+### 8.3 Segundo plano e persistência (0.1.56)
+
+- **Android — serviço em foreground:** `MetadataService` corre com tipo `dataSync`, mostra uma
+  notificação de progresso com **Cancelar** e uma notificação de conclusão. Sair do ecrã ou
+  minimizar a app não cancela a tarefa; ao voltar, a UI observa `app.metadataJob` e mostra
+  Running/Ready. `POST_NOTIFICATIONS` é pedido no Android 13+; a recusa não bloqueia a tarefa.
+- **Persistência do preview:** ao terminar, o preview Ready é guardado em
+  `filesDir/metadata-pending.json` por `MetadataPendingStore` (JSON versionado, escrita atómica,
+  permissões privadas quando suportadas). Ao arrancar, a app restaura esse preview como Ready.
+- **Aplicação explícita:** **Aplicar** usa o caminho normal de `applyMetadataJob` e **Descartar**
+  remove o ficheiro; não existe auto-apply nem escrita silenciosa. O ficheiro só contém o preview,
+  nunca valores já aplicados.
+- **Desktop:** a plataforma predefinida corre a tarefa em processo no `app.scope` e emite um aviso
+  de conclusão; fechar a app encerra a tarefa.
+- **Limites de dispositivo:** Doze, gestores de bateria de fabricantes (OEM) e a morte do
+  processo/serviço podem atrasar ou interromper a execução. Sem permissão de notificações o
+  progresso não é visível. A validação em dispositivo real (Doze/OEM, rede lenta/offline,
+  cancelar/retomar) continua recomendada.
+
 ---
 
 ## 9. Testes
 
 - Unidade: prioridade de fontes; locks; modos (vazios/não confirmados/completo); `LEGACY`; preview; undo; sync de locks; migração.
 - Providers falsos (tag/álbum/MB/iTunes) para deterministicidade.
-- Performance: 1.600+ faixas; progresso/cancelamento; cache. Na 0.1.55, 342 testes desktop + 52
+- Performance: 1.600+ faixas; progresso/cancelamento; cache. Na 0.1.56, 348 testes desktop + 52
   de servidor verdes, incluindo o fluxo combinado M1→M2 (contagens, apenas-local sem
-  fornecedores, preview único) e a edição em lote da lista filtrada.
+  fornecedores, preview único), a edição em lote da lista filtrada e a persistência/restauro do
+  preview Ready (`MetadataJobStoreTest`).
 - UI: edição individual em Música; wizard; preview; filtros; “Sem metadados”.
 - Dispositivo: lote real, rede lenta/offline, cancelar/retomar, sync entre dispositivos.
 
@@ -325,5 +369,8 @@ lote “preencher apenas vazios” com tags + álbum, preview e undo). **M2 foi 
 iTunes/Deezer/MusicBrainz, confiança, cache, rate-limit, modo offline e wizard online, **ficou
 mais rápido na 0.1.54** com resolução local-first, agrupamento por álbum e concorrência limitada,
 e **foi consolidado com o M1 na 0.1.55**: um só botão corre o local primeiro e o online só para o
-que falta, com uma edição em lote da lista filtrada. **M3 fingerprint/AcoustID fica depois** e
-exige Chromaprint nativo e uma chave AcoustID; não está nesta versão.
+que falta, com uma edição em lote da lista filtrada. **Na 0.1.56 a execução passa a correr em
+segundo plano** — serviço em foreground no Android com notificação/progresso/cancelar e
+persistência do preview Ready, e em processo no desktop — mantendo **Aplicar**/**Descartar**
+explícitos e sem auto-apply. **M3 fingerprint/AcoustID fica depois** e exige Chromaprint nativo e
+uma chave AcoustID; não está nesta versão.

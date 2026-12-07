@@ -500,3 +500,22 @@ Consolidação de produto/UI sobre o M1 e o M2 existentes, sem alterar a regra d
 7. **M3 não incluído.** Fingerprint/AcoustID **não** está implementado nesta versão: exige Chromaprint nativo (Android/desktop) e uma chave AcoustID, que não estão no projeto. A edição em lote continua limitada a ano/género e proteção/desbloqueio.
 
 Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/METADATA-BULK-UPDATE.md`](docs/mlib/METADATA-BULK-UPDATE.md).
+
+---
+
+## 21. Pós-verificação 0.1.56 — tarefa de metadados em segundo plano
+
+**Data:** 07-12-2026
+**Versão:** 0.1.56 (tarefa em segundo plano; tag e publicação no passo de release)
+
+A execução do fluxo consolidado deixa de estar presa ao ecrã, sem alterar a regra de segurança: só campos vazios e desbloqueados são escritos, e `USER`/`LEGACY` continuam protegidos.
+
+1. **Android — serviço em foreground.** `MetadataService` corre com tipo `dataSync`, notificação de progresso com **Cancelar** e notificação de conclusão; a app pode ser minimizada ou o ecrã abandonado e, ao voltar, mostra Running/Ready. Teste: `MetadataJobStoreTest`; baseline Android em CI.
+2. **Permissão de notificações.** `POST_NOTIFICATIONS` é pedido uma vez no Android 13+; a recusa não bloqueia a tarefa, apenas esconde o progresso. Teste: baseline Android (lint/build).
+3. **Persistência e aplicação explícita.** O preview Ready fica em `filesDir/metadata-pending.json` (JSON versionado, escrita atómica, permissões privadas); **Aplicar** usa `applyMetadataJob` e **Descartar** remove o ficheiro. Não há auto-apply nem escrita silenciosa. Teste: `MetadataJobStoreTest`.
+4. **Desktop.** A tarefa corre em processo no `app.scope` e emite um aviso de conclusão. Teste: 348 testes desktop.
+5. **Segurança.** Só vazios/desbloqueados; `USER`/`LEGACY` protegidos; nenhuma correspondência abaixo do limiar é escrita. Testes: `MetadataJobStoreTest`, `MetadataBulkTest`, `MetadataEnrichmentTest`.
+6. **Validação.** 348 testes desktop + 52 de servidor; baseline Android em CI. A validação em dispositivo (Doze/OEM, permissão de notificações, rede lenta/offline, cancelar/retomar) continua recomendada.
+7. **M3 não incluído.** Fingerprint/AcoustID **não** está implementado nesta versão: exige Chromaprint nativo (Android/desktop) e uma chave AcoustID, que não estão no projeto.
+
+Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/METADATA-BULK-UPDATE.md`](docs/mlib/METADATA-BULK-UPDATE.md).
