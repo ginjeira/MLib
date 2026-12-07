@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val FILTER_MISSING = "missing"
@@ -136,10 +138,20 @@ fun MetadataScreen(
     var onlineRunning by remember { mutableStateOf(false) }
     var onlineDone by remember { mutableStateOf(0) }
     var onlineTotal by remember { mutableStateOf(0) }
+    var onlineStartedAt by remember { mutableStateOf(0L) }
+    var onlineElapsedSeconds by remember { mutableStateOf(0L) }
     var onlineJob by remember { mutableStateOf<Job?>(null) }
 
     val summary = remember(library.tracks) { summarizeMetadata(library.tracks) }
     val tracks = remember(library.tracks, filter) { filterMetadataTracks(library.tracks, filter) }
+
+    LaunchedEffect(onlineRunning, onlineStartedAt) {
+        while (onlineRunning) {
+            onlineElapsedSeconds =
+                ((System.currentTimeMillis() - onlineStartedAt) / 1_000L).coerceAtLeast(0L)
+            delay(1_000L)
+        }
+    }
 
     fun startPreview() {
         if (busy) return
@@ -168,6 +180,8 @@ fun MetadataScreen(
         onlineRunning = true
         onlineDone = 0
         onlineTotal = 0
+        onlineElapsedSeconds = 0
+        onlineStartedAt = System.currentTimeMillis()
         val job =
             scope.launch {
                 try {
@@ -449,6 +463,12 @@ fun MetadataScreen(
                         },
                     )
                     Text(
+                        tr(R.string.metadata_musicbrainz_slower),
+                        Modifier.padding(start = 32.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
                         tr(R.string.metadata_online_privacy),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -494,6 +514,33 @@ fun MetadataScreen(
                         CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                         Text(tr(R.string.metadata_progress, onlineDone, onlineTotal))
                     }
+                    val rate =
+                        if (onlineElapsedSeconds > 0) {
+                            onlineDone.toDouble() / onlineElapsedSeconds
+                        } else 0.0
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            tr(
+                                R.string.metadata_elapsed,
+                                durationText(onlineElapsedSeconds),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val remaining =
+                            if (rate > 0.0 && onlineTotal > onlineDone) {
+                                ((onlineTotal - onlineDone) / rate).toLong()
+                            } else null
+                        Text(
+                            if (remaining != null) {
+                                tr(R.string.metadata_eta, durationText(remaining))
+                            } else {
+                                tr(R.string.metadata_eta_estimating)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
                         tr(R.string.metadata_online_privacy),
                         style = MaterialTheme.typography.bodySmall,
@@ -535,6 +582,14 @@ fun MetadataScreen(
                             result.providerCounts[METADATA_SOURCE_MUSICBRAINZ] ?: 0,
                         )
                     )
+                    val localFills = result.providerCounts[METADATA_SOURCE_TAG] ?: 0
+                    if (localFills > 0) {
+                        Text(
+                            tr(R.string.metadata_local_fills, localFills),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
                         tr(R.string.metadata_ambiguous) +
                             ": " +
@@ -641,6 +696,18 @@ fun MetadataScreen(
                 }
             },
         )
+    }
+}
+
+private fun durationText(seconds: Long): String {
+    val total = seconds.coerceAtLeast(0L)
+    val hours = total / 3_600L
+    val minutes = (total % 3_600L) / 60L
+    val secs = total % 60L
+    return if (hours > 0) {
+        "$hours:${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
+    } else {
+        "$minutes:${secs.toString().padStart(2, '0')}"
     }
 }
 

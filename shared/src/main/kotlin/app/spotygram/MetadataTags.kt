@@ -186,6 +186,15 @@ private fun parseYear(value: String): Int {
     return if (year in 1000..2100) year else 0
 }
 
+/**
+ * Parses a year returned by [Platform.metadata] (for example `2001`, `2001-03-12` or a
+ * localized string). Blank, zero and out-of-range values resolve to `0`.
+ */
+internal fun localMetadataYear(value: String?): Int {
+    if (value.isNullOrBlank()) return 0
+    return parseYear(value)
+}
+
 private fun parseGenre(value: String): String {
     var text = value.substringBefore('\u0000').trim().trim('\u0000').trim()
     while (text.startsWith("(")) {

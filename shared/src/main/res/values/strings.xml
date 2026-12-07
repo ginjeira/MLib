@@ -825,7 +825,12 @@
     <string name="metadata_start_online">Start search</string>
     <string name="metadata_cancel">Cancel</string>
     <string name="metadata_progress">%1$d/%2$d</string>
+    <string name="metadata_elapsed">Elapsed %1$s</string>
+    <string name="metadata_eta">ETA %1$s</string>
+    <string name="metadata_eta_estimating">Estimating remaining time…</string>
     <string name="metadata_provider_counts">iTunes: %1$d · Deezer: %2$d · MusicBrainz: %3$d</string>
+    <string name="metadata_local_fills">Local tags: %1$d fields resolved without network.</string>
+    <string name="metadata_musicbrainz_slower">MusicBrainz is limited to about one request per second, so it is slower than iTunes and Deezer.</string>
     <string name="metadata_ambiguous">Ambiguous</string>
     <string name="metadata_no_match">No match</string>
     <string name="metadata_errors">Errors</string>

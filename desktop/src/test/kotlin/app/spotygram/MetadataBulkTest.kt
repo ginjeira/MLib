@@ -147,6 +147,65 @@ class MetadataBulkTest {
     }
 
     @Test
+    fun platformMetadataFillsMp4LikeLocalFileBeforeTagReaderAndAlbum(): Unit = runBlocking {
+        val root = Files.createTempDirectory("mlib-bulk-platform").toFile()
+        val calls = mutableListOf<String>()
+        val library =
+            bulkLibrary(root) { path, _ ->
+                calls += path
+                if (path.endsWith(".m4a")) {
+                    AudioMetadata(
+                        180_000,
+                        title = "Song",
+                        artist = "Daft Punk",
+                        album = "Discovery",
+                        year = "2003-05-12",
+                        genre = "House",
+                    )
+                } else AudioMetadata(0)
+            }
+        try {
+            library.reload()
+            library.source(ChatChoice(1, "Source"), true)
+            val audio = File(root, "local.m4a")
+            // MP4/M4A container marker: the ID3/FLAC tag reader cannot parse this.
+            audio.writeBytes(
+                byteArrayOf(0, 0, 0, 0x18) +
+                    "ftypM4A ".toByteArray(Charsets.ISO_8859_1)
+            )
+            val local =
+                track("1:10", 10, size = audio.length(), path = audio.absolutePath)
+            library.upsert(listOf(local))
+            library.createOrUpdateAlbum(
+                "Discovery",
+                "Daft Punk",
+                listOf(local.id),
+                year = "1985",
+                genre = "Pop",
+            )
+            library.reload()
+
+            val preview = library.previewMissingMetadata()
+            val candidate = preview.candidates.single()
+            assertEquals(2003, candidate.year)
+            assertEquals("TAG", candidate.yearSource)
+            assertEquals("House", candidate.genre)
+            assertEquals("TAG", candidate.genreSource)
+            assertTrue(calls.any { it == audio.absolutePath })
+
+            assertEquals(2, library.applyMissingMetadata(preview))
+            val filled = library.state.value.tracks.single { it.id == local.id }
+            assertEquals(2003, filled.year)
+            assertEquals("TAG", filled.yearSource)
+            assertEquals("House", filled.genre)
+            assertEquals("TAG", filled.genreSource)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun undoRestoresUntouchedFieldsAndKeepsLaterEdits(): Unit = runBlocking {
         val root = Files.createTempDirectory("mlib-bulk-undo").toFile()
         val library = bulkLibrary(root)
@@ -308,7 +367,10 @@ class MetadataBulkTest {
         )
 }
 
-private class BulkTestPlatform(override val filesDir: File) : Platform {
+private class BulkTestPlatform(
+    override val filesDir: File,
+    private val metadataSource: (String, String) -> AudioMetadata = { _, _ -> AudioMetadata(0) },
+) : Platform {
     override val cacheDir = File(filesDir, "cache").apply { mkdirs() }
     override val fullOptics = true
     override val deviceModel = "bulk-test"
@@ -354,7 +416,7 @@ private class BulkTestPlatform(override val filesDir: File) : Platform {
 
     override fun databaseKey() = "unused"
     override fun observeNetwork(onType: (String) -> Unit) = AutoCloseable {}
-    override fun metadata(path: String, name: String) = AudioMetadata(0)
+    override fun metadata(path: String, name: String) = metadataSource(path, name)
     override fun openUrl(url: String) = Unit
     override fun personalMessageLink(user: Long, message: Long, account: Long) = ""
     override fun languageSettings(app: SpotygramApp) = Unit
@@ -387,8 +449,11 @@ private class BulkTestPreferences : Preferences {
     }
 }
 
-private fun bulkLibrary(root: File): Library {
-    val platform = BulkTestPlatform(root)
+private fun bulkLibrary(
+    root: File,
+    metadata: (String, String) -> AudioMetadata = { _, _ -> AudioMetadata(0) },
+): Library {
+    val platform = BulkTestPlatform(root, metadata)
     AppText.initialize(platform)
     return Library(platform)
 }
