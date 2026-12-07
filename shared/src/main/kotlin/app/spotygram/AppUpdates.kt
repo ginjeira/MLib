@@ -14,14 +14,21 @@ data class UpdateState(
     val version: String = "",
     val dismissed: String = "",
     val result: Int = 0,
+    val lastChecked: Long = 0,
 )
 
-internal const val UPDATE_SUCCESS_INTERVAL_MILLIS = 24L * 60 * 60 * 1000
+// The app checks when opened. ETag/304 makes repeat checks cheap, and GitHub's
+// unauthenticated limit (60/h) still allows four checks per hour at this interval.
+internal const val UPDATE_SUCCESS_INTERVAL_MILLIS = 15L * 60 * 1000
 internal const val UPDATE_FAILURE_BACKOFF_MILLIS = 10L * 60 * 1000
 
-internal data class UpdateCheckGate(val allowed: Boolean, val rateLimited: Boolean = false)
+internal data class UpdateCheckGate(
+    val allowed: Boolean,
+    val rateLimited: Boolean = false,
+    val blockedBySuccess: Boolean = false,
+)
 
-/** Automatic checks run at most daily after a success; manual checks bypass that window. */
+/** Automatic checks run at most every 15 minutes after a success; manual checks bypass that window. */
 internal fun updateCheckGate(
     manual: Boolean,
     automatic: Boolean,
@@ -34,13 +41,33 @@ internal fun updateCheckGate(
     if (!manual) {
         if (!automatic) return UpdateCheckGate(allowed = false)
         if (lastSuccess > 0 && now - lastSuccess < UPDATE_SUCCESS_INTERVAL_MILLIS) {
-            return UpdateCheckGate(allowed = false)
+            return UpdateCheckGate(allowed = false, blockedBySuccess = true)
         }
         if (lastFailure > 0 && now - lastFailure < UPDATE_FAILURE_BACKOFF_MILLIS) {
             return UpdateCheckGate(allowed = false)
         }
     }
     return UpdateCheckGate(allowed = true)
+}
+
+internal sealed interface LastCheckedAge {
+    data object Never : LastCheckedAge
+    data object JustNow : LastCheckedAge
+    data class Minutes(val minutes: Long) : LastCheckedAge
+    data class Hours(val hours: Long) : LastCheckedAge
+    data class Days(val days: Long) : LastCheckedAge
+}
+
+/** Classifies the time since the last check for the concise settings label. */
+internal fun lastCheckedAge(lastChecked: Long, now: Long): LastCheckedAge {
+    if (lastChecked <= 0) return LastCheckedAge.Never
+    val elapsed = (now - lastChecked).coerceAtLeast(0)
+    return when {
+        elapsed < 60_000 -> LastCheckedAge.JustNow
+        elapsed < 3_600_000 -> LastCheckedAge.Minutes(elapsed / 60_000)
+        elapsed < 86_400_000 -> LastCheckedAge.Hours(elapsed / 3_600_000)
+        else -> LastCheckedAge.Days(elapsed / 86_400_000)
+    }
 }
 
 /** Foreground update check with manual retry and explicit error reporting. */
@@ -56,13 +83,14 @@ class AppUpdates(private val app: SpotygramApp) {
             automatic = prefs.getBoolean("automatic", true),
             version = newer(prefs.getString("version", "").orEmpty()),
             dismissed = prefs.getString("dismissed", "").orEmpty(),
+            lastChecked = prefs.getLong("attempt", 0),
         )
     )
 
     fun automatic(enabled: Boolean) {
         prefs.edit().putBoolean("automatic", enabled).apply()
         state.value = state.value.copy(automatic = enabled)
-        if (enabled) check()
+        if (enabled) check(manual = true)
     }
 
     fun dismiss(version: String = state.value.version) {
@@ -80,7 +108,7 @@ class AppUpdates(private val app: SpotygramApp) {
         }
     }
 
-    // Manual checks bypass the local daily throttle. GitHub's Retry-After remains respected.
+    // Manual checks bypass the local success window. GitHub's Retry-After remains respected.
     fun check(manual: Boolean = false) {
         if (state.value.checking) return
         val now = System.currentTimeMillis()
@@ -94,16 +122,20 @@ class AppUpdates(private val app: SpotygramApp) {
                 retryAfter = prefs.getLong("retry_after", 0),
             )
         if (!gate.allowed) {
-            if (gate.rateLimited) {
-                state.value = state.value.copy(result = R.string.update_rate_limited)
+            when {
+                gate.rateLimited ->
+                    state.value = state.value.copy(result = R.string.update_rate_limited)
+                manual && gate.blockedBySuccess ->
+                    state.value = state.value.copy(result = R.string.update_wait)
             }
             return
         }
-        state.value = state.value.copy(checking = true, result = 0)
+        prefs.edit().putLong("attempt", now).apply()
+        state.value = state.value.copy(checking = true, result = 0, lastChecked = now)
         app.scope.launch {
             try {
                 val version = withContext(Dispatchers.IO) { fetch(now) }
-                prefs.edit().putLong("success", now).putLong("failure", 0).putLong("attempt", now).commit()
+                prefs.edit().putLong("success", now).putLong("failure", 0).commit()
                 val available = newer(version)
                 state.value = state.value.copy(
                     version = available,

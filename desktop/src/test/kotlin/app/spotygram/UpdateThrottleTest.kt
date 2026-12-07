@@ -1,5 +1,6 @@
 package app.spotygram
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -8,15 +9,24 @@ class UpdateThrottleTest {
     private val now = 1_000_000_000_000L
 
     @Test
-    fun automaticCheckRunsWhenNoPreviousAttemptExists() {
-        assertTrue(updateCheckGate(false, true, now, 0, 0, 0).allowed)
+    fun successWindowIsFifteenMinutes() {
+        assertEquals(15L * 60 * 1000, UPDATE_SUCCESS_INTERVAL_MILLIS)
     }
 
     @Test
-    fun automaticCheckIsThrottledFor24HoursAfterSuccess() {
-        val lastSuccess = now - 23L * 60 * 60 * 1000
-        assertFalse(updateCheckGate(false, true, now, lastSuccess, 0, 0).allowed)
-        assertTrue(
+    fun automaticCheckRunsWhenNoPreviousAttemptExists() {
+        val gate = updateCheckGate(false, true, now, 0, 0, 0)
+        assertTrue(gate.allowed)
+        assertFalse(gate.blockedBySuccess)
+    }
+
+    @Test
+    fun automaticCheckIsThrottledFor15MinutesAfterSuccess() {
+        val lastSuccess = now - 14L * 60 * 1000
+        val blocked = updateCheckGate(false, true, now, lastSuccess, 0, 0)
+        assertFalse(blocked.allowed)
+        assertTrue(blocked.blockedBySuccess)
+        val boundary =
             updateCheckGate(
                 false,
                 true,
@@ -24,14 +34,17 @@ class UpdateThrottleTest {
                 now - UPDATE_SUCCESS_INTERVAL_MILLIS,
                 0,
                 0,
-            ).allowed,
-        )
+            )
+        assertTrue(boundary.allowed)
+        assertFalse(boundary.blockedBySuccess)
     }
 
     @Test
-    fun manualCheckBypassesTheDailySuccessThrottle() {
+    fun manualCheckBypassesTheSuccessThrottle() {
         val lastSuccess = now - 60_000
-        assertTrue(updateCheckGate(true, true, now, lastSuccess, 0, 0).allowed)
+        val gate = updateCheckGate(true, true, now, lastSuccess, 0, 0)
+        assertTrue(gate.allowed)
+        assertFalse(gate.blockedBySuccess)
     }
 
     @Test
@@ -57,5 +70,27 @@ class UpdateThrottleTest {
     fun disabledAutomaticChecksDoNotRunUnlessManual() {
         assertFalse(updateCheckGate(false, false, now, 0, 0, 0).allowed)
         assertTrue(updateCheckGate(true, false, now, 0, 0, 0).allowed)
+    }
+
+    @Test
+    fun lastCheckedAgeNeverShowsForMissingTimestamp() {
+        assertEquals(LastCheckedAge.Never, lastCheckedAge(0, now))
+        assertEquals(LastCheckedAge.Never, lastCheckedAge(-1, now))
+    }
+
+    @Test
+    fun lastCheckedAgeUsesMinutesAfterOneMinute() {
+        assertEquals(LastCheckedAge.JustNow, lastCheckedAge(now - 59_000, now))
+        assertEquals(LastCheckedAge.Minutes(1L), lastCheckedAge(now - 60_000, now))
+        assertEquals(LastCheckedAge.Minutes(14L), lastCheckedAge(now - 14 * 60_000, now))
+        assertEquals(LastCheckedAge.JustNow, lastCheckedAge(now + 1_000, now))
+    }
+
+    @Test
+    fun lastCheckedAgeUsesHoursAndDays() {
+        assertEquals(LastCheckedAge.Minutes(59L), lastCheckedAge(now - 59 * 60_000, now))
+        assertEquals(LastCheckedAge.Hours(1L), lastCheckedAge(now - 60 * 60_000, now))
+        assertEquals(LastCheckedAge.Hours(23L), lastCheckedAge(now - 23 * 3_600_000, now))
+        assertEquals(LastCheckedAge.Days(1L), lastCheckedAge(now - 24 * 3_600_000, now))
     }
 }

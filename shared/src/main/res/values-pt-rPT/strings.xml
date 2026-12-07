@@ -368,6 +368,11 @@
     </plurals>
             <string name="update_automatic_help">Verifica ao abrir a aplicação. Sem verificações em segundo plano nem transferências automáticas.</string>
     <string name="update_wait">Verificação recente. Tente novamente mais tarde.</string>
+    <string name="update_last_checked">Última verificação: %1$s</string>
+    <string name="update_last_checked_just_now">agora mesmo</string>
+    <string name="update_last_checked_minutes">há %1$d min</string>
+    <string name="update_last_checked_hours">há %1$d h</string>
+    <string name="update_last_checked_days">há %1$d d</string>
     <string name="update_dismiss">Não voltar a lembrar esta versão</string>
     <string name="update_no_browser">Não existe nenhuma aplicação disponível para abrir a página da versão.</string>
     <string name="audio_copy_unreadable">Não foi possível ler o ficheiro de áudio. A cópia local pode estar danificada ou o formato não ser suportado.</string>
