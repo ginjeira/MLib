@@ -276,6 +276,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     fadeJob?.cancel()
                     fadeJob = null
                     fadeOutKey = null
+                    app.crossfadeState.value = CrossfadeUiState.IDLE
                 }
 
                 override fun onPositionDiscontinuity(
@@ -546,13 +547,57 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         fadeOutKey = null
         exo.cancelCrossfade()
         exo.setFade(1f)
+        app.crossfadeState.value = CrossfadeUiState.IDLE
     }
+
+    /**
+     * Publishes the single-engine fade to the shared UI state. The Android composite overrides
+     * this with its own true-overlap snapshots; desktop and Android-without-crossfade use this
+     * path directly. Only the existing ramp steps publish, so no extra service work is added.
+     */
+    private fun publishFade(
+        phase: CrossfadePhase,
+        progress: Float,
+        fadeMs: Long,
+        outgoing: MediaItem?,
+        incoming: MediaItem?,
+        gains: CrossfadeGains,
+        fallback: Boolean = true,
+    ) {
+        val trueSupported = app.trueCrossfade.value && exo.supportsTrueCrossfade
+        app.crossfadeState.value =
+            CrossfadeUiState(
+                active = true,
+                phase = phase,
+                trueCrossfade = trueSupported,
+                progress = clampCrossfadeProgress(progress),
+                fadeMs = fadeMs.coerceAtLeast(0L).toInt(),
+                outgoingTitle = outgoing?.title.orEmpty(),
+                outgoingSubtitle = outgoing?.artist.orEmpty(),
+                outgoingArt = outgoing?.artwork.orEmpty(),
+                incomingTitle = incoming?.title.orEmpty(),
+                incomingSubtitle = incoming?.artist.orEmpty(),
+                incomingArt = incoming?.artwork.orEmpty(),
+                outgoingGain = clampCrossfadeGain(gains.outgoing),
+                incomingGain = clampCrossfadeGain(gains.incoming),
+                fallback = fallback,
+                outgoingId = outgoing?.mediaId.orEmpty(),
+                incomingId = incoming?.mediaId.orEmpty(),
+            )
+    }
+
+    /** Track metadata for a queue offset, used only to label the fade surfaces. */
+    private fun queueItem(offset: Int): MediaItem? =
+        path.getOrNull(cursor + offset)?.let { index -> app.track(ids[index])?.mediaItem() }
 
     /** Ramps 0 -> 1 when an automatic transition starts the next track. */
     private fun startFadeIn() {
         val fadeMs = crossfadeSeconds * 1000L
+        val incoming = exo.currentMediaItem
+        val outgoing = queueItem(-1)
         if (fadeMs <= 0L) {
             exo.setFade(1f)
+            app.crossfadeState.value = CrossfadeUiState.IDLE
             return
         }
         fadeSchedule?.cancel()
@@ -561,28 +606,48 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         exo.setFade(0f)
         val steps = (fadeMs / CROSSFADE_STEP_MS).toInt().coerceAtLeast(1)
         val stepMs = (fadeMs / steps).coerceAtLeast(1L)
+        val phase =
+            if (app.trueCrossfade.value && exo.supportsTrueCrossfade)
+                CrossfadePhase.FALLBACK
+            else CrossfadePhase.CROSSFADING
         fadeJob =
             scope.launch {
                 for (step in 1..steps) {
                     delay(stepMs)
-                    exo.setFade(fadeFactor(step, steps, 0f, 1f))
+                    val progress = step.toFloat() / steps
+                    val gains = simpleFadeGains(progress, incoming = true)
+                    exo.setFade(gains.incoming)
+                    publishFade(phase, progress, fadeMs, outgoing, incoming, gains)
                 }
+                delay(stepMs)
+                if (app.crossfadeState.value.incomingId == incoming?.mediaId.orEmpty())
+                    app.crossfadeState.value = CrossfadeUiState.IDLE
             }
     }
 
     /** Ramps 1 -> 0 over the configured duration at the end of the current track. */
-    private fun startFadeOut() {
+    private fun startFadeOut(outgoing: MediaItem?, incoming: MediaItem?) {
         val fadeMs = crossfadeSeconds * 1000L
         if (fadeMs <= 0L) return
         fadeJob?.cancel()
         val steps = (fadeMs / CROSSFADE_STEP_MS).toInt().coerceAtLeast(1)
         val stepMs = (fadeMs / steps).coerceAtLeast(1L)
+        val phase =
+            if (app.trueCrossfade.value && exo.supportsTrueCrossfade)
+                CrossfadePhase.FALLBACK
+            else CrossfadePhase.CROSSFADING
         fadeJob =
             scope.launch {
                 for (step in 1..steps) {
                     delay(stepMs)
-                    exo.setFade(fadeFactor(step, steps, 1f, 0f))
+                    val progress = step.toFloat() / steps
+                    val gains = simpleFadeGains(progress, incoming = false)
+                    exo.setFade(gains.outgoing)
+                    publishFade(phase, progress, fadeMs, outgoing, incoming, gains)
                 }
+                delay(stepMs)
+                if (exo.currentMediaItem?.mediaId == outgoing?.mediaId)
+                    app.crossfadeState.value = CrossfadeUiState.IDLE
             }
     }
 
@@ -610,6 +675,17 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 delay(delayMs)
                 fadeSchedule = null
                 if (!exo.isPlaying || exo.currentMediaItem?.mediaId != id) return@launch
+                val outgoing = exo.currentMediaItem
+                val incoming = queueItem(1)
+                publishFade(
+                    CrossfadePhase.PREROLL,
+                    0f,
+                    fadeMs,
+                    outgoing,
+                    incoming,
+                    CrossfadeGains.IDLE,
+                    fallback = !(app.trueCrossfade.value && exo.supportsTrueCrossfade),
+                )
                 if (
                     exo.supportsTrueCrossfade &&
                         app.trueCrossfade.value &&
@@ -617,7 +693,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 )
                     return@launch
                 // No second engine ready: keep the 0.1.46 fade-out/fade-in fallback.
-                startFadeOut()
+                startFadeOut(outgoing, incoming)
             }
     }
 

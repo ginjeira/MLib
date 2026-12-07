@@ -20,6 +20,8 @@ interface Platform {
     val testDc: Boolean get() = false
     val wifi: Boolean
     val tdlib: TdClient
+    /** Desktop builds reuse the shared UI but cannot provide the Android dual-engine overlap. */
+    val isDesktop: Boolean get() = false
 
     fun preferences(name: String): Preferences
     fun string(id: Int, vararg arguments: Any?): String

@@ -100,6 +100,12 @@ fun SettingsSheet(
     val normalizePreampDb by app.normalizePreampDb.collectAsStateWithLifecycle()
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
     val trueCrossfade by app.trueCrossfade.collectAsStateWithLifecycle()
+    val crossfadeMode =
+        effectiveCrossfadeMode(
+            crossfadeSeconds,
+            trueCrossfade && !app.platform.isDesktop,
+            app.player?.supportsTrueCrossfade == true && !app.platform.isDesktop,
+        )
     var editingResume by rememberSaveable { mutableStateOf(false) }
     var editingSyncKey by rememberSaveable { mutableStateOf(false) }
     var repairSync by rememberSaveable { mutableStateOf(false) }
@@ -195,7 +201,14 @@ fun SettingsSheet(
                 )
                 ListItem(
                     headlineContent = { Text(tr(R.string.crossfade)) },
-                    supportingContent = { Text(crossfadeLabel(crossfadeSeconds)) },
+                    supportingContent = {
+                        Text(
+                            if (crossfadeSeconds <= 0) tr(R.string.crossfade_off)
+                            else
+                                "${crossfadeLabel(crossfadeSeconds)} · " +
+                                    tr(crossfadeModeLabel(crossfadeMode))
+                        )
+                    },
                     leadingContent = { Icon(Icons.Rounded.SwapVert, null) },
                     trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
                     modifier = Modifier.clickable { crossfadeDialog = true },
@@ -221,6 +234,12 @@ fun SettingsSheet(
                     }
                     GlassSwitch(checked = trueCrossfade, onCheckedChange = null)
                 }
+                CrossfadeModeSummary(
+                    crossfadeMode,
+                    crossfadeSeconds,
+                    app.platform.isDesktop,
+                    Modifier.padding(top = 4.dp, bottom = 8.dp),
+                )
             }
             item(key = "health") {
                 val unavailable =

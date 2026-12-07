@@ -89,15 +89,19 @@ class PlaybackService : MediaLibraryService() {
         // The true-crossfade composite owns both engines. Only the active engine (A for the
         // first track) handles audio focus; the preloaded engine never requests focus or ducks
         // the audible track. When the local flag is off the service keeps the 0.1.46 path.
-        val player: Player =
+        val crossfadePlayer =
             if (app.trueCrossfade.value) {
                 CrossfadePlayer(
                     buildEngine(handleAudioFocus = true),
                     buildEngine(handleAudioFocus = false),
-                )
+                ).also { composite ->
+                    // Phase 1 visualizers and the Phase 2 notification/Auto metadata share this.
+                    composite.setUiStateListener { state -> app.crossfadeState.value = state }
+                }
             } else {
-                buildEngine(handleAudioFocus = true)
+                null
             }
+        val player: Player = crossfadePlayer ?: buildEngine(handleAudioFocus = true)
 
         val callback = object : MediaLibrarySession.Callback {
             override fun onConnect(
@@ -454,6 +458,7 @@ class PlaybackService : MediaLibraryService() {
         libraryObserver?.cancel()
         session.release()
         queue.close()
+        app.crossfadeState.value = CrossfadeUiState.IDLE
         AutoLibrary.clearArtworkCache()
         super.onDestroy()
     }

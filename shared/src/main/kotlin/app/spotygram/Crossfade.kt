@@ -73,6 +73,8 @@ enum class CrossfadePhase {
     PREROLL,
     CROSSFADING,
     HANDOFF,
+    /** True overlap was requested but the engine could not provide it. */
+    FALLBACK,
     CANCELLED,
 }
 
@@ -184,6 +186,7 @@ class TrueCrossfadeMachine {
                 when (phase) {
                     CrossfadePhase.IDLE,
                     CrossfadePhase.PREROLL,
+                    CrossfadePhase.FALLBACK,
                     CrossfadePhase.CANCELLED -> CrossfadeGains.IDLE
                     CrossfadePhase.HANDOFF -> CrossfadeGains(0f, 1f)
                     CrossfadePhase.CROSSFADING -> CrossfadeGains.IDLE

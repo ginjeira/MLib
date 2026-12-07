@@ -66,6 +66,11 @@ class SpotygramApp(val platform: Platform) {
     val trueCrossfade by lazy {
         MutableStateFlow(prefs.getBoolean("true_crossfade", false))
     }
+    /**
+     * In-process crossfade snapshot shared by every UI surface. The engine publishes it at the
+     * existing ramp steps; Phase 2 notification/Auto metadata reads the same state.
+     */
+    val crossfadeState = MutableStateFlow(CrossfadeUiState.IDLE)
 
     private val scanning = Mutex()
     private val updating = Mutex()
@@ -155,6 +160,7 @@ class SpotygramApp(val platform: Platform) {
         crossfadeSeconds.value =
             allowedCrossfadeSeconds(prefs.getInt("crossfade_seconds", 0))
         trueCrossfade.value = prefs.getBoolean("true_crossfade", false)
+        crossfadeState.value = CrossfadeUiState.IDLE
         libraryReady = scope.async {
             try {
                 library.verifyFiles()
@@ -308,11 +314,13 @@ class SpotygramApp(val platform: Platform) {
         prefs.edit().putInt("crossfade_seconds", seconds).apply()
         crossfadeSeconds.value = seconds
         player?.setCrossfade(seconds)
+        crossfadeState.value = CrossfadeUiState.IDLE
     }
 
     fun changeTrueCrossfade(value: Boolean) {
         prefs.edit().putBoolean("true_crossfade", value).apply()
         trueCrossfade.value = value
+        crossfadeState.value = CrossfadeUiState.IDLE
     }
 
     fun changeSetting(key: String, value: Any) = changeSettings(mapOf(key to value))

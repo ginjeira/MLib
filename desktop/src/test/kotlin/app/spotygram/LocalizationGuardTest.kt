@@ -48,6 +48,14 @@ class LocalizationGuardTest {
         assertEquals(portuguese, english)
     }
 
+    @Test
+    fun englishAndPortugueseResourcesHaveIdenticalPlaceholders() {
+        val root = projectRoot()
+        val english = placeholders(File(root, "shared/src/main/res/values/strings.xml"))
+        val portuguese = placeholders(File(root, "shared/src/main/res/values-pt-rPT/strings.xml"))
+        assertEquals(portuguese, english)
+    }
+
     private fun keys(file: File): Set<String> {
         assertTrue("Missing resources: ${file.path}", file.isFile)
         val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
@@ -61,5 +69,19 @@ class LocalizationGuardTest {
         }
         assertEquals("Duplicate resource keys in ${file.name}", names.size, names.distinct().size)
         return names.toSet()
+    }
+
+    private fun placeholders(file: File): Map<String, Set<String>> {
+        assertTrue("Missing resources: ${file.path}", file.isFile)
+        val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+        val nodes = document.getElementsByTagName("string")
+        val pattern = Regex("%(\\d+)\\$[a-zA-Z]")
+        val result = linkedMapOf<String, Set<String>>()
+        for (i in 0 until nodes.length) {
+            val element = nodes.item(i) as org.w3c.dom.Element
+            val found = pattern.findAll(element.textContent).map { it.value }.toSet()
+            result[element.getAttribute("name")] = found
+        }
+        return result
     }
 }
