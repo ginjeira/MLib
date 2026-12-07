@@ -333,6 +333,10 @@ class AndroidPlatform(val context: AndroidApplication) : Platform {
         android.util.Log.w("MLibPlayback", "Playback failed: $code")
     }
 
+    override fun logCrossfade(message: String) {
+        android.util.Log.d("MLibCrossfade", message)
+    }
+
     /**
      * Keystore rotation/fallback plan (AND-07):
      * - New wrapping keys live under versioned aliases. The sync key is generated with

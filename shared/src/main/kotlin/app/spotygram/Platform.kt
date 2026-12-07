@@ -53,6 +53,8 @@ interface Platform {
     fun installer(app: SpotygramApp): UpdateInstallation
     fun assetName(version: String, abi: String = releaseAbi): String
     fun logPlaybackError(code: String)
+    /** Diagnostic log for the crossfade/gain handoff, visible with `adb logcat -s MLibCrossfade`. */
+    fun logCrossfade(message: String) {}
 }
 
 data class AudioMetadata(

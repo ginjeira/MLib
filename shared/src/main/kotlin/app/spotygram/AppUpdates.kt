@@ -17,38 +17,50 @@ data class UpdateState(
     val lastChecked: Long = 0,
 )
 
-// The app checks when opened. ETag/304 makes repeat checks cheap, and GitHub's
-// unauthenticated limit (60/h) still allows four checks per hour at this interval.
-internal const val UPDATE_SUCCESS_INTERVAL_MILLIS = 15L * 60 * 1000
+// Foreground checks run on every open and periodically while the UI is visible.
+// ETag/304 makes repeat checks cheap, but GitHub's unauthenticated limit is 60/h,
+// so a 15-minute period keeps automatic checks well below the ceiling.
+internal const val UPDATE_PERIODIC_INTERVAL_MILLIS = 15L * 60 * 1000
 internal const val UPDATE_FAILURE_BACKOFF_MILLIS = 10L * 60 * 1000
 
 internal data class UpdateCheckGate(
     val allowed: Boolean,
     val rateLimited: Boolean = false,
-    val blockedBySuccess: Boolean = false,
 )
 
-/** Automatic checks run at most every 15 minutes after a success; manual checks bypass that window. */
+/**
+ * Automatic checks are not gated by a previous success: a foreground open or the periodic
+ * foreground timer must be able to detect a release published minutes after the last check.
+ * Only a recent failure backoff and GitHub's Retry-After can suppress them.
+ */
 internal fun updateCheckGate(
     manual: Boolean,
     automatic: Boolean,
     now: Long,
-    lastSuccess: Long,
     lastFailure: Long,
     retryAfter: Long,
 ): UpdateCheckGate {
     if (now < retryAfter) return UpdateCheckGate(allowed = false, rateLimited = manual)
     if (!manual) {
         if (!automatic) return UpdateCheckGate(allowed = false)
-        if (lastSuccess > 0 && now - lastSuccess < UPDATE_SUCCESS_INTERVAL_MILLIS) {
-            return UpdateCheckGate(allowed = false, blockedBySuccess = true)
-        }
         if (lastFailure > 0 && now - lastFailure < UPDATE_FAILURE_BACKOFF_MILLIS) {
             return UpdateCheckGate(allowed = false)
         }
     }
     return UpdateCheckGate(allowed = true)
 }
+
+/** An automatic check announces a version once, unless the user dismissed that same version. */
+internal fun shouldNotifyAutomaticUpdate(
+    manual: Boolean,
+    available: String,
+    dismissed: String,
+    notified: String,
+): Boolean =
+    !manual &&
+        available.isNotEmpty() &&
+        available != dismissed &&
+        available != notified
 
 internal sealed interface LastCheckedAge {
     data object Never : LastCheckedAge
@@ -108,7 +120,7 @@ class AppUpdates(private val app: SpotygramApp) {
         }
     }
 
-    // Manual checks bypass the local success window. GitHub's Retry-After remains respected.
+    // Manual checks bypass the local failure backoff. GitHub's Retry-After remains respected.
     fun check(manual: Boolean = false) {
         if (state.value.checking) return
         val now = System.currentTimeMillis()
@@ -117,16 +129,12 @@ class AppUpdates(private val app: SpotygramApp) {
                 manual = manual,
                 automatic = state.value.automatic,
                 now = now,
-                lastSuccess = prefs.getLong("success", 0),
                 lastFailure = prefs.getLong("failure", 0),
                 retryAfter = prefs.getLong("retry_after", 0),
             )
         if (!gate.allowed) {
-            when {
-                gate.rateLimited ->
-                    state.value = state.value.copy(result = R.string.update_rate_limited)
-                manual && gate.blockedBySuccess ->
-                    state.value = state.value.copy(result = R.string.update_wait)
+            if (gate.rateLimited) {
+                state.value = state.value.copy(result = R.string.update_rate_limited)
             }
             return
         }
@@ -141,6 +149,18 @@ class AppUpdates(private val app: SpotygramApp) {
                     version = available,
                     result = if (manual && available.isEmpty()) R.string.update_current else 0,
                 )
+                val notified = prefs.getString("notified", "").orEmpty()
+                if (
+                    shouldNotifyAutomaticUpdate(
+                        manual = manual,
+                        available = available,
+                        dismissed = state.value.dismissed,
+                        notified = notified,
+                    )
+                ) {
+                    prefs.edit().putString("notified", available).apply()
+                    app.notices.tryEmit(tr(R.string.update_available, available))
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 prefs.edit().putLong("failure", now).commit()

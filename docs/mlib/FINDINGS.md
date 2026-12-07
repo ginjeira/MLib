@@ -327,3 +327,16 @@ Achados de inset inferior descobertos na auditoria de UI (`docs/mlib/UI-INSET-AU
 | CFV-06 | Crossfade — validação | PENDENTE | — | — | Falta validar áudio em dispositivo e metadata/artwork em Android Auto/DHU. |
 
 **Detalhe:** [`CROSSFADE-VISIBILITY.md`](CROSSFADE-VISIBILITY.md).
+
+---
+
+## Correção pós-0.1.49 — deteção de atualizações e ganho no crossfade
+
+**Data:** 07-12-2026. **Branch:** `fix/update-and-crossfade-gain` (a partir de `main` 0.1.49).
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| UPD-03 | Atualizações | IMPLEMENTADO | `AppUpdates.kt`; `SpotygramUI.kt`; `UpdateControls.kt` | `UpdateThrottleTest` | Removida a janela de sucesso de 15 min: cada abertura em foreground verifica novamente, mantendo apenas o backoff de falha de 10 min e o `Retry-After`. Verificação periódica de 15 min em foreground via `LaunchedEffect` (para quando a UI sai de `STARTED`). Uma versão nova não dispensada e ainda não notificada gera snackbar `update_available` uma vez por versão (`notified` nas preferências), além do banner existente. |
+| CFV-07 | Crossfade — ganho de entrada | IMPLEMENTADO | `PlaybackQueue.kt` (`scheduleCrossfade`, `preloadNextReplayGain`, `onCrossfadeHandoff`); `AudioEffects.kt`; `LoudnessSetting.kt` | `LoudnessSettingTest`; `TrueCrossfadeTest` | O ganho ReplayGain da faixa seguinte é aguardado (até 750 ms) antes de `beginCrossfade`; `LoudnessEnhancer` só é desativado/reativado quando o alvo muda, removendo o dip no handoff. Logs `MLibCrossfade` mostram o ganho/pico aplicados e o handoff. Sem ficheiro local/ganho não há normalização fabricada. |
+
+> **Limite de validação (0.1.49):** com a app instalada em 0.1.49 e 0.1.49 como última release, nenhuma verificação pode encontrar atualização; o teste real da deteção automática é a publicação de **0.1.50**. A validação de áudio do crossfade em dispositivo (`adb logcat -s MLibCrossfade`) e em Android Auto/DHU continua pendente.

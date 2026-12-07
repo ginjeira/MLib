@@ -14,6 +14,8 @@ import org.json.JSONArray
 
 private val playbackRandom = SecureRandom()
 
+private const val CROSSFADE_GAIN_WAIT_MS = 750L
+
 fun randomTrack(tracks: List<Track>): Track? {
     val playable = tracks.filter { it.local || it.available }
     return playable.takeIf { it.isNotEmpty() }?.let { it[playbackRandom.nextInt(it.size)] }
@@ -67,6 +69,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private var normalizationJob: Job? = null
     private var replayGainJob: Job? = null
     private var nextReplayGainJob: Job? = null
+    private var nextReplayGain: ReplayGainInfo? = null
+    private var nextReplayGainId: String? = null
     private var crossfadeJob: Job? = null
     private var pendingCrossfadeHandoff = false
     private var crossfadeSchedule: Job? = null
@@ -261,6 +265,10 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
 
                 override fun onCrossfadeHandoff(item: MediaItem?) {
                     pendingCrossfadeHandoff = true
+                    app.platform.logCrossfade(
+                        "handoff id=${item?.mediaId} gain=${nextReplayGain?.gainDb} " +
+                            "peak=${nextReplayGain?.peak}"
+                    )
                     crossfadeSchedule?.cancel()
                     crossfadeSchedule = null
                     crossfadeStartKey = null
@@ -484,14 +492,22 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     /** Gives the preloaded engine its own ReplayGain so the overlap does not jump in level. */
     private fun preloadNextReplayGain(item: MediaItem?) {
         nextReplayGainJob?.cancel()
+        nextReplayGain = null
+        nextReplayGainId = item?.mediaId
         if (item == null) {
             exo.setNextTrackReplayGain(null, null)
+            app.platform.logCrossfade("next gain cleared (no next track)")
             return
         }
         nextReplayGainJob =
             scope.launch {
                 val info = withContext(Dispatchers.IO) { loadReplayGain(item.mediaId) }
+                if (nextReplayGainId != item.mediaId) return@launch
+                nextReplayGain = info
                 exo.setNextTrackReplayGain(info?.gainDb, info?.peak)
+                app.platform.logCrossfade(
+                    "next gain applied id=${item.mediaId} gain=${info?.gainDb} peak=${info?.peak}"
+                )
             }
     }
 
@@ -560,6 +576,35 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 delay(delayMs)
                 crossfadeSchedule = null
                 if (!exo.isPlaying || exo.currentMediaItem?.mediaId != id) return@launch
+                val nextItem =
+                    path.getOrNull(cursor + 1)
+                        ?.let { index -> ids.getOrNull(index)?.let { app.track(it) } }
+                        ?.mediaItem()
+                if (nextItem != null && nextReplayGainId != nextItem.mediaId) {
+                    preloadNextReplayGain(nextItem)
+                }
+                val job = nextReplayGainJob
+                val gainReady =
+                    nextItem == null ||
+                        (job != null &&
+                            withTimeoutOrNull(CROSSFADE_GAIN_WAIT_MS) {
+                                job.join()
+                                true
+                            } == true)
+                if (nextItem != null && !gainReady) {
+                    app.platform.logCrossfade(
+                        "next gain not ready after ${CROSSFADE_GAIN_WAIT_MS}ms " +
+                            "id=${nextItem.mediaId}; crossfade without gain"
+                    )
+                }
+                // The wait may outlast a pause, handoff or queue edit.
+                if (!exo.isPlaying || exo.currentMediaItem?.mediaId != id) return@launch
+                if (nextItem != null) {
+                    app.platform.logCrossfade(
+                        "begin crossfade outgoing=$id next=${nextItem.mediaId} " +
+                            "gain=${nextReplayGain?.gainDb} peak=${nextReplayGain?.peak}"
+                    )
+                }
                 if (exo.beginCrossfade(fadeMs)) return@launch
                 // No true overlap was possible. The composite keeps the normal transition; no
                 // fade-out/fade-in is applied.

@@ -333,7 +333,7 @@
     </plurals>
     <string name="updates">Updates</string>
     <string name="update_automatic">Check automatically</string>
-            <string name="update_automatic_help">Checks when the app is opened. No background checks or automatic transfers.</string>
+            <string name="update_automatic_help">Checks when the app opens and periodically while it is open. No background checks or automatic transfers.</string>
     <string name="update_check">Check for updates</string>
     <string name="update_checking">Checking…</string>
     <string name="update_current">You have the latest version.</string>
