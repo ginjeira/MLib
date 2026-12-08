@@ -2,6 +2,7 @@ package app.spotygram
 
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.util.Log
 import androidx.media3.exoplayer.ExoPlayer
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -11,10 +12,11 @@ import androidx.media3.common.Player as NativePlayer
  * Session-backed equalizer and loudness enhancer for one ExoPlayer engine.
  *
  * The true-crossfade composite owns two engines and therefore two instances. A single-engine
- * service owns exactly one, preserving the 0.1.46 behaviour.
+ * service owns exactly one, preserving the 0.1.46 behaviour. [label] identifies the engine in
+ * the `MLibCrossfade` diagnostic log (A/B for the composite, `single` otherwise).
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-class AudioEffects(private val exo: ExoPlayer) {
+class AudioEffects(private val exo: ExoPlayer, private val label: String = "single") {
     private var equalizer: Equalizer? = null
     private var presetKey = EqualizerPreset.OFF.key
     private var loudness: LoudnessEnhancer? = null
@@ -37,6 +39,7 @@ class AudioEffects(private val exo: ExoPlayer) {
         exo.addListener(sessionListener)
         attachEqualizer()
         attachLoudness()
+        Log.d(TAG, "[$label] effects init session=${sessionOf()}")
     }
 
     fun setEqualizer(preset: String) {
@@ -65,8 +68,10 @@ class AudioEffects(private val exo: ExoPlayer) {
         if (!enabled) {
             runCatching { loudness?.setEnabled(false) }
             appliedLoudness = LoudnessSetting(gainMb = null, enabled = false)
+            Log.d(TAG, "[$label] normalization off session=${sessionOf()}")
             return
         }
+        Log.d(TAG, "[$label] normalization on preamp=$preampDb session=${sessionOf()}")
         if (loudness == null) attachLoudness() else updateLoudness()
     }
 
@@ -74,6 +79,11 @@ class AudioEffects(private val exo: ExoPlayer) {
         if (released) return
         trackGainDb = gainDb
         trackPeak = peak
+        Log.d(
+            TAG,
+            "[$label] track gain=$gainDb peak=$peak enabled=$normalizationEnabled " +
+                "session=${sessionOf()}"
+        )
         if (normalizationEnabled && gainDb != null && loudness == null) {
             attachLoudness()
         } else {
@@ -86,9 +96,13 @@ class AudioEffects(private val exo: ExoPlayer) {
         if (equalizerPreset(presetKey) == EqualizerPreset.OFF) return
         val session = runCatching { exo.audioSessionId }.getOrNull() ?: return
         if (session <= 0) return
-        val created = runCatching { Equalizer(0, session) }.getOrNull() ?: return
+        val created =
+            runCatching { Equalizer(0, session) }
+                .onFailure { Log.w(TAG, "[$label] equalizer attach failed session=$session", it) }
+                .getOrNull() ?: return
         equalizer = created
         applyPreset(created, presetKey)
+        Log.d(TAG, "[$label] equalizer attached session=$session preset=$presetKey")
     }
 
     private fun applyPreset(eq: Equalizer, key: String) {
@@ -118,6 +132,7 @@ class AudioEffects(private val exo: ExoPlayer) {
         equalizer = null
         runCatching { current.setEnabled(false) }
         runCatching { current.release() }
+        Log.d(TAG, "[$label] equalizer released session=${sessionOf()}")
     }
 
     private fun attachLoudness() {
@@ -125,8 +140,12 @@ class AudioEffects(private val exo: ExoPlayer) {
         if (!normalizationEnabled) return
         val session = runCatching { exo.audioSessionId }.getOrNull() ?: return
         if (session <= 0) return
-        val created = runCatching { LoudnessEnhancer(session) }.getOrNull() ?: return
+        val created =
+            runCatching { LoudnessEnhancer(session) }
+                .onFailure { Log.w(TAG, "[$label] loudness attach failed session=$session", it) }
+                .getOrNull() ?: return
         loudness = created
+        Log.d(TAG, "[$label] loudness attached session=$session")
         updateLoudness()
     }
 
@@ -137,21 +156,34 @@ class AudioEffects(private val exo: ExoPlayer) {
         }
         val target = loudnessSetting(trackGainDb, trackPeak, normalizationEnabled, preampDb)
         if (!loudnessNeedsUpdate(appliedLoudness, target)) return
-        // Toggling the effect is only necessary when the target actually changes. At a
-        // crossfade handoff the incoming engine already holds this exact target, so the
-        // repeated apply is a no-op and cannot dip the level.
-        val changed =
-            runCatching {
-                val millibels = target.gainMb
+        val millibels = target.gainMb
+        val session = sessionOf()
+        // Changing a non-null target must not disable the effect first: setting the target
+        // while enabled avoids an audible gap during a crossfade. Only a null target disables.
+        runCatching {
                 if (millibels != null) {
-                    effect.setEnabled(false)
                     effect.setTargetGain(millibels)
                     effect.setEnabled(true)
                 } else {
                     effect.setEnabled(false)
                 }
-            }.isSuccess
-        if (changed) appliedLoudness = target
+            }
+            .onSuccess {
+                appliedLoudness = target
+                Log.d(
+                    TAG,
+                    "[$label] loudness target=${millibels}mB enabled=${target.enabled} " +
+                        "applied session=$session"
+                )
+            }
+            .onFailure {
+                Log.w(
+                    TAG,
+                    "[$label] loudness target=${millibels}mB failed session=$session " +
+                        "applied=${appliedLoudness?.gainMb}",
+                    it,
+                )
+            }
     }
 
     private fun releaseLoudness() {
@@ -160,6 +192,7 @@ class AudioEffects(private val exo: ExoPlayer) {
         loudness = null
         runCatching { current.setEnabled(false) }
         runCatching { current.release() }
+        Log.d(TAG, "[$label] loudness released session=${sessionOf()}")
     }
 
     fun release() {
@@ -168,5 +201,12 @@ class AudioEffects(private val exo: ExoPlayer) {
         exo.removeListener(sessionListener)
         releaseEqualizer()
         releaseLoudness()
+        Log.d(TAG, "[$label] effects released session=${sessionOf()}")
+    }
+
+    private fun sessionOf(): Int = runCatching { exo.audioSessionId }.getOrDefault(0)
+
+    private companion object {
+        private const val TAG = "MLibCrossfade"
     }
 }
