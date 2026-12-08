@@ -421,9 +421,10 @@ fun SpotygramUI(
     val settingsPane: @Composable (
         onClose: () -> Unit,
         onBack: (() -> Unit)?,
+        onMetadata: () -> Unit,
         embeddedInDock: Boolean,
     ) -> Unit =
-        { onClose, onBack, embeddedInDock ->
+        { onClose, onBack, onMetadata, embeddedInDock ->
             SettingsSheet(
                 app,
                 library,
@@ -460,6 +461,7 @@ fun SpotygramUI(
                     sheet = ""
                     navigate(4)
                 },
+                onMetadata = onMetadata,
                 onClose = onClose,
                 onBack = onBack,
                 embeddedInDock = embeddedInDock,
@@ -467,7 +469,17 @@ fun SpotygramUI(
         }
     val settingsContent: @Composable () -> Unit = {
         when (sheet) {
-            "settings" -> settingsPane(::closeSheet, null, false)
+            "settings" ->
+                settingsPane(
+                    ::closeSheet,
+                    null,
+                    {
+                        closeSheet()
+                        metadata = true
+                        browse = false
+                    },
+                    false,
+                )
             "sharingSettings" ->
                 SharingSettings(
                     app,
@@ -869,15 +881,6 @@ fun SpotygramUI(
                                             },
                                             label = { Text(tr(R.string.explore)) },
                                         )
-                                        FilterChip(
-                                            selected = metadata,
-                                            onClick = {
-                                                focus.clearFocus()
-                                                metadata = true
-                                                browse = false
-                                            },
-                                            label = { Text(tr(R.string.metadata_center)) },
-                                        )
                                     }
                                 }
                                 Box(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth()) {
@@ -920,6 +923,10 @@ fun SpotygramUI(
                                                     settingsPane(
                                                         { navigate(-1) },
                                                         { navigate(-1) },
+                                                        {
+                                                            metadata = true
+                                                            browse = false
+                                                        },
                                                         true,
                                                     )
                                                 }
