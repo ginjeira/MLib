@@ -11,6 +11,44 @@ import kotlin.math.roundToInt
 data class ReplayGainInfo(val gainDb: Float, val peak: Float?)
 
 /**
+ * Outcome of a local ReplayGain lookup. [Ready] with a null info means "resolved, no tags";
+ * [NotReady] means the path/file is not available yet, so no overlap may start against it.
+ */
+sealed class ReplayGainLookup {
+    data class Ready(val info: ReplayGainInfo?) : ReplayGainLookup()
+    data object NotReady : ReplayGainLookup()
+}
+
+/** True only when the lookup has completed, even if it completed without tags. */
+val ReplayGainLookup.resolved: Boolean
+    get() = this is ReplayGainLookup.Ready
+
+val ReplayGainLookup.infoOrNull: ReplayGainInfo?
+    get() = (this as? ReplayGainLookup.Ready)?.info
+
+/**
+ * Target held by the inactive engine for the preloaded next item. [ready] is only true after
+ * the lookup resolves; [info] may legitimately be null (no ReplayGain tags). An unresolved
+ * target never matches, which keeps the overlap gate deterministic.
+ */
+data class NextGainTarget(val id: String?, val info: ReplayGainInfo?, val ready: Boolean) {
+    val resolved: Boolean
+        get() = ready && id != null
+
+    fun matches(mediaId: String?): Boolean = resolved && id == mediaId
+
+    fun cleared(): NextGainTarget = NONE
+
+    companion object {
+        val NONE = NextGainTarget(null, null, false)
+    }
+}
+
+/** Overlap gate: the next item must have a resolved target (a null gain is a known value). */
+fun crossfadeTargetResolved(nextId: String?, target: NextGainTarget): Boolean =
+    nextId != null && target.matches(nextId)
+
+/**
  * Minimal, read-only ReplayGain tag reader. It understands ID3v2 TXXX frames (MP3) and
  * FLAC Vorbis comments. Container formats without these tags (MP4/M4A, OGG, ...) return
  * `null` instead of throwing. Reads are bounded so a malformed tag cannot exhaust memory.

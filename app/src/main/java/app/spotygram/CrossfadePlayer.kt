@@ -35,8 +35,8 @@ class CrossfadePlayer(
     private val engineB: ExoPlayer,
     private val text: CrossfadeText,
 ) : ForwardingSimpleBasePlayer(engineA) {
-    private val effectsA = AudioEffects(engineA)
-    private val effectsB = AudioEffects(engineB)
+    private val effectsA = AudioEffects(engineA, "A")
+    private val effectsB = AudioEffects(engineB, "B")
     private val handler = Handler(engineA.applicationLooper)
     private val machine = TrueCrossfadeMachine()
 
@@ -51,6 +51,11 @@ class CrossfadePlayer(
     private var outgoingEngine: ExoPlayer? = null
     private var incomingEngine: ExoPlayer? = null
     private var currentGains = CrossfadeGains.IDLE
+    private var nextTargetGainDb: Float? = null
+    private var nextTargetPeak: Float? = null
+    private var currentTargetGainDb: Float? = null
+    private var currentTargetPeak: Float? = null
+    private var lastTickLogProgress = -1
     private var pendingDiscontinuity: Pair<Int, Long>? = null
     private var normalAdvanceArmed = false
     private var released = false
@@ -94,13 +99,21 @@ class CrossfadePlayer(
 
     /** Applies to the audible engine; the preloaded next track keeps its own gain. */
     fun setTrackReplayGain(gainDb: Float?, peak: Float?) {
+        val engine = if (active === engineA) "A" else "B"
+        currentTargetGainDb = gainDb
+        currentTargetPeak = peak
         if (active === engineA) effectsA.setTrackReplayGain(gainDb, peak)
         else effectsB.setTrackReplayGain(gainDb, peak)
+        Log.d(TAG, "track target engine=$engine gain=$gainDb peak=$peak")
     }
 
     fun setNextTrackReplayGain(gainDb: Float?, peak: Float?) {
+        val engine = if (active === engineA) "B" else "A"
+        nextTargetGainDb = gainDb
+        nextTargetPeak = peak
         if (active === engineA) effectsB.setTrackReplayGain(gainDb, peak)
         else effectsA.setTrackReplayGain(gainDb, peak)
+        Log.d(TAG, "next target engine=$engine gain=$gainDb peak=$peak")
     }
 
     fun beginCrossfade(fadeMs: Long): Boolean {
@@ -146,9 +159,17 @@ class CrossfadePlayer(
         outgoingEngine = outgoing
         incomingEngine = incoming
         currentGains = CrossfadeGains(1f, 0f)
+        lastTickLogProgress = 0
         applyVolumes()
         incoming.playWhenReady = true
         incoming.play()
+        Log.d(
+            TAG,
+            "begin active=${labelOf(outgoing)} incoming=${labelOf(incoming)} fadeMs=$fade " +
+                "targetGain=$nextTargetGainDb targetPeak=$nextTargetPeak " +
+                "userVolume=$userVolume gains=$currentGains ${engineVolumes()} " +
+                "${engineSessions()}"
+        )
         beginMetadata(fadeMs = fade)
         publishUiState(CrossfadePhase.CROSSFADING, 0f, fade)
         handler.postDelayed(ticker, CROSSFADE_STEP_MS)
@@ -158,21 +179,28 @@ class CrossfadePlayer(
     fun cancelCrossfade() {
         handler.removeCallbacks(ticker)
         val incoming = incomingEngine
-        val wasCrossfading = machine.phase == CrossfadePhase.CROSSFADING
+        val phaseBefore = machine.phase
+        val wasFading =
+            phaseBefore == CrossfadePhase.CROSSFADING || phaseBefore == CrossfadePhase.HANDOFF
         val hadMetadata = metadataMode != CrossfadeMetadataMode.NONE
         machine.cancel()
         outgoingEngine = null
         incomingEngine = null
         currentGains = CrossfadeGains.IDLE
-        if (wasCrossfading && incoming != null && incoming !== active) {
+        lastTickLogProgress = -1
+        if (wasFading && incoming != null && incoming !== active) {
             runCatching {
                 incoming.pause()
                 incoming.playWhenReady = false
                 incoming.seekTo(0)
             }
         }
-        if (wasCrossfading || hadMetadata) {
-            Log.d(TAG, "cancel metadata mode=$metadataMode")
+        if (wasFading || hadMetadata) {
+            Log.d(
+                TAG,
+                "cancel phase=$phaseBefore incoming=${incoming?.let(::labelOf)} " +
+                    "metadata=$metadataMode ${engineVolumes()}"
+            )
         }
         clearMetadata(invalidate = false)
         applyVolumes()
@@ -492,10 +520,26 @@ class CrossfadePlayer(
                     if (fadeMs > 0L)
                         ((now - machine.startedAtMs).toFloat() / fadeMs).coerceIn(0f, 1f)
                     else 0f
+                val quarter = (progress * 4f).toInt().coerceIn(0, 4)
+                if (quarter > lastTickLogProgress) {
+                    lastTickLogProgress = quarter
+                    Log.d(
+                        TAG,
+                        "tick active=${labelOf(active)} progress=$progress " +
+                            "userVolume=$userVolume gains=$currentGains ${engineVolumes()} " +
+                            "${engineSessions()}"
+                    )
+                }
                 publishUiState(CrossfadePhase.CROSSFADING, progress, fadeMs)
                 handler.postDelayed(ticker, CROSSFADE_STEP_MS)
             }
             CrossfadePhase.HANDOFF -> {
+                Log.d(
+                    TAG,
+                    "tick handoff active=${labelOf(active)} targetGain=$nextTargetGainDb " +
+                        "targetPeak=$nextTargetPeak userVolume=$userVolume " +
+                        "gains=$currentGains ${engineVolumes()} ${engineSessions()}"
+                )
                 publishUiState(CrossfadePhase.HANDOFF, 1f, machine.fadeMs)
                 finishHandoff()
             }
@@ -516,8 +560,13 @@ class CrossfadePlayer(
         }
         Log.d(
             TAG,
-            "handoff metadata mode=$metadataMode outgoing=${outgoing.currentMediaItem?.mediaId} " +
-                "incoming=${incoming.currentMediaItem?.mediaId}",
+            "handoff ${labelOf(outgoing)}->${labelOf(incoming)} " +
+                "outgoing=${outgoing.currentMediaItem?.mediaId} " +
+                "incoming=${incoming.currentMediaItem?.mediaId} " +
+                "targetGain=$currentTargetGainDb->$nextTargetGainDb " +
+                "targetPeak=$currentTargetPeak->$nextTargetPeak " +
+                "userVolume=$userVolume gains=$currentGains " +
+                "${engineVolumes()} ${engineSessions()}"
         )
         clearMetadata(invalidate = false)
         currentIndex = (currentIndex + 1).coerceAtMost(logicalItems.lastIndex)
@@ -530,9 +579,14 @@ class CrossfadePlayer(
         outgoingEngine = null
         incomingEngine = null
         currentGains = CrossfadeGains.IDLE
+        lastTickLogProgress = -1
         machine.completeHandoff()
         normalAdvanceArmed = false
         active = incoming
+        currentTargetGainDb = nextTargetGainDb
+        currentTargetPeak = nextTargetPeak
+        nextTargetGainDb = null
+        nextTargetPeak = null
         applyEngineRepeat()
         setPlayer(incoming)
         active.playWhenReady = logicalPlayWhenReady
@@ -827,16 +881,41 @@ class CrossfadePlayer(
         }
     }
 
-    /** Audio focus belongs to the audible engine only, including after a handoff. */
+    /** Audio focus and becoming-noisy belong to the audible engine only, including after handoff. */
     private fun transferFocus(target: ExoPlayer) {
         if (target === active) return
         runCatching {
             other(target).setAudioAttributes(audioAttributes, false)
             target.setAudioAttributes(audioAttributes, true)
         }
+            .onFailure { Log.w(TAG, "focus transfer failed ${engineSessions()}", it) }
+        runCatching {
+            target.setHandleAudioBecomingNoisy(true)
+            other(target).setHandleAudioBecomingNoisy(false)
+        }
+            .onFailure { Log.w(TAG, "becoming-noisy transfer failed ${engineSessions()}", it) }
+        Log.d(
+            TAG,
+            "focus/noisy target=${labelOf(target)} other=${labelOf(other(target))} " +
+                "${engineSessions()}"
+        )
     }
 
     private fun other(engine: ExoPlayer): ExoPlayer = if (engine === engineA) engineB else engineA
+
+    private fun labelOf(engine: ExoPlayer): String = if (engine === engineA) "A" else "B"
+
+    private fun sessionOf(engine: ExoPlayer): Int =
+        runCatching { engine.audioSessionId }.getOrDefault(0)
+
+    private fun volumeOf(engine: ExoPlayer): Float =
+        runCatching { engine.volume }.getOrDefault(0f)
+
+    private fun engineSessions(): String =
+        "sessionA=${sessionOf(engineA)} sessionB=${sessionOf(engineB)}"
+
+    private fun engineVolumes(): String =
+        "volumeA=${volumeOf(engineA)} volumeB=${volumeOf(engineB)}"
 
     private fun nowMs(): Long = SystemClock.elapsedRealtime()
 

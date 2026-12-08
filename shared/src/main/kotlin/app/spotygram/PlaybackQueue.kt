@@ -69,8 +69,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private var normalizationJob: Job? = null
     private var replayGainJob: Job? = null
     private var nextReplayGainJob: Job? = null
-    private var nextReplayGain: ReplayGainInfo? = null
-    private var nextReplayGainId: String? = null
+    private var nextGain = NextGainTarget.NONE
     private var crossfadeJob: Job? = null
     private var pendingCrossfadeHandoff = false
     private var crossfadeSchedule: Job? = null
@@ -217,7 +216,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                     val crossfadeHandoff = pendingCrossfadeHandoff
                     pendingCrossfadeHandoff = false
-                    applyReplayGain(item?.mediaId)
+                    applyReplayGain(item?.mediaId, crossfadeHandoff, reason)
                     observedDuration = 0
                     crossfadeStartKey = null
                     if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
@@ -265,9 +264,17 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
 
                 override fun onCrossfadeHandoff(item: MediaItem?) {
                     pendingCrossfadeHandoff = true
+                    // Incoming engine B already holds the resolved target. Drop only the queue
+                    // bookkeeping and any late lookup so it cannot be re-applied/written to the
+                    // wrong engine after the handoff (CF-02/CF-04).
+                    val handedOff = nextGain
+                    nextReplayGainJob?.cancel()
+                    nextReplayGainJob = null
+                    nextGain = NextGainTarget.NONE
                     app.platform.logCrossfade(
-                        "handoff id=${item?.mediaId} gain=${nextReplayGain?.gainDb} " +
-                            "peak=${nextReplayGain?.peak}"
+                        "handoff id=${item?.mediaId} oldTarget=${handedOff.info?.gainDb} " +
+                            "peak=${handedOff.info?.peak} ready=${handedOff.ready}; " +
+                            "next target cleared"
                     )
                     crossfadeSchedule?.cancel()
                     crossfadeSchedule = null
@@ -489,25 +496,46 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         preloadNextReplayGain(next)
     }
 
-    /** Gives the preloaded engine its own ReplayGain so the overlap does not jump in level. */
+    /**
+     * Gives the preloaded engine its own ReplayGain so the overlap does not jump in level.
+     *
+     * The inactive target is cleared synchronously on every new next item (CF-03), before the
+     * async lookup. A completed lookup with no tags is a valid [ReplayGainLookup.Ready] with a
+     * null gain; an empty/not-yet-available path stays [ReplayGainLookup.NotReady] and can never
+     * authorize an overlap (CF-01).
+     */
     private fun preloadNextReplayGain(item: MediaItem?) {
         nextReplayGainJob?.cancel()
-        nextReplayGain = null
-        nextReplayGainId = item?.mediaId
+        nextReplayGainJob = null
+        nextGain = NextGainTarget(item?.mediaId, null, false)
+        // A new next item must not inherit the previous item's target while its lookup runs.
+        exo.setNextTrackReplayGain(null, null)
         if (item == null) {
-            exo.setNextTrackReplayGain(null, null)
-            app.platform.logCrossfade("next gain cleared (no next track)")
+            nextGain = NextGainTarget.NONE
+            app.platform.logCrossfade("next gain preload cleared (no next track)")
             return
         }
+        app.platform.logCrossfade("next gain preload start id=${item.mediaId}")
         nextReplayGainJob =
             scope.launch {
-                val info = withContext(Dispatchers.IO) { loadReplayGain(item.mediaId) }
-                if (nextReplayGainId != item.mediaId) return@launch
-                nextReplayGain = info
-                exo.setNextTrackReplayGain(info?.gainDb, info?.peak)
-                app.platform.logCrossfade(
-                    "next gain applied id=${item.mediaId} gain=${info?.gainDb} peak=${info?.peak}"
-                )
+                val lookup = withContext(Dispatchers.IO) { loadReplayGain(item.mediaId) }
+                if (nextGain.id != item.mediaId) return@launch
+                when (lookup) {
+                    is ReplayGainLookup.Ready -> {
+                        nextGain = NextGainTarget(item.mediaId, lookup.info, true)
+                        exo.setNextTrackReplayGain(lookup.info?.gainDb, lookup.info?.peak)
+                        app.platform.logCrossfade(
+                            "next gain ready id=${item.mediaId} gain=${lookup.info?.gainDb} " +
+                                "peak=${lookup.info?.peak}"
+                        )
+                    }
+                    ReplayGainLookup.NotReady -> {
+                        nextGain = NextGainTarget(item.mediaId, null, false)
+                        app.platform.logCrossfade(
+                            "next gain not ready id=${item.mediaId}; overlap will be skipped"
+                        )
+                    }
+                }
             }
     }
 
@@ -516,30 +544,83 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             Player.REPEAT_MODE_OFF
         else repeat
 
-    /** Reads and applies ReplayGain for the newly selected item without blocking playback. */
-    private fun applyReplayGain(id: String?) {
+    /**
+     * Reads and applies ReplayGain for the newly selected item without blocking playback.
+     *
+     * On a true-crossfade handoff the incoming engine already holds the target, so the
+     * transition listener must not re-apply anything. A cached next target (including a
+     * known "no gain") is applied synchronously so the audible engine never changes later.
+     * Automatic transitions without a resolved target apply neutral and do not re-read;
+     * manual selections may still resolve asynchronously.
+     */
+    private fun applyReplayGain(id: String?, handoff: Boolean, reason: Int) {
         replayGainJob?.cancel()
+        replayGainJob = null
         if (id == null) {
             exo.setTrackReplayGain(null, null)
             return
         }
+        if (handoff) {
+            app.platform.logCrossfade("apply gain skipped id=$id (handoff)")
+            return
+        }
+        if (nextGain.matches(id)) {
+            val info = nextGain.info
+            exo.setTrackReplayGain(info?.gainDb, info?.peak)
+            app.platform.logCrossfade(
+                "apply gain cached id=$id gain=${info?.gainDb} peak=${info?.peak} " +
+                    "reason=$reason"
+            )
+            nextGain = NextGainTarget.NONE
+            return
+        }
+        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+            // The target was not resolved before the normal advance. Applying neutral now is
+            // deterministic; reading later would change the level after the track is audible.
+            exo.setTrackReplayGain(null, null)
+            app.platform.logCrossfade(
+                "apply gain neutral id=$id (auto transition without resolved target)"
+            )
+            nextGain = NextGainTarget.NONE
+            return
+        }
+        app.platform.logCrossfade("apply gain async id=$id reason=$reason")
         replayGainJob =
             scope.launch {
-                val info = withContext(Dispatchers.IO) { loadReplayGain(id) }
-                if (exo.currentMediaItem?.mediaId != id) return@launch
-                exo.setTrackReplayGain(info?.gainDb, info?.peak)
+                when (val lookup = withContext(Dispatchers.IO) { loadReplayGain(id) }) {
+                    is ReplayGainLookup.Ready -> {
+                        if (exo.currentMediaItem?.mediaId != id) return@launch
+                        exo.setTrackReplayGain(lookup.info?.gainDb, lookup.info?.peak)
+                        app.platform.logCrossfade(
+                            "apply gain resolved id=$id gain=${lookup.info?.gainDb} " +
+                                "peak=${lookup.info?.peak}"
+                        )
+                    }
+                    ReplayGainLookup.NotReady -> {
+                        if (exo.currentMediaItem?.mediaId != id) return@launch
+                        exo.setTrackReplayGain(null, null)
+                        app.platform.logCrossfade("apply gain neutral id=$id (not ready)")
+                    }
+                }
             }
     }
 
-    private fun loadReplayGain(id: String): ReplayGainInfo? {
+    /**
+     * A completed local lookup is [ReplayGainLookup.Ready], even when the file has no tags.
+     * An empty or not-yet-available path is [ReplayGainLookup.NotReady]; it is never cached,
+     * so a later download/path change can still resolve (NR-03).
+     */
+    private fun loadReplayGain(id: String): ReplayGainLookup {
         synchronized(replayGainCache) {
-            if (replayGainCache.containsKey(id)) return replayGainCache[id]
+            if (replayGainCache.containsKey(id))
+                return ReplayGainLookup.Ready(replayGainCache[id])
         }
-        val file = app.track(id)?.path?.takeIf { it.isNotEmpty() }?.let(::File)
-        if (file == null || !file.isFile) return null
+        val path = app.track(id)?.path?.takeIf { it.isNotEmpty() } ?: return ReplayGainLookup.NotReady
+        val file = File(path)
+        if (!file.isFile) return ReplayGainLookup.NotReady
         val info = ReplayGain.read(file)
         synchronized(replayGainCache) { replayGainCache[id] = info }
-        return info
+        return ReplayGainLookup.Ready(info)
     }
 
     /** Cancels any scheduled overlap and any active composite transition. */
@@ -580,31 +661,40 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     path.getOrNull(cursor + 1)
                         ?.let { index -> ids.getOrNull(index)?.let { app.track(it) } }
                         ?.mediaItem()
-                if (nextItem != null && nextReplayGainId != nextItem.mediaId) {
-                    preloadNextReplayGain(nextItem)
+                if (nextItem == null) {
+                    app.platform.logCrossfade("no next item; overlap not started")
+                    return@launch
                 }
+                if (nextGain.id != nextItem.mediaId) preloadNextReplayGain(nextItem)
                 val job = nextReplayGainJob
-                val gainReady =
-                    nextItem == null ||
-                        (job != null &&
-                            withTimeoutOrNull(CROSSFADE_GAIN_WAIT_MS) {
-                                job.join()
-                                true
-                            } == true)
-                if (nextItem != null && !gainReady) {
-                    app.platform.logCrossfade(
-                        "next gain not ready after ${CROSSFADE_GAIN_WAIT_MS}ms " +
-                            "id=${nextItem.mediaId}; crossfade without gain"
-                    )
+                val needsWait = !crossfadeTargetResolved(nextItem.mediaId, nextGain) && job != null
+                if (needsWait) {
+                    withTimeoutOrNull(CROSSFADE_GAIN_WAIT_MS) { job.join() }
                 }
                 // The wait may outlast a pause, handoff or queue edit.
                 if (!exo.isPlaying || exo.currentMediaItem?.mediaId != id) return@launch
-                if (nextItem != null) {
+                if (needsWait) {
                     app.platform.logCrossfade(
-                        "begin crossfade outgoing=$id next=${nextItem.mediaId} " +
-                            "gain=${nextReplayGain?.gainDb} peak=${nextReplayGain?.peak}"
+                        "next gain wait result id=${nextItem.mediaId} " +
+                            "resolved=${crossfadeTargetResolved(nextItem.mediaId, nextGain)} " +
+                            "ready=${nextGain.ready}"
                     )
                 }
+                if (!crossfadeTargetResolved(nextItem.mediaId, nextGain)) {
+                    // A timeout means "skip the overlap", never "fade without gain". The
+                    // composite keeps the normal advance armed, so playback is safe (CF-01).
+                    app.platform.logCrossfade(
+                        "next gain not ready after up to ${CROSSFADE_GAIN_WAIT_MS}ms " +
+                            "id=${nextItem.mediaId} ready=${nextGain.ready}; " +
+                            "skipping overlap (normal advance)"
+                    )
+                    return@launch
+                }
+                val info = nextGain.info
+                app.platform.logCrossfade(
+                    "begin crossfade outgoing=$id next=${nextItem.mediaId} " +
+                        "gain=${info?.gainDb} peak=${info?.peak}"
+                )
                 if (exo.beginCrossfade(fadeMs)) return@launch
                 // No true overlap was possible. The composite keeps the normal transition; no
                 // fade-out/fade-in is applied.

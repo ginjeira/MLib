@@ -175,9 +175,15 @@ class TrueCrossfadeMachine {
 
     /** Aborts an active fade. The caller restores the outgoing engine to full volume. */
     fun cancel() {
-        if (phase == CrossfadePhase.CROSSFADING || phase == CrossfadePhase.PREROLL) {
-            phase = CrossfadePhase.CANCELLED
-        }
+        phase =
+            when (phase) {
+                // A completed ramp has nothing left to restore; collapsing to IDLE lets the
+                // caller safely re-arm the normal transition (CF-08).
+                CrossfadePhase.HANDOFF -> CrossfadePhase.IDLE
+                CrossfadePhase.CROSSFADING,
+                CrossfadePhase.PREROLL -> CrossfadePhase.CANCELLED
+                else -> phase
+            }
         fadeMs = 0L
         handedOff = false
     }

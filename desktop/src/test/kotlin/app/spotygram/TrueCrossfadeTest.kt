@@ -95,6 +95,24 @@ class TrueCrossfadeTest {
     }
 
     @Test
+    fun cancellationDuringHandoffCollapsesToIdle() {
+        val machine = TrueCrossfadeMachine()
+        assertTrue(machine.begin(1_000, 1_000, Player.REPEAT_MODE_OFF, hasNext = true, incomingReady = true))
+        val handoff = machine.tick(2_000)
+        assertEquals(CrossfadePhase.HANDOFF, handoff.phase)
+        assertGain(0f, handoff.gains.outgoing)
+        assertGain(1f, handoff.gains.incoming)
+
+        machine.cancel()
+        assertEquals(CrossfadePhase.IDLE, machine.phase)
+        assertEquals(0L, machine.fadeMs)
+        val after = machine.tick(2_500)
+        assertEquals(CrossfadePhase.IDLE, after.phase)
+        assertGain(1f, after.gains.outgoing)
+        assertGain(0f, after.gains.incoming)
+    }
+
+    @Test
     fun shortTracksNeverFadeLongerThanTheTimeLeft() {
         assertEquals(500, trueCrossfadeFadeMs(3_000, 2_500, 6_000, 1f))
         assertEquals(0, trueCrossfadeFadeMs(3_000, 3_000, 6_000, 1f))
