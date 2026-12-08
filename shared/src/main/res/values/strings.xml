@@ -789,6 +789,7 @@
     <string name="edit_metadata">Edit metadata</string>
     <string name="no_tracks">No tracks here.</string>
     <string name="metadata_center">Metadata</string>
+    <string name="metadata_center_help">Find tracks missing year, genre or protected fields and fill them in bulk.</string>
     <string name="metadata_summary_scope">Whole library, including unavailable tracks.</string>
     <string name="metadata_total">Tracks</string>
     <string name="metadata_missing_year">Missing year</string>

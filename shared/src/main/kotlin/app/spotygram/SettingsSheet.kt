@@ -72,6 +72,7 @@ fun SettingsSheet(
     onSharing: () -> Unit,
     onAcquisition: () -> Unit,
     onSources: () -> Unit,
+    onMetadata: () -> Unit,
     onClose: () -> Unit,
     onBack: (() -> Unit)? = null,
     embeddedInDock: Boolean = false,
@@ -230,6 +231,13 @@ fun SettingsSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                ActionRow(
+                    Icons.Rounded.Tune,
+                    tr(R.string.metadata_center),
+                    supportingText = tr(R.string.metadata_center_help),
+                ) {
+                    onMetadata()
+                }
                 ActionRow(Icons.Rounded.Build, tr(R.string.repair_library)) {
                     app.action {
                         val repaired = app.repairUnavailableLibrary()

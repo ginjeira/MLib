@@ -794,6 +794,7 @@
     <string name="edit_metadata">Editar metadados</string>
     <string name="no_tracks">Sem faixas aqui.</string>
     <string name="metadata_center">Metadados</string>
+    <string name="metadata_center_help">Encontre faixas sem ano, género ou campos protegidos e preencha-os em massa.</string>
     <string name="metadata_summary_scope">Toda a biblioteca, incluindo faixas indisponíveis.</string>
     <string name="metadata_total">Faixas</string>
     <string name="metadata_missing_year">Sem ano</string>
