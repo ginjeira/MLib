@@ -131,7 +131,7 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 ## D-021 — Settled MLib identity
 
 **Status:** Accepted\
-**Decision:** The application is `MLib`; Android release package `pt.ginjeira.mlib`, debug package `pt.ginjeira.mlib.dev`; build state uses `MLIB_STATE`; the current version is `0.1.56`. This settles the identity question in D-011.\
+**Decision:** The application is `MLib`; Android release package `pt.ginjeira.mlib`, debug package `pt.ginjeira.mlib.dev`; build state uses `MLIB_STATE`; the current version is `0.1.57`. This settles the identity question in D-011.\
 **Rationale:** The independent identity is implemented and validated in the build and release configuration. It prevents coexistence and update conflicts with Spotygram.\
 **Implementation constraints:** The inherited Kotlin source namespace `app.spotygram` is retained temporarily; it is not the Android install identity. Do not reuse Spotygram data directories, keys, sessions or CloudSync channels.
 

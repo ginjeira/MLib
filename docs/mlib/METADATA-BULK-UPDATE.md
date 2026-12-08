@@ -2,11 +2,11 @@
 
 **Data:** 07-12-2026
 **Contexto:** 1434 de 1618 faixas com “Ano desconhecido”; não existe edição individual em Música; a atualização global foi evitada para não reescrever edições manuais.
-**Tipo:** proposta de produto/arquitetura. **M1 implementado na 0.1.52**; **M2 (motor + UI) implementado na 0.1.53, otimizado na 0.1.54 e consolidado com o M1 num único fluxo na 0.1.55**; **tarefa em segundo plano implementada na 0.1.56**; M3 pendente.
+**Tipo:** proposta de produto/arquitetura. **M1 implementado na 0.1.52**; **M2 (motor + UI) implementado na 0.1.53, otimizado na 0.1.54 e consolidado com o M1 num único fluxo na 0.1.55**; **tarefa em segundo plano implementada na 0.1.56**; **Centro de Metadados movido para as Definições na 0.1.57**; M3 pendente.
 
 ---
 
-## 0. Estado de implementação (0.1.56)
+## 0. Estado de implementação (0.1.57)
 
 **M1 — Base segura: IMPLEMENTADO.**
 
@@ -40,6 +40,13 @@ permissões privadas quando suportadas) e só é aplicada com **Aplicar** ou des
 A segurança não muda: só campos vazios e desbloqueados, `USER`/`LEGACY` protegidos e nenhuma
 escrita silenciosa.
 
+Na **0.1.57** o ponto de entrada do Centro de Metadados muda: o chip **Metadados** desaparece da
+linha de filtros da Biblioteca e passa a existir uma linha **Metadados** na área de saúde/dados da
+biblioteca, nas Definições (separador e folha). Abrir a linha fecha a folha e mostra o Centro de
+Metadados existente; **Voltar** regressa ao separador subjacente e, a partir do separador
+Definições, regressa às Definições. O motor, a tarefa em segundo plano e o fluxo consolidado num
+só botão não mudam.
+
 O motor M2a acrescenta iTunes, Deezer e MusicBrainz com correspondência por confiança
 (limiar de 0,75; abaixo disso a faixa fica ambígua ou sem correspondência e nada é escrito),
 cache em disco de 30 dias/500 entradas e limites por fornecedor (250 ms iTunes/Deezer;
@@ -72,8 +79,9 @@ O que já funciona:
 - **Edição individual:** **Editar metadados** em Música (ações de faixa) e em Explorar, com a
   mesma caixa de diálogo, fonte por campo e proteção. Uma edição manual grava `USER` e bloqueia
   o campo por omissão; é possível desbloquear explicitamente.
-- **Centro de Metadados:** chip **Metadados** na Biblioteca com total, sem ano, sem género,
-  bloqueadas e legado. **Preencher metadados em falta** é agora um único fluxo: primeiro o M1
+- **Centro de Metadados:** linha **Metadados** nas Definições (área de saúde/dados da biblioteca)
+  com total, sem ano, sem género, bloqueadas e legado; o antigo chip **Metadados** da Biblioteca
+  foi removido na 0.1.57. **Preencher metadados em falta** é agora um único fluxo: primeiro o M1
   local (metadados da plataforma, tags e álbum) e depois o M2 online apenas para o que continuar
   em falta, com seleção de fornecedores e aviso de privacidade. Sem fornecedores selecionados
   corre apenas localmente, sem rede. Mostra progresso por etapas com tempo decorrido, ETA e

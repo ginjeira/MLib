@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026)
-**Versão:** 1.13 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026; Centro de Metadados nas Definições 0.1.57: 08-12-2026)
+**Versão:** 1.13 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56 + Centro de Metadados nas Definições 0.1.57)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -461,3 +461,25 @@ proteção/desbloqueio, e a pesquisa online corre em foreground. Ver
 **Limites:** Doze/OEM podem atrasar ou matar o serviço; sem permissão de notificações o progresso
 não é visível; a execução em segundo plano não aplica nada sozinha. Ver
 [`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).
+
+---
+
+## Metadata Center — entrada nas Definições (0.1.57)
+
+**Data:** 08-12-2026.
+
+> **Natureza:** mudança de ponto de entrada apenas. O motor de metadados, a tarefa em segundo
+> plano e o fluxo consolidado num só botão não mudam. **M3 fingerprint/AcoustID continua não
+> implementado**, e algumas faixas continuam sem correspondência no M2.
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| MCE-01 | Entrada na UI | IMPLEMENTADO | `SettingsSheet.kt` (`ActionRow`/`metadata_center`); `SpotygramUI.kt` (`onMetadata`) | `LocalizationGuardTest` | Linha **Metadados** na área de saúde/dados das Definições, no separador e na folha; chip removido da linha de filtros da Biblioteca. |
+| MCE-02 | Navegação | IMPLEMENTADO | `SpotygramUI.kt` (`metadata = true`, `closeSheet`) | baseline Android | Abrir a partir da folha fecha-a e mostra o Centro; **Voltar** regressa ao separador subjacente; a partir do separador Definições, regressa às Definições. |
+| MCE-03 | Strings | IMPLEMENTADO | `values/strings.xml`, `values-pt-rPT/strings.xml` (`metadata_center_help`) | `LocalizationGuardTest` | Ajuda EN/PT em paridade. |
+| MCE-04 | Motor/tarefa | INALTERADO | `MetadataEnrichment.kt`; `MetadataService.kt` | suites de metadados | Motor M2, tarefa em segundo plano e fluxo num só botão sem alterações. |
+| MCE-05 | M3 fingerprint/AcoustID | **NÃO IMPLEMENTADO** | — | — | Continua a exigir Chromaprint nativo e uma chave AcoustID. |
+| MCE-06 | Validação | IMPLEMENTADO (desktop/CI) | — | 52 servidor + 348 desktop | Suite verde na 0.1.57; baseline Android em CI. |
+
+**Limites:** a mudança é apenas de entrada/navegação; o comportamento do motor e da tarefa não
+muda. Ver [`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).

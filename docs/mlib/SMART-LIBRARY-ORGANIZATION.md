@@ -1,12 +1,12 @@
 # MLib — Organização musical: “Smart Library”
 
 **Data:** 07-12-2026
-**Tipo:** proposta de produto/arquitetura. **Fase A+B IMPLEMENTADO na 0.1.51**; a 0.1.52 acrescenta o Metadata Center M1 (schema 15), a 0.1.53 o M2 de pesquisa online e a 0.1.55 consolida M1+M2 num único fluxo com edição em lote da lista filtrada. Fases C/D/E pendentes; o M3 fingerprint/AcoustID não está incluído.
+**Tipo:** proposta de produto/arquitetura. **Fase A+B IMPLEMENTADO na 0.1.51**; a 0.1.52 acrescenta o Metadata Center M1 (schema 15), a 0.1.53 o M2 de pesquisa online, a 0.1.55 consolida M1+M2 num único fluxo com edição em lote da lista filtrada e a 0.1.56 corre esse fluxo em segundo plano; a 0.1.57 move o Centro de Metadados da Biblioteca para as Definições (linha **Metadados**), sem alterar o motor. Fases C/D/E pendentes; o M3 fingerprint/AcoustID não está incluído.
 **Pergunta:** organizar por Anos 80 → Rock → AC/DC, tocando em qualquer nível.
 
 ---
 
-## 0. Estado de implementação (0.1.51; schema 15 na 0.1.52; M2 online na 0.1.53; fluxo consolidado na 0.1.55)
+## 0. Estado de implementação (0.1.51; schema 15 na 0.1.52; M2 online na 0.1.53; fluxo consolidado na 0.1.55; segundo plano na 0.1.56; entrada nas Definições na 0.1.57)
 
 As secções 1–12 abaixo mantêm-se como o documento de proposta original. O que já existe no
 código e o que falta:
@@ -30,8 +30,11 @@ código e o que falta:
 - A 0.1.54 acelera o M2 (resolução local-first, agrupamento por álbum e concorrência limitada) e a
   0.1.55 consolida M1+M2 num só botão **Preencher metadados em falta** (local primeiro, online só
   para o que falta, apenas local sem fornecedores, preview/apply/undo único) e acrescenta a
-  edição em lote da lista filtrada para ano/género e proteção/desbloqueio. O M3
-  fingerprint/AcoustID não está incluído: exige Chromaprint nativo e uma chave AcoustID.
+  edição em lote da lista filtrada para ano/género e proteção/desbloqueio. A 0.1.56 corre esse
+  fluxo em segundo plano (serviço Android `dataSync` e in-process no desktop) e a 0.1.57 move o
+  ponto de entrada do Centro de Metadados para as Definições (linha **Metadados**), removendo o
+  chip da Biblioteca, sem alterar o motor. O M3 fingerprint/AcoustID não está incluído: exige
+  Chromaprint nativo e uma chave AcoustID.
 
 **Fase B — Árvore de facetas (IMPLEMENTADO)**
 - `SmartLibrary.kt`: `FacetFilter`/`FacetPath`/`FacetOption`, `browseTracks`, `tracksFor`,

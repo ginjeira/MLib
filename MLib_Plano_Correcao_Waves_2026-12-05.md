@@ -519,3 +519,21 @@ A execução do fluxo consolidado deixa de estar presa ao ecrã, sem alterar a r
 7. **M3 não incluído.** Fingerprint/AcoustID **não** está implementado nesta versão: exige Chromaprint nativo (Android/desktop) e uma chave AcoustID, que não estão no projeto.
 
 Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/METADATA-BULK-UPDATE.md`](docs/mlib/METADATA-BULK-UPDATE.md).
+
+---
+
+## 22. Pós-verificação 0.1.57 — Centro de Metadados nas Definições
+
+**Data:** 08-12-2026
+**Versão:** 0.1.57 (mudança de ponto de entrada; tag e publicação no passo de release)
+
+O Centro de Metadados passa a abrir a partir das Definições, sem alterar o motor nem a segurança.
+
+1. **Biblioteca.** O chip **Metadados** é removido da linha de filtros; a Biblioteca mantém Explorar e os restantes filtros. Teste: baseline Android; `LocalizationGuardTest`.
+2. **Definições.** É acrescentada uma linha **Metadados** na área de saúde/dados da biblioteca, com texto de ajuda EN/PT (`metadata_center_help`), tanto no separador Definições como na folha. Teste: `LocalizationGuardTest`.
+3. **Navegação.** Abrir a linha a partir da folha fecha a folha e mostra o Centro de Metadados existente; **Voltar** regressa ao separador subjacente e, a partir do separador Definições, regressa às Definições. Teste: baseline Android.
+4. **Sem alterações de motor.** O motor de metadados, a tarefa em segundo plano (`dataSync`) e o fluxo consolidado num só botão mantêm-se; só campos vazios e desbloqueados são escritos e `USER`/`LEGACY` continuam protegidos. Testes: suites de metadados.
+5. **Limites.** Algumas faixas continuam sem correspondência na pesquisa online do M2. O **M3 fingerprint/AcoustID não está incluído**: exige Chromaprint nativo e uma chave AcoustID.
+6. **Validação.** 52 testes de servidor + 348 desktop; baseline Android em CI.
+
+Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/METADATA-BULK-UPDATE.md`](docs/mlib/METADATA-BULK-UPDATE.md).
