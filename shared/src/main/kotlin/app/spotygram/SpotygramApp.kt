@@ -92,6 +92,13 @@ class SpotygramApp(val platform: Platform) {
     val normalizePreampDb by lazy {
         MutableStateFlow(prefs.getFloat("normalize_preamp_db", 0f).coerceIn(-12f, 12f))
     }
+    val loudnessMode by lazy { MutableStateFlow(storedLoudnessMode()) }
+    val loudnessTargetLufs by lazy {
+        MutableStateFlow(loudnessTargetFrom(prefs.getFloat("loudness_target_lufs", -16f)))
+    }
+    val loudnessCeilingDbtp by lazy {
+        MutableStateFlow(loudnessCeilingFrom(prefs.getFloat("loudness_ceiling_dbtp", -1f)))
+    }
     val crossfadeSeconds by lazy {
         MutableStateFlow(allowedCrossfadeSeconds(prefs.getInt("crossfade_seconds", 0)))
     }
@@ -186,6 +193,11 @@ class SpotygramApp(val platform: Platform) {
         normalizeVolume.value = prefs.getBoolean("normalize_volume", false)
         normalizePreampDb.value =
             prefs.getFloat("normalize_preamp_db", 0f).coerceIn(-12f, 12f)
+        loudnessMode.value = storedLoudnessMode()
+        loudnessTargetLufs.value =
+            loudnessTargetFrom(prefs.getFloat("loudness_target_lufs", -16f))
+        loudnessCeilingDbtp.value =
+            loudnessCeilingFrom(prefs.getFloat("loudness_ceiling_dbtp", -1f))
         crossfadeSeconds.value =
             allowedCrossfadeSeconds(prefs.getInt("crossfade_seconds", 0))
         crossfadeState.value = CrossfadeUiState.IDLE
@@ -327,14 +339,55 @@ class SpotygramApp(val platform: Platform) {
     fun changeNormalizeVolume(value: Boolean) {
         prefs.edit().putBoolean("normalize_volume", value).apply()
         normalizeVolume.value = value
-        player?.setNormalization(value, normalizePreampDb.value)
+        val mode = if (value) LoudnessMode.REPLAYGAIN else LoudnessMode.OFF
+        prefs.edit().putString("loudness_mode", mode.name).apply()
+        loudnessMode.value = mode
     }
 
     fun changeNormalizePreampDb(value: Float) {
         val preamp = value.coerceIn(-12f, 12f)
         prefs.edit().putFloat("normalize_preamp_db", preamp).apply()
         normalizePreampDb.value = preamp
-        player?.setNormalization(normalizeVolume.value, preamp)
+    }
+
+    fun changeLoudnessMode(mode: LoudnessMode) {
+        prefs.edit().putString("loudness_mode", mode.name).apply()
+        loudnessMode.value = mode
+    }
+
+    fun changeLoudnessTargetLufs(value: Float) {
+        val target = loudnessTargetFrom(value)
+        prefs.edit().putFloat("loudness_target_lufs", target).apply()
+        loudnessTargetLufs.value = target
+    }
+
+    fun changeLoudnessCeilingDbtp(value: Float) {
+        val ceiling = loudnessCeilingFrom(value)
+        prefs.edit().putFloat("loudness_ceiling_dbtp", ceiling).apply()
+        loudnessCeilingDbtp.value = ceiling
+    }
+
+    fun loudnessSettings(): LoudnessSettings =
+        LoudnessSettings(
+            mode = loudnessMode.value,
+            targetLufs = loudnessTargetLufs.value,
+            preampDb = normalizePreampDb.value,
+            albumMode = false,
+            ceilingDbtp = loudnessCeilingDbtp.value,
+        )
+
+    /**
+     * Reads the persisted mode. When it was never written, the legacy normalization flag
+     * decides between ReplayGain and OFF so existing installs keep their behaviour.
+     */
+    private fun storedLoudnessMode(): LoudnessMode {
+        val stored = prefs.getString("loudness_mode", null)
+        if (!stored.isNullOrBlank()) {
+            LoudnessMode.entries.firstOrNull { it.name.equals(stored.trim(), ignoreCase = true) }
+                ?.let { return it }
+        }
+        return if (prefs.getBoolean("normalize_volume", false)) LoudnessMode.REPLAYGAIN
+        else LoudnessMode.OFF
     }
 
     fun changeCrossfadeSeconds(value: Int) {
@@ -1326,6 +1379,7 @@ class SpotygramApp(val platform: Platform) {
                             sourceMtime = mtime,
                         )
                     withContext(Dispatchers.IO) {
+                        store.linkTrack(track.id, contentKey)
                         store.upsertTrack(base.copy(status = LoudnessStatus.PENDING))
                     }
                     var analysis: LoudnessAnalysis? = null
@@ -1638,3 +1692,14 @@ class SpotygramApp(val platform: Platform) {
         }
     }
 }
+
+/** Supported loudness targets; anything else falls back to the -16 LUFS default. */
+internal fun loudnessTargetFrom(value: Float): Float =
+    when (value) {
+        -14f, -16f, -18f, -23f -> value
+        else -> -16f
+    }
+
+/** True-peak ceiling clamped to the supported -6..0 dBTP range. */
+internal fun loudnessCeilingFrom(value: Float): Float =
+    if (value.isFinite()) value.coerceIn(-6f, 0f) else -1f

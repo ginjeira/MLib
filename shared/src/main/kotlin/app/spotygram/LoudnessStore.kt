@@ -112,6 +112,34 @@ class LoudnessStore(private val db: SqlDatabase) {
         db.delete("loudness_tracks", "content_key=?", arrayOf(contentKey))
     }
 
+    fun linkTrack(trackId: String, contentKey: String) {
+        db.execSQL(
+            "INSERT OR REPLACE INTO loudness_links(track_id,content_key,updated_at) VALUES(?,?,?)",
+            arrayOf<Any?>(trackId, contentKey, System.currentTimeMillis()),
+        )
+    }
+
+    fun contentKeyForTrack(trackId: String): String? =
+        db.rawQuery(
+            "SELECT content_key FROM loudness_links WHERE track_id=?",
+            arrayOf(trackId),
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) null else cursor.getString(0)
+        }
+
+    /**
+     * Measured record linked to [trackId]. Returns null when the track has no link; a link
+     * whose cached record is missing also yields null rather than guessing a payload identity.
+     */
+    fun analysisForTrack(trackId: String): LoudnessTrackRecord? {
+        val contentKey = contentKeyForTrack(trackId) ?: return null
+        return track(contentKey)
+    }
+
+    fun deleteLink(trackId: String) {
+        db.delete("loudness_links", "track_id=?", arrayOf(trackId))
+    }
+
     fun album(albumId: String): LoudnessAlbumRecord? =
         db.rawQuery(
             "SELECT album_id,account,lufs,true_peak_dbtp,track_count,member_fingerprint,analysis_version,analyzed_at,status,error FROM loudness_albums WHERE album_id=?",

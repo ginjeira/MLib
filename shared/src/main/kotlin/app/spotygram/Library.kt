@@ -257,7 +257,13 @@ class Library(private val platform: Platform) : AutoCloseable {
             "CREATE TABLE IF NOT EXISTS loudness_albums(album_id TEXT PRIMARY KEY,account INTEGER NOT NULL DEFAULT 0,lufs REAL,true_peak_dbtp REAL,track_count INTEGER NOT NULL DEFAULT 0,member_fingerprint TEXT NOT NULL DEFAULT '',analysis_version INTEGER NOT NULL DEFAULT 0,analyzed_at INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT '',error TEXT NOT NULL DEFAULT '')"
         )
         db.execSQL(
+            "CREATE TABLE IF NOT EXISTS loudness_links(track_id TEXT PRIMARY KEY,content_key TEXT NOT NULL,updated_at INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execSQL(
             "CREATE INDEX IF NOT EXISTS loudness_tracks_status ON loudness_tracks(status)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS loudness_links_content_key ON loudness_links(content_key)"
         )
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS loudness_tracks_version ON loudness_tracks(analysis_version)"
@@ -334,6 +340,14 @@ class Library(private val platform: Platform) : AutoCloseable {
 
     fun loudnessRecord(contentKey: String): LoudnessTrackRecord? =
         loudnessStore().track(contentKey)
+
+    /**
+     * Measured record linked to [trackId], or null when the track has no link. The record
+     * itself may still be missing; callers must check its status and source freshness.
+     * Synchronous like the other loudness accessors.
+     */
+    fun loudnessForTrack(trackId: String): LoudnessTrackRecord? =
+        loudnessStore().analysisForTrack(trackId)
 
     fun saveLoudness(record: LoudnessTrackRecord) =
         loudnessStore().upsertTrack(record)

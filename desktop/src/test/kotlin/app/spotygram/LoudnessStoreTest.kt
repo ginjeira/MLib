@@ -34,6 +34,7 @@ class LoudnessStoreTest {
             DesktopDatabase(File(root, "library.db")).use { db ->
                 db.execSQL("DROP TABLE loudness_tracks")
                 db.execSQL("DROP TABLE loudness_albums")
+                db.execSQL("DROP TABLE loudness_links")
                 db.execSQL("PRAGMA user_version=15")
             }
 
@@ -61,7 +62,11 @@ class LoudnessStoreTest {
                     db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
                         buildList { while (c.moveToNext()) add(c.getString(0)) }
                     }
-                assertTrue(tables.containsAll(listOf("loudness_tracks", "loudness_albums")))
+                assertTrue(
+                    tables.containsAll(
+                        listOf("loudness_tracks", "loudness_albums", "loudness_links")
+                    )
+                )
                 val version =
                     db.rawQuery("PRAGMA user_version", null).use { it.moveToFirst(); it.getInt(0) }
                 assertEquals(16, version)
@@ -251,6 +256,84 @@ class LoudnessStoreTest {
                 )
             } finally {
                 library.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun trackLinksRoundTripAndResolveOnlyWhenLinked() = runBlocking {
+        val root = Files.createTempDirectory("mlib-loudness-links").toFile()
+        try {
+            val library = loudnessLibrary(root)
+            try {
+                library.reload()
+                val store = library.loudnessStore()
+                val record =
+                    LoudnessTrackRecord(
+                        contentKey = "fk:linked",
+                        fileKey = "linked",
+                        lufs = -18.0,
+                        status = LoudnessStatus.READY,
+                    )
+                store.upsertTrack(record)
+
+                assertNull(store.contentKeyForTrack("track-1"))
+                assertNull(store.analysisForTrack("track-1"))
+
+                store.linkTrack("track-1", "fk:linked")
+                assertEquals("fk:linked", store.contentKeyForTrack("track-1"))
+                assertEquals(record, store.analysisForTrack("track-1"))
+                assertEquals(record, library.loudnessForTrack("track-1"))
+
+                store.linkTrack("track-1", "fk:missing")
+                assertEquals("fk:missing", store.contentKeyForTrack("track-1"))
+                assertNull(store.analysisForTrack("track-1"))
+
+                store.linkTrack("track-1", "fk:linked")
+                store.deleteLink("track-1")
+                assertNull(store.contentKeyForTrack("track-1"))
+                assertNull(store.analysisForTrack("track-1"))
+                assertNull(library.loudnessForTrack("track-1"))
+                assertEquals(record, store.track("fk:linked"))
+            } finally {
+                library.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun linkTableIsRepairedIdempotentlyWithExistingVersion() = runBlocking {
+        val root = Files.createTempDirectory("mlib-loudness-link-repair").toFile()
+        try {
+            val library = loudnessLibrary(root)
+            try {
+                library.reload()
+                library.loudnessStore().upsertTrack(record("kept", LoudnessStatus.READY, 1))
+                library.loudnessStore().linkTrack("track-1", "fk:kept")
+            } finally {
+                library.close()
+            }
+
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL("DROP TABLE loudness_links")
+            }
+
+            val repaired = loudnessLibrary(root)
+            try {
+                repaired.reload()
+                assertNull(repaired.loudnessStore().contentKeyForTrack("track-1"))
+                repaired.loudnessStore().linkTrack("track-1", "fk:kept")
+                assertEquals("fk:kept", repaired.loudnessStore().contentKeyForTrack("track-1"))
+                assertEquals(
+                    LoudnessStatus.READY,
+                    repaired.loudnessForTrack("track-1")?.status,
+                )
+            } finally {
+                repaired.close()
             }
         } finally {
             root.deleteRecursively()
