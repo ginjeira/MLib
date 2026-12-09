@@ -1,5 +1,7 @@
 # MLib --- Segunda avaliação independente
 
+> **HISTÓRICO (05-12-2026).** Esta avaliação reflete o estado observado nessa data (última release então v0.1.42, schema 13). Não descreve o estado atual: a release mais recente é v0.1.60, com schema 16 e normalização de loudness medida track-level no Android. O corpo mantém-se como evidência histórica e não foi reescrito.
+
 **Data da avaliação:** 5 de dezembro de 2026, aproximadamente 22:34 UTC\
 **Repositório analisado:**
 [ginjeira/MLib](https://github.com/ginjeira/MLib)

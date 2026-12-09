@@ -8,6 +8,8 @@
 
 ## 0. Estado de implementação (0.1.51; schema 15 na 0.1.52; M2 online na 0.1.53; fluxo consolidado na 0.1.55; segundo plano na 0.1.56; entrada nas Definições na 0.1.57)
 
+> **Estado do schema (09-12-2026):** o schema **15** foi o estado do M1/metadados descrito abaixo; o schema atual da aplicação é **16** (0.1.60 acrescenta a cache de loudness medida). As referências a schema 14/15 nesta secção são históricas dessa fase.
+
 As secções 1–12 abaixo mantêm-se como o documento de proposta original. O que já existe no
 código e o que falta:
 

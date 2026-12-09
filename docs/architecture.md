@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · **English**
 
-> **HISTÓRICO / HISTORICAL (05-12-2026).** This inherited architecture guide describes the Spotygram 0.28.x-era code. Numeric and identity facts below have been corrected to the current MLib source where they are stated directly (schema 13, `mlib-` channel prefix, `mlib-sync/6`, 32 MiB compressed / 128 MiB expanded). The desktop update-trust section is historical: MLib desktop packaging is disabled and update verification fails closed until an MLib key is provisioned. See the [README](../README.md), [build guide](build.md) and [persistence and sync](mlib/PERSISTENCE-AND-SYNC.md) for current behaviour.
+> **HISTÓRICO / HISTORICAL (05-12-2026).** This inherited architecture guide describes the Spotygram 0.28.x-era code. Numeric and identity facts below have been corrected to the current MLib source where they are stated directly (schema 16, `mlib-` channel prefix, `mlib-sync/6`, 32 MiB compressed / 128 MiB expanded). The desktop update-trust section is historical: MLib desktop packaging is disabled and update verification fails closed until an MLib key is provisioned. See the [README](../README.md), [build guide](build.md) and [persistence and sync](mlib/PERSISTENCE-AND-SYNC.md) for current behaviour.
 
 Spotygram runs Telegram access, the music library and playback on the device.
 Android, Windows, Linux and macOS compile the same Kotlin/Compose application
@@ -84,7 +84,7 @@ success only after confirmation.
 
 ## Catalog and data
 
-SQLite schema 13 stores tracks, chat and profile sources, playlists, playlist membership, pending
+SQLite schema 16 stores tracks, chat and profile sources, playlists, playlist membership, pending
 downloads, temporary-file ownership and long-recording progress. Both adapters
 apply the same incremental migrations. Playback progress has a cascading track
 reference. Account-scoped sync values and metadata share this database. Playlist edits, batch favorite changes, message removal and Telegram

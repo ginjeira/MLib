@@ -6,6 +6,8 @@
 **Estado:** **histórico.** Mantém-se como evidência da revisão. A decisão de produto foi a **Smart Library** (Fase A+B implementada na 0.1.51), não a árvore de playlists como base; as pastas de playlists ficam como Fase E opcional para curadoria.
 **Método:** leitura integral; confronto com o schema atual, `LibrarySync`, `PlaybackQueue`, `AutoLibrary`/`PlaybackService` e o estado do projeto (0.1.50).
 
+> **Nota de estado atual (09-12-2026):** esta revisão foi escrita na 0.1.50. Mantém-se histórica; para o estado corrente e o plano de execução ver [`roadmap.md`](../../roadmap.md). O schema atual é 16.
+
 ---
 
 ## 1. Opinião global

@@ -6,12 +6,12 @@
 **Branch auditada:** `feat/mlib-independent-identity`  
 **HEAD de baseline:** `7231aa08022863a5a3f22138ff881fcf4045c340`  
 **Referência MCat Player:** `ginjeira/MCat-Player` / `main` / `a41cf5ceeea023d7b86484cf5c7bf5a7ae7b2132`  
-**Schema SQLite no HEAD de baseline:** 11 (histórico; o HEAD actual usa schema **13**)\
+**Schema SQLite no HEAD de baseline:** 11 (histórico; o HEAD actual usa schema **16**)\
 **Estado:** portabilidade parcial; não aprovada como concluída.
 
 > **Actualização de 20-11-2026:** o estado corrente, incluindo o fecho de ACQ-01/ACQ-02 e o trabalho que resta, está em [MCAT-PLAYER-PORT-STATUS.md](MCAT-PLAYER-PORT-STATUS.md). Este relatório mantém-se como registo histórico e matriz de aceitação T01–T20.
 
-> **Actualização de 05-12-2026:** o schema 11 refere-se apenas ao baseline histórico de 16-11-2026. O HEAD actual usa schema **13** (ver `PERSISTENCE-AND-SYNC.md`); não interpretar 11 como estado actual.
+> **Actualização de 05-12-2026:** o schema 11 refere-se apenas ao baseline histórico de 16-11-2026. O HEAD actual usa schema **16** (ver `PERSISTENCE-AND-SYNC.md`); não interpretar 11 como estado actual.
 
 Este documento é a versão Markdown de referência do relatório de auditoria disponibilizado no Project MLib. A auditoria e o plano abaixo preservam o seu âmbito, decisões, prioridades e critérios. O relatório DOCX original permanece como artefacto de origem do Project; este ficheiro torna o conteúdo de orientação pesquisável e versionável no repositório.
 
@@ -100,7 +100,7 @@ Estas áreas necessitam de testes e ajustes identificados, mas não justificam r
 
 ### Wave 0 — Congelar contrato funcional e baseline
 **Objectivo:** transformar o código MCat actual num contrato verificável e remover contradições documentais.  
-**Trabalho:** fixtures anonimizadas de pesquisa/resposta/botões/áudio/conclusão para track, album, playlist e artist, Deezer e SoundCloud; golden cases de limpeza/comparação/merge (track, album, playlist); mapa função/rota MCat → Kotlin/adaptação/exclusão; actualizar documentos para HEAD `7231aa0`, schema 11 do baseline histórico (o HEAD actual usa schema 13) e separar código presente, paridade de fonte e teste live aprovado.\
+**Trabalho:** fixtures anonimizadas de pesquisa/resposta/botões/áudio/conclusão para track, album, playlist e artist, Deezer e SoundCloud; golden cases de limpeza/comparação/merge (track, album, playlist); mapa função/rota MCat → Kotlin/adaptação/exclusão; actualizar documentos para HEAD `7231aa0`, schema 11 do baseline histórico (o HEAD actual usa schema 16) e separar código presente, paridade de fonte e teste live aprovado.\
 **Entregáveis:** contrato versionado, fixtures, matriz de rastreabilidade e documentação coerente.  
 **Gate:** uma pessoa externa identifica comportamento esperado e ficheiro/teste MLib correspondente para cada capacidade.
 
@@ -167,7 +167,7 @@ Executar T01–T20 numa conta Telegram real; builds Android ARM64/x86_64 e Deskt
 - MCat Player baseline: `a41cf5ceeea023d7b86484cf5c7bf5a7ae7b2132`, branch `main`.
 - MCat Player: `server.ts` (processMcatJob, parsing, dedup, album merge, playlists), `src/utils/trackSanitizer.ts`, `src/utils/trackDeduplication.ts`, `src/services/mcatApi.ts`, SearchView, LibraryView e EditCoverModal.
 - MLib: `MusicAcquisition.kt`, `MusicAcquisitionRules.kt`, `AcquisitionSheet.kt`, `Library.kt`, `Models.kt`, `LibrarySync.kt`, `SpotygramApp.kt`, `AlbumScreens.kt`, `PlaylistScreens.kt` e testes Desktop.
-- No HEAD baseline, `Library.kt` abre `library.db` com schema version **11**. O HEAD actual usa schema **13**. A documentação anterior que referia schema 8 estava desactualizada.
+- No HEAD baseline, `Library.kt` abre `library.db` com schema version **11**. O HEAD actual usa schema **16**. A documentação anterior que referia schema 8 estava desactualizada.
 - A CI run `43858862348` referida na auditoria é uma fotografia histórica e deve ser consultada novamente; não prova builds actuais nem aceitação live.
 
 ## 10. Definição de portabilidade concluída

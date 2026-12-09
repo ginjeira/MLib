@@ -6,8 +6,8 @@
 **Natureza:** auditoria técnica. Não implementa correções.
 
 > **Estado na 0.1.58 (08-12-2026):** o **P0** — contrato de ganho/timing do crossfade — foi
-> **IMPLEMENTADO** na 0.1.58 e **publicado** na v0.1.59. A **normalização de loudness (P1) não
-> estava incluída** nessa versão.
+> **IMPLEMENTADO e publicado na v0.1.58**; a **v0.1.59** acrescentou durações de crossfade até
+> 60 s. A **normalização de loudness (P1) não estava incluída** nessa versão.
 >
 > **Estado na 0.1.60 (09-12-2026):** a **P1 ao nível da faixa** está **implementada** no Android
 > (EBU R128/BS.1770 LUFS, true peak, alvo/teto/preamp, modos Off/ReplayGain/Medido, análise em
@@ -234,6 +234,8 @@ O ponto 1 do `LMGL.md` está correto, mas **são dois problemas separados**:
   e sem mudança de nível no handoff; loader lento (>750 ms); job atrasado; becoming-noisy
   (desligar auscultadores); BT/duck; Android Auto/DHU.
 - Encerrar NR-06 (instrumentation Android) e os restantes achados NR-01..NR-08.
+
+> **Ver a secção 10** para o estado da P1 (normalização de loudness medida) após a 0.1.60.
 
 ---
 

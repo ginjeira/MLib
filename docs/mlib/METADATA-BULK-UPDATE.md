@@ -8,6 +8,8 @@
 
 ## 0. Estado de implementação (0.1.57)
 
+> **Nota (09-12-2026):** o comportamento de metadados está inalterado na **0.1.60**; o schema atual da aplicação é **16** (a 0.1.60 acrescenta a cache de loudness). O schema **15** referido abaixo é o estado do M1/metadados desta funcionalidade.
+
 **M1 — Base segura: IMPLEMENTADO.**
 
 **M2a — Motor de metadados externos (sem UI): IMPLEMENTADO.**

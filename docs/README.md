@@ -14,7 +14,7 @@ MLib is an independent development fork. The user and architecture guides below 
 
 The project documentation is maintained in English. The application interface supports Portuguese (Portugal) and English; Portuguese strings live in the platform resource bundle and English is the fallback.
 
-There are currently no production MLib releases. Do not use the upstream Spotygram releases as MLib installers. MLib release assets, when available, will be published on the [MLib releases page](https://github.com/ginjeira/MLib/releases).
+There is currently no stable production MLib release, but evaluation builds are published on the [MLib releases page](https://github.com/ginjeira/MLib/releases) (latest v0.1.60). Do not use the upstream Spotygram releases as MLib installers.
 Detailed earlier verification evidence remains in the tagged source history,
 linked from the verification record.
 

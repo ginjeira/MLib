@@ -13,6 +13,10 @@ This directory contains the product specification, architecture, source-project 
 | [Implementation audit](IMPLEMENTATION-AUDIT.md) | Current source state, identity changes and validation evidence |
 | [Crossfade and normalization audit](CROSSFADE-NORMALIZATION-AUDIT.md) | Crossfade gain/timing findings, P0 status, P1 track-level loudness status and remaining album/device validation |
 | [Loudness normalization](LOUDNESS-NORMALIZATION.md) | Measured loudness (P1) modes, pipeline, gain math, formats, cache, background job and limitations |
+| [Audio gaps](AUDIO-GAPS.md) | Current audio state, open product gaps (gapless, custom EQ, per-surface EQ) and evidence |
+| [Audio quality plan](AUDIO-QUALITY-PLAN.md) | Equalizer presets, normalization/ReplayGain, measured loudness and crossfade implementation detail |
+| [Crossfade visibility](CROSSFADE-VISIBILITY.md) | Crossfade UI state, per-surface presentation and configuration |
+| [Device validation](DEVICE-VALIDATION.md) | Pending 0.1.60 device/Android Auto acceptance checklist and status |
 | [Independent identity](INDEPENDENT-IDENTITY.md) | Separate installation, storage, signing and release identity |
 | [Persistence and sync](PERSISTENCE-AND-SYNC.md) | Local schema, CloudSync protocol and recovery-key model |
 | [MCat Player port status](MCAT-PLAYER-PORT-STATUS.md) | Current parity matrix, remaining port work and release impact |

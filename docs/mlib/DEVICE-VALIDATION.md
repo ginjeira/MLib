@@ -1,0 +1,94 @@
+# MLib — validação em dispositivo e Android Auto (0.1.60)
+
+**Data:** 09-12-2026
+**Versão:** 0.1.60 (versionCode 1060), tag `a2546fb03df99686bcd8caef36e0370591eda2b6`; publicação de docs `3f696af`.
+**Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade e as regressões de metadata/serviço.
+**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 397 de desktop = 449), mas não substitui saída de áudio física nem uma head-unit.
+
+> Este documento não declara nenhuma destas verificações como feitas. Marcar cada linha apenas
+> com evidência registada (dispositivo, build, data, resultado). Ver também
+> [`LOUDNESS-NORMALIZATION.md`](LOUDNESS-NORMALIZATION.md) e [`AUDIO-GAPS.md`](AUDIO-GAPS.md).
+
+## Convenções
+
+- **Estado:** `[ ]` pendente · `[x]` validado (com evidência) · `N/A` fora de âmbito.
+- **Evidência mínima:** `adb logcat` relevante, captura de ecrã/vídeo e nota de dispositivo + ROM.
+- Não usar o upstream Spotygram como instalador.
+
+## 1. Instalação e atualização
+
+- [ ] Instalar 0.1.60 limpa (release assinada) num dispositivo Android.
+- [ ] Atualizar de uma versão anterior (p.ex. 0.1.59) sem perder biblioteca, playlists, favoritas, fila/posição nem chave CloudSync.
+- [ ] Confirmar `versionName` 0.1.60 / `versionCode` 1060 e package `pt.ginjeira.mlib`.
+- [ ] Abrir a app, reproduzir uma faixa e confirmar que a migração de schema 15→16 não bloqueia o arranque.
+
+## 2. Normalização medida — análise
+
+- [ ] Iniciar **Análise de loudness** (Definições → Qualidade de reprodução) com modo **Loudness medida**.
+- [ ] Progresso visível na notificação e no estado da tarefa; a app continua utilizável minimizada.
+- [ ] **Cancelar** a meio: a tarefa para, o serviço termina e a UI regressa a Idle/Failed coerente.
+- [ ] Concluir a análise: estado Done, resultados gravados na cache (schema 16) e sem reanálise desnecessária de registos `READY` atuais.
+- [ ] Confirmar que a análise **não altera** ficheiros (tamanho, mtime, hash e tags inalterados).
+
+## 3. Normalização medida — aplicação
+
+- [ ] Alvo por omissão **-16 LUFS**; testar -14/-16/-18/-23 e confirmar mudança audível coerente.
+- [ ] Teto por omissão **-1 dBTP**; testar -1/-2/-3/-4/-6 e confirmar que faixas altas ficam limitadas pelo teto.
+- [ ] Pré-amplificação de -12 a +12 dB (passos de 0,5 dB) aplica-se e persiste.
+- [ ] **Ganho positivo** (faixa baixa): boost aplicado via `LoudnessEnhancer`.
+- [ ] **Ganho negativo** (faixa alta): atenuação via volume do motor, sem depender do OEM; sem clipping.
+- [ ] **Fallback ReplayGain**: faixa local MP3/FLAC com tags e sem medição usa as tags; faixa sem tags e sem medição fica neutra.
+- [ ] Faixa **M4A/MP4/OGG/Opus/WAV** local é medida diretamente no modo medido.
+- [ ] Modo **Desligado** e **Tags ReplayGain** comportam-se como descrito (sem regressão).
+
+## 4. Crossfade
+
+- [ ] Crossfade a **2 s**: sobreposição audível, nível contínuo no handoff.
+- [ ] Crossfade a **12 s**: sobreposição e handoff, sem dip de nível.
+- [ ] Crossfade a **30 s**: sobreposição longa; confirmar que não corta a faixa anterior a meio de forma errada.
+- [ ] Crossfade a **60 s**: sobreposição encurtada ao tempo restante quando a faixa é curta; saltada quando não há espaço.
+- [ ] **Faixa curta**: transição normal/sem fade quando a duração restante é insuficiente.
+- [ ] **Skip manual**, **pausa**, **stop**, **seek** e **repeat-one**: cancelam/evitam sobreposição.
+- [ ] `adb logcat -s MLibCrossfade`: próximo/início/handoff e ganho aplicado coerentes; nenhum “crossfade without gain”.
+- [ ] Metadata `Crossfade: A → B` e arte `XF` aparecem no início e são limpas no handoff.
+
+## 5. Áudio físico e acessórios
+
+- [ ] Saída física (altifalante e auscultadores com fio): nível, EQ e normalização corretos.
+- [ ] **Bluetooth**: nível correto; desligar auscultadores pausa (becoming-noisy transferido no handoff).
+- [ ] Headset com fios: desligar pausa; foco de áudio perdido/recuperado mantém-se coerente.
+- [ ] Ducking/foco de outra app não deixa ganho nem volume inconsistentes.
+
+## 6. Android Auto / DHU
+
+- [ ] Abrir a app numa head-unit ou no DHU e navegar (Início, faixas, playlists, álbuns, artistas, offline, recentes).
+- [ ] Escolher uma faixa numa lista inicia reprodução (sem limpar a fila partilhada com o telemóvel).
+- [ ] Reprodução com normalização medida ativa: nível consistente entre faixas.
+- [ ] Crossfade em Auto: metadata/artwork `Crossfade: A → B` / `XF` aparece e é limpo (alguns templates podem ignorar atualizações a meio).
+- [ ] Avisos de navegação/ducking não quebram o áudio nem o ganho.
+
+## 7. Regressões de metadata e serviço
+
+- [ ] Serviço de reprodução em foreground mantém notificação e controlos corretos.
+- [ ] Centro de Metadados abre a partir das Definições; a tarefa de metadados continua a funcionar (sem alterações na 0.1.60).
+- [ ] Serviço de loudness e serviço de metadados não colidem (notificações distintas, sem ANR).
+- [ ] Reinício da app preserva fila/posição, modo de loudness e duração de crossfade.
+
+## 8. Resultado
+
+| Área | Estado | Evidência / notas |
+|---|---|---|
+| Instalação/atualização | PENDENTE | — |
+| Análise de loudness (progresso/cancelar) | PENDENTE | — |
+| Alvo/teto/preamp | PENDENTE | — |
+| Ganho positivo/negativo | PENDENTE | — |
+| Fallback ReplayGain | PENDENTE | — |
+| Crossfade 2/12/30/60 s | PENDENTE | — |
+| Faixa curta/skip/pausa | PENDENTE | — |
+| Bluetooth/headset | PENDENTE | — |
+| Android Auto/DHU | PENDENTE | — |
+| Metadata/serviço | PENDENTE | — |
+
+**Conclusão:** nenhuma área foi validada em dispositivo para a 0.1.60. As limitações de âmbito
+(ganho de álbum, limiter dinâmico, gapless, ganho medido no desktop, análise remota/streaming,
+validação de dispositivo) continuam abertas.

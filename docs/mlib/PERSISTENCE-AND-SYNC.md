@@ -1,6 +1,6 @@
 # MLib — persistence and multi-device synchronisation
 
-**Status:** persistence and sync source audit completed. Encrypted protocol 6 (caption `mlib-sync/6`) and recovery-key pairing are implemented in source. Automated CI and real two-device acceptance remain pending.
+**Status:** persistence and sync source audit completed. Encrypted protocol 6 (caption `mlib-sync/6`) and recovery-key pairing are implemented in source. CI/baseline runs; real two-device acceptance remains pending.
 
 ## Decision
 
@@ -10,7 +10,7 @@ The synchronisation channel is not a music source, an MCat destination, or the S
 
 ## Local persistence
 
-- The library is stored in the local SQLite database named `library.db`, currently schema version 13.
+- The library is stored in the local SQLite database named `library.db`, currently schema version 16.
 - Tracks, sources, profiles, playlists and playlist membership are represented in the catalogue.
 - Playlists carry `created_at`, `updated_at` and a local `position` used for custom ordering. Playlist timestamps and display order are local-first; the custom order is not part of CloudSync.
 - Playback progress has a local `playback_progress` table.
@@ -110,8 +110,20 @@ Do not declare multi-device support complete until CI passes, the encrypted prot
 
 Esta correcção não altera o protocolo CloudSync. A migração, preservação de dados e aceitação de dois dispositivos continuam sujeitas aos testes da matriz T18/T19 do relatório `PORTABILITY-GAPS-REPORT.md`.
 
-**Nota RC0b (05-12-2026):** a secção de 16-11-2026 é histórica. O schema actual é 13 e a fonte de verdade é `Library.kt`; ver a correcção de 05-12-2026 abaixo.
+**Nota RC0b (05-12-2026):** a secção de 16-11-2026 é histórica. Na data, o schema era 13 e a fonte de verdade é `Library.kt`; ver a correcção de 05-12-2026 abaixo, também histórica.
 
-## Correcção de baseline documental — 05-12-2026
+## Correcção de baseline documental — 05-12-2026 (histórica)
 
-**Schema SQLite atual: 13.** `Library.kt` abre `library.db` com versão 13. As migrações 12 e 13 acrescentam, respetivamente, `created_at`/`updated_at` e `position` à tabela `playlists`, de forma idempotente. A ordem personalizada de playlists é local e não é sincronizada pelo CloudSync. As datas de criação/alteração são gravadas localmente e atualizadas ao renomear, alterar metadados, reordenar faixas, adicionar e remover. O protocolo CloudSync mantém-se inalterado.
+> **HISTÓRICO:** esta secção registou o estado na 0.1.44. O schema atual é **16**; ver a secção seguinte.
+
+**Schema SQLite na data: 13.** `Library.kt` abria `library.db` com versão 13. As migrações 12 e 13 acrescentam, respetivamente, `created_at`/`updated_at` e `position` à tabela `playlists`, de forma idempotente. A ordem personalizada de playlists é local e não é sincronizada pelo CloudSync. As datas de criação/alteração são gravadas localmente e atualizadas ao renomear, alterar metadados, reordenar faixas, adicionar e remover. O protocolo CloudSync mantém-se inalterado.
+
+## Schema atual — 09-12-2026
+
+**Schema SQLite atual: 16.** `Library.kt` abre `library.db` com versão 16 e contém migrações até essa versão. A evolução desde a correcção de 05-12-2026:
+
+- **Schema 14 (0.1.51, Smart Library):** acrescenta `tracks.year` e `tracks.genre` com índices, e faz backfill a partir dos álbuns; o ano `0` e o género vazio significam “desconhecido”.
+- **Schema 15 (0.1.52, Metadata Center M1):** acrescenta a proveniência e os locks de ano/género (`year_source`/`year_locked`, `genre_source`/`genre_locked`) e as tabelas de trabalho/histórico `metadata_jobs` e `metadata_changes`, com backfill `LEGACY` e sync aditivo dos locks.
+- **Schema 16 (0.1.60, loudness medida):** acrescenta a cache de análise de loudness `loudness_tracks`, `loudness_links` e `loudness_albums`; é local ao dispositivo, invalidada por tamanho/mtime e `analysis_version`, e não faz parte do CloudSync.
+
+O wire format do CloudSync mantém-se **6** (`mlib-sync/6`). O schema é local; a migração continua aditiva e nunca reinicia a biblioteca.

@@ -149,3 +149,25 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 **Decision:** Desktop packaging remains disabled and desktop update verification fails closed until the installer, manifest and updater identities are migrated to MLib and a new MLib Ed25519 key is provisioned. The inherited Spotygram public key has been removed.\
 **Rationale:** A stale Spotygram trust chain could accept the wrong identity. Fail-closed is safer than a signed-update claim that is not true.\
 **Implementation constraints:** `desktop.yml` is disabled, `package-desktop.py` refuses to run, `build-desktop.py` supports image-only builds, and `SignedBundle` requires a provisioned `update-key.pub`. Do not describe signed desktop auto-updates as working.
+
+## D-024 — Crossfade duration policy
+
+**Status:** Accepted — implemented (0.1.47–0.1.59)\
+**Decision:** Crossfade offers Off/2/4/6/8/12/15/20/30/45/60 s and is **Android-only**. Durations longer than the remaining time of the outgoing track are shortened to fit, and the overlap is skipped (normal transition) when there is not enough time.\
+**Rationale:** Longer overlaps were requested by the owner; clamping to the remaining time avoids cutting tracks or producing invalid transitions.\
+**Implementation constraints:** Duration is the only control; there is no `true_crossfade` toggle and no synthetic fade. Seek, manual skip, pause, stop and repeat-one cancel or skip the overlap. The desktop shows the setting as “Android only”. The 60 s limit is a product cap, not a technical maximum.
+
+## D-025 — Measured loudness scope (P1)
+
+**Status:** Accepted — implemented at track level (0.1.60); device validation pending\
+**Decision:** Measured loudness normalization is **track-level**, **Android-only** and **local/offline files only**. It uses EBU R128/BS.1770 integrated LUFS plus true peak 4x, target -16 LUFS (options -14/-16/-18/-23), true-peak ceiling -1 dBTP (options -1/-2/-3/-4/-6) and preamp; positive gain uses `LoudnessEnhancer`, negative gain uses engine volume. Missing measurement falls back to ReplayGain tags. The cache uses schema 16 (`loudness_tracks`/`loudness_links`/`loudness_albums`) and the analysis never mutates media files.\
+**Explicit exclusions:** no album gain, no dynamic limiter beyond the static true-peak ceiling, no desktop measured gain, no remote/streaming analysis. Device and Android Auto validation remains pending.\
+**Rationale:** A real measured path fixes the “some tracks are much louder” complaint without changing files or the sync wire format.\
+**Implementation constraints:** Settings stay local per device and outside `LibrarySync.settings`. `loudness_albums` is reserved but has no calculation or UI. Do not claim album gain, dynamic limiting, desktop measured gain or validated device behaviour.
+
+## D-026 — Custom graphic equalizer requirement
+
+**Status:** Accepted requirement; implementation pending\
+**Decision:** A custom graphic equalizer is an accepted requirement (LMGL point 3): per-band sliders with a saved custom curve/preamp, reset, applied to both crossfade engines and Android Auto. A separate equalizer profile for phone/tablet versus Android Auto is a companion requirement (LMGL point 4).\
+**Rationale:** The current equalizer only offers fixed presets; the owner asked for user-defined curves and per-surface profiles.\
+**Implementation constraints:** **Not implemented.** The Android `Equalizer` exposes a device-dependent band count, centre frequencies and gain range, so the implementation must normalize band mapping, prevent clipping (headroom/preamp), persist the curve and detect the surface for the right profile. Desktop mpv could follow but is deferred. Estimated effort M (custom curve) / M–L (with per-surface profiles); not scheduled. Do not describe a custom EQ or per-surface EQ as existing.

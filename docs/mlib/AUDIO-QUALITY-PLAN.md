@@ -192,6 +192,10 @@ dispositivo.
   faixas altas, mas o suporte a ganho negativo varia entre OEMs. O limite por peak evita
   clipping e `runCatching` mantém a reprodução viva se a sessão ou o efeito recusarem o
   valor. Requer `android.permission.MODIFY_AUDIO_SETTINGS` (já declarada com o equalizador).
+  **Nota:** esta incerteza de atenuação via `LoudnessEnhancer` aplica-se apenas ao **caminho
+  Legacy/ReplayGain**. O **caminho medido** (P1, 0.1.60) aplica ganho negativo pelo **volume do
+  motor** (`volumeFactor = 10^(gain/20)`) e não depende do suporte OEM a atenuação; ver
+  [`LOUDNESS-NORMALIZATION.md`](LOUDNESS-NORMALIZATION.md) §3.1.
 
 ### 3.5 Desktop
 
@@ -340,7 +344,26 @@ a fila mantêm apenas indicadores XF/entrada/saída.
 
 ---
 
-## 5. Próximos passos
+## 5. Backlog: EQ gráfico personalizado (LMGL ponto 3)
+
+> **Estado:** **não implementado.** O equalizador atual (secção 2) só tem presets fixos e
+> reset. Este backlog regista o requisito; não é uma promessa de implementação.
+
+- **Âmbito:** sliders por banda (ganho por centro de frequência), curva personalizada guardada
+  com pré-amplificação/headroom, reset, aplicação no motor único e no `CrossfadePlayer` (A/B) e
+  no Android Auto.
+- **Perfil por superfície (LMGL ponto 4):** perfil distinto para telemóvel/tablet vs Android
+  Auto, como requisito companheiro.
+- **Riscos:** o `Equalizer` do Android expõe bandas/centros/intervalo dependentes do
+  dispositivo; é preciso normalizar o mapeamento, evitar clipping, persistir a curva e detetar a
+  superfície. O desktop mpv pode seguir, mas fica adiado.
+- **Esforço:** M (curva) / M–L (com perfis por superfície); não agendado.
+- **Detalhe e evidência:** [`AUDIO-GAPS.md`](AUDIO-GAPS.md) secção 3.I. Decisão `D-026` em
+  [`DECISIONS.md`](DECISIONS.md).
+
+---
+
+## 6. Próximos passos
 
 1. Validar o EQ e o `LoudnessEnhancer` em dispositivo real (sessão de áudio, Bluetooth,
    headset, Android Auto), incluindo faixas com peaks muito altos e sessões inválidas.

@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · **English**
 
-> **HISTÓRICO / HISTORICAL (05-12-2026).** This is the inherited Spotygram user guide (0.28.x era). It is reference material only and does not describe the current MLib build. Current MLib facts: app `MLib`, package `pt.ginjeira.mlib` (debug `.dev`), version `0.1.46`; CloudSync channel titles start with `mlib-` and use wire format `mlib-sync/6` with a recovery-key-encrypted payload; SQLite schema 13; sync limits 32 MiB compressed / 128 MiB expanded; desktop packaging is disabled and desktop update verification is fail-closed. Where this guide describes working signed desktop updates, that is historical. See the [README](../README.md) and [build guide](build.md).
+> **HISTÓRICO / HISTORICAL (05-12-2026).** This is the inherited Spotygram user guide (0.28.x era). It is reference material only and does not describe the current MLib build. Current MLib facts: app `MLib`, package `pt.ginjeira.mlib` (debug `.dev`), version `0.1.60`; CloudSync channel titles start with `mlib-` and use wire format `mlib-sync/6` with a recovery-key-encrypted payload; SQLite schema 16; sync limits 32 MiB compressed / 128 MiB expanded; desktop packaging is disabled and desktop update verification is fail-closed. Estado atual: the body below predates MLib audio work, so descriptions of normalization, crossfade or equalizer do not reflect the 0.1.60 build; see [`mlib/AUDIO-QUALITY-PLAN.md`](mlib/AUDIO-QUALITY-PLAN.md). Where this guide describes working signed desktop updates, that is historical. See the [README](../README.md) and [build guide](build.md).
 
 Spotygram plays audio from Telegram chats, music pinned to user profiles and local
 files. Favorites, playlists and selected sources sync through your account;

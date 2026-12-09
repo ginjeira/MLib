@@ -219,7 +219,7 @@ Contagem local no branch: **52 testes de servidor + 397 de desktop**. O baseline
 4. **Análise remota/streaming** — só ficheiros locais/offline; faixas em streaming ou cache
    temporária não são medidas.
 5. **Validação em dispositivo/Android Auto** — falta validar LUFS/true peak medidos, ganho
-   aplicado por OEM, Bluetooth e Android Auto/DHU.
+   aplicado por OEM, Bluetooth e Android Auto/DHU. Checklist: [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md).
 6. **Instrumentation Android** (NR-06) continua pendente.
 
 Estas limitações devem ser refletidas no changelog e na documentação de estado até serem

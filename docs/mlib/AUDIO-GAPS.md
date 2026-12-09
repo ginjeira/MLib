@@ -97,6 +97,31 @@ Faltam, por ordem de valor:
 #### H. Secção “Qualidade de reprodução” nas Definições — **implementado**
 - **Estado:** **implementado** na 0.1.46 (`SettingsSheet.kt`, chave `audio_quality`), com equalizador, normalização/pré-amplificação e crossfade. Gapless ainda não tem controlo porque não está implementado.
 
+#### I. Equalizador gráfico personalizado — **PENDENTE (não implementado)**
+- **Estado:** **não implementado.** O equalizador atual só tem **presets fixos**
+  (`OFF/FLAT/ROCK/POP/JAZZ/BASS/VOCAL`) e reset; não existem sliders por banda nem curva
+  personalizada guardada. Isto corresponde ao **ponto 3 do `LMGL.md`** (“Possibilidade de
+  definir um equalizador personalizado através de barras”) e o **ponto 4** (perfil distinto
+  para telemóvel/tablet vs Android Auto) é um requisito companheiro.
+- **Requisitos:**
+  - sliders por banda (ganho por centro de frequência) sobre o número de bandas exposto pelo
+    dispositivo;
+  - curva personalizada guardada, com pré-amplificação/headroom para evitar clipping;
+  - reset para preset/neutro;
+  - aplicação no **motor único e no `CrossfadePlayer`** (motores A/B) e no **Android Auto**;
+  - **perfil separado por superfície** (telemóvel/tablet vs Android Auto), ponto 4.
+- **Evidência/pontos de mudança:** `AudioQuality.kt` (modelo de presets), `AudioEffects.kt` /
+  `AndroidPlayer.setEqualizer` (aplicação do `android.media.audiofx.Equalizer`),
+  `SettingsSheet.kt` (diálogo de presets → nova UI de barras), `AndroidPlayer`/`MpvPlayer`
+  (paridade de aplicação) e os testes `AudioQualityTest` (e novos testes de curva/persistência).
+- **Viabilidade/riscos:** o `Equalizer` do Android expõe um **número de bandas, centros e
+  intervalo de ganho dependentes do dispositivo**; é preciso normalizar o mapeamento das
+  bandas, proteger contra clipping (headroom/pré-amplificação) e persistir a curva. A deteção
+  de superfície (telemóvel/tablet vs Android Auto) para escolher o perfil acrescenta
+  complexidade. No desktop o mpv (`af`/`equalizer`) **pode** seguir, mas fica adiado.
+- **Esforço:** **M** (curva personalizada) / **M–L** com perfis por superfície. **Não
+  agendado.** Não descrever como existente até estar implementado e validado.
+
 ### P3 — ecossistema
 
 - **Widgets/quick settings:** não implementado (`roadmap.md:404,537`).
@@ -108,6 +133,8 @@ Faltam, por ordem de valor:
 ---
 
 ## 4. Validação em falta (não são features)
+
+> Checklist de aceitação para a 0.1.60: [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md). Tudo abaixo permanece **pendente/não validado**.
 
 - **Áudio físico em Android:** a verificação existente usou saída de áudio desativada (`docs/verification.md:68-69`).
 - **Android Auto:** validar em head-unit/emulador oficial, incluindo voz, notificações, capas e a metadata/artwork `Crossfade: A → B` / `XF` (DHU + `adb logcat`).

@@ -15,7 +15,8 @@ Verificado em **09-12-2026**.
 |---|---|
 | Última release pública | **v0.1.60** ([release](https://github.com/ginjeira/MLib/releases/tag/v0.1.60)) |
 | Versão corrente | **v0.1.60 (publicada)** (normalização de loudness medida no Android ao nível da faixa — LUFS EBU R128/BS.1770, true peak, alvo -16 LUFS e teto -1 dBTP por omissão, pré-amplificação, modos Desligado/Tags ReplayGain/Loudness medida com fallback para ReplayGain; análise em segundo plano de ficheiros locais/offline com progresso/cancelamento, sem alterar ficheiros, cache schema 16; formatos MP3/FLAC/M4A/MP4/OGG Vorbis/Opus/WAV a 44,1/48 kHz, mono/estéreo/5.1; durações de crossfade até 60 s mantidas; **sem ganho de álbum, sem limiter dinâmico, percurso medido apenas Android e só ficheiros locais, validação em dispositivo/Android Auto pendente**) |
-| Versão anterior consolidada | **v0.1.43** (RC0–RC6 consolidadas; tag local) |
+| Versão anterior consolidada | **v0.1.43** (baseline histórico da consolidação RC0–RC6; tag local). A release pública mais recente é **v0.1.60**. |
+| Tags `v0.1.43`–`v0.1.60` | **Publicadas** com builds e assets em GitHub Releases; o SHA-256 canónico de cada uma é o respetivo `SHA256SUMS.txt` (não duplicado aqui) |
 | Tag `v0.1.27` | **Criada** (`fda3eb0`); build `45039489724` |
 | Tag `v0.1.28` | **Criada** (`6ccff1b`); build `45043559683` |
 | Tag `v0.1.29` | **Criada** (`b8c5162`); build `45047965275` |
@@ -37,7 +38,7 @@ Verificado em **09-12-2026**.
 | Publicação automática | **Desativada**; cada versão é acordada com o owner |
 | Próxima versão | **A acordar**; Wave 1 do servidor em validação; **Google TV congelada** |
 
-**Hashes publicados (0.1.42):**
+**Hashes publicados (histórico até 0.1.42):**
 
 - `mlib-0.1.42-arm64.apk` — `aafd2ce0fa179391ef219c37e02e9d083bbd2e409f29fae40fe5f4842dc3f1a7`
 - `mlib-0.1.42-x86_64.apk` — `0aafbbc84aa5b578a3f71bc51687422a808032af33c6d8555055611a89924f2b`
@@ -133,6 +134,8 @@ Verificado em **09-12-2026**.
 - `mlib-0.1.27-x86_64.apk` — `6e388daf030e6fa4969666644a95d4d166226dcc51a00ab90597f192c141a7d9`
 - `SHA256SUMS.txt` — `4eb98fb62b4c4d4b80059abcfca9d96b5d936d3a22ba43ee9d09c258a14ab4ae`
 
+> A partir da **0.1.43**, o SHA-256 canónico é o `SHA256SUMS.txt` de cada release em GitHub Releases; não se duplicam aqui todos os hashes. A lista acima é histórica e termina na 0.1.42.
+
 **Conteúdo por versão:**
 
 - **0.1.27:** fix de “Completar álbum”, revisão de aquisição antes de escrever na biblioteca, app lock, Wave 8 (conhecimento com fonte e cache), capas personalizadas, anel de completude, temas AMOLED/contraste e reparação de biblioteca.
@@ -170,7 +173,7 @@ Verificado em **09-12-2026**.
 - **0.1.49:** crossfade consolidado. A duração (Desligado/2/4/6/8/12 s) é a única definição; o interruptor experimental `true_crossfade` e o fade-out/fade-in simples foram removidos. O Android usa sempre o player de dois motores (`CrossfadePlayer`) e, se o segundo motor não estiver pronto ou o composto falhar, a transição é normal (sem fade). O leitor completo mostra um chip compacto XF + “Crossfade · N s” em vez de barras A/B/timeline; o mini-player e a fila mantêm indicadores XF; a notificação e o Android Auto mantêm `Crossfade: A → B` e arte XF. As Definições mostram apenas a duração (anotada “Apenas Android” no desktop). A validação Android Auto/DHU continua pendente.
 - **0.1.48:** verificação automática de atualizações a cada 15 min (em vez de 24 h), com “Última verificação” nas Definições e verificação imediata ao ativar o interruptor; as verificações manuais continuam a ignorar a janela e o `Retry-After` é respeitado. Visibilidade do crossfade Fase 1+2: cartão A/B com ganhos, linha temporal e etiquetas no leitor completo, badge no mini-player, marcadores de entrada/saída na fila, modo efetivo e pré-visualização do envelope nas Definições; subtítulo `Crossfade: A → B` / `Fade: ...` e arte gerada com badge `XF`/`FADE` na notificação e no Android Auto. O crossfade verdadeiro continua em beta, desligado por omissão, com recuo para o fade simples; o Android Auto precisa de validação com DHU/dispositivo.
 
-## 0.1 Entregue em `main` depois da tag `v0.1.26` (não publicado)
+## 0.1 Entregue em `main` depois da tag `v0.1.26` (histórico; entretanto publicado em versões posteriores)
 
 - Revisão antes de escrever na biblioteca: `AcquisitionReview`, `commitReview(selectedIds)` e rejeição com remoção das mensagens encaminhadas.
 - App lock opcional com o bloqueio do dispositivo (`Platform.supportsAppLock`, `app_lock`).
@@ -424,7 +427,11 @@ Estes itens deixam de bloquear a Wave 1 e passam para a próxima fase de robuste
 - [ ] Smart playlists por regras.
 - [ ] Partilha rica de álbum/playlist.
 - [ ] Estatísticas pessoais opt-in.
-- [ ] Equalizador e gapless/crossfade.
+- [x] Equalizador com presets e reset (0.1.46).
+- [x] Crossfade verdadeiro com duração até 60 s (Android; 0.1.47–0.1.59).
+- [ ] Gapless.
+- [ ] Equalizador gráfico personalizado (barras por banda, curva guardada) — backlog.
+- [ ] Perfis de equalizador separados para telemóvel/tablet vs Android Auto — backlog.
 
 **Aceitação**
 
@@ -652,13 +659,21 @@ Ideias registadas, por amadurecer; não estão comprometidas em nenhuma versão.
 
 ## 8. Próxima acção
 
-Assim que o push for possível:
+> **Estado (09-12-2026):** a 0.1.60 está publicada. O passo bloqueante é a **validação em dispositivo e Android Auto/DHU** (checklist em [`docs/mlib/DEVICE-VALIDATION.md`](docs/mlib/DEVICE-VALIDATION.md)); não há release agendada.
 
-1. commit das docs pendentes;
-2. push;
-3. acompanhar baseline;
-4. confirmar `v0.1.12`;
-5. executar Wave 0 e só depois iniciar Wave 1.
+Backlog de áudio por fechar (não atribuído a versão):
+
+1. ganho de álbum;
+2. limiter dinâmico;
+3. gapless;
+4. equalizador gráfico personalizado;
+5. perfis de equalizador por superfície (telemóvel/tablet vs Android Auto);
+6. ganho medido no desktop.
+
+> As instruções de execução abaixo são **históricas** e mantêm-se apenas para rastreabilidade.
+>
+> ~~1. commit das docs pendentes; 2. push; 3. acompanhar baseline; 4. confirmar `v0.1.12`; 5. executar Wave 0 e só depois iniciar Wave 1.~~
+
 ## 9. Waves 9–11 — acabamento profissional
 
 Registadas por pedido do owner a **22-11-2026**. Não estão atribuídas a nenhuma versão; entram quando acordado.
@@ -680,7 +695,8 @@ Objectivo: o utilizador sabe sempre o que está sincronizado e resolve conflitos
 
 Objectivo: controlo e continuidade ao nível das apps comerciais.
 
-- [ ] Secção “Qualidade de reprodução”: gapless, crossfade com duração, normalização de volume (ReplayGain), equalizador com presets e reset.
+- [x] Secção “Qualidade de reprodução” — entregue: crossfade com duração até 60 s (Android, 0.1.47–0.1.59), normalização de volume ReplayGain (0.1.46) e loudness medida track-level no Android (0.1.60), equalizador com presets e reset (0.1.46).
+- [ ] Em falta na “Qualidade de reprodução”: gapless e equalizador gráfico personalizado (ver AUDIO-GAPS).
 - [ ] Sleep timer com fade-out e “terminar faixa atual”.
 - [ ] Fila editável: tocar a seguir, reordenar, remover, tudo com Desfazer.
 - [ ] Continuidade: “Continuar de onde parou?”, comportamento ao desligar Bluetooth e foco de áudio.
