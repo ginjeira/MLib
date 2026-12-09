@@ -17,8 +17,9 @@ class Library(private val platform: Platform) : AutoCloseable {
     val sync: LibrarySync = LibrarySync(platform, { writableDatabase }, { reload() })
     private val publishing = Mutex()
     private val storage = lazy {
-        platform.openDatabase("library.db", 15, ::onCreate, ::onUpgrade, ::onOpen)
+        platform.openDatabase("library.db", 16, ::onCreate, ::onUpgrade, ::onOpen)
     }
+    private val loudnessStorage = lazy { LoudnessStore(database) }
     private val database
         get() = storage.value
 
@@ -53,6 +54,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         createPlaybackProgress(db)
         createProfileStorage(db)
         createAlbumStorage(db)
+        createLoudnessStorage(db)
         sync.install(db)
     }
 
@@ -133,6 +135,7 @@ class Library(private val platform: Platform) : AutoCloseable {
             createMetadataHistoryStorage(db)
             backfillTrackMetadataSources(db)
         }
+        if (oldVersion < 16) createLoudnessStorage(db)
     }
 
     private fun addTrackFacetStorage(db: SqlDatabase) {
@@ -246,6 +249,27 @@ class Library(private val platform: Platform) : AutoCloseable {
         db.execSQL("CREATE INDEX IF NOT EXISTS album_tracks_track ON album_tracks(track)")
     }
 
+    private fun createLoudnessStorage(db: SqlDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS loudness_tracks(content_key TEXT PRIMARY KEY,file_key TEXT NOT NULL DEFAULT '',content_hash TEXT NOT NULL DEFAULT '',source_size INTEGER NOT NULL DEFAULT 0,source_mtime INTEGER NOT NULL DEFAULT 0,lufs REAL,true_peak_dbtp REAL,sample_peak_dbfs REAL,analysis_version INTEGER NOT NULL DEFAULT 0,analyzed_at INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT '',error TEXT NOT NULL DEFAULT '')"
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS loudness_albums(album_id TEXT PRIMARY KEY,account INTEGER NOT NULL DEFAULT 0,lufs REAL,true_peak_dbtp REAL,track_count INTEGER NOT NULL DEFAULT 0,member_fingerprint TEXT NOT NULL DEFAULT '',analysis_version INTEGER NOT NULL DEFAULT 0,analyzed_at INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT '',error TEXT NOT NULL DEFAULT '')"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS loudness_tracks_status ON loudness_tracks(status)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS loudness_tracks_version ON loudness_tracks(analysis_version)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS loudness_albums_status ON loudness_albums(status)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS loudness_albums_version ON loudness_albums(analysis_version)"
+        )
+    }
+
     private fun createProfileStorage(db: SqlDatabase) {
         db.execSQL(
             "CREATE TABLE profiles(id INTEGER PRIMARY KEY,title TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',photo TEXT NOT NULL DEFAULT '',selected INTEGER NOT NULL DEFAULT 0,audio_count INTEGER NOT NULL DEFAULT 0,loaded_at INTEGER NOT NULL DEFAULT 0,opened_at INTEGER NOT NULL DEFAULT 0)"
@@ -301,6 +325,22 @@ class Library(private val platform: Platform) : AutoCloseable {
             }
         }
 
+    /**
+     * Loudness cache access. The store performs synchronous SQLite I/O on the calling
+     * thread; use an IO dispatcher off the UI thread. This is intentionally not part of
+     * [LibrarySync] or portability records.
+     */
+    fun loudnessStore(): LoudnessStore = loudnessStorage.value
+
+    fun loudnessRecord(contentKey: String): LoudnessTrackRecord? =
+        loudnessStore().track(contentKey)
+
+    fun saveLoudness(record: LoudnessTrackRecord) =
+        loudnessStore().upsertTrack(record)
+
+    fun loudnessCounts(): Map<LoudnessStatus, Int> =
+        loudnessStore().countByStatus()
+
     private fun createTemporaryStorage(db: SqlDatabase) {
         db.execSQL("CREATE INDEX tracks_key ON tracks(file_key)")
         db.execSQL("CREATE INDEX tracks_path ON tracks(path)")
@@ -313,6 +353,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         // MIG-01 safety net: even a database already stamped with the current
         // user_version is repaired if an earlier albums table lacks `account`.
         createAlbumStorage(db)
+        createLoudnessStorage(db)
         sync.opened(db)
         // TDLib file IDs belong to one client lifetime, not to the persisted catalog.
         // Clear old bindings before any new audio/thumbnail completion can match them.
