@@ -13,8 +13,8 @@ Verificado em **09-12-2026**.
 
 | Item | Estado |
 |---|---|
-| Última release pública | **v0.1.59** |
-| Versão corrente (local, não publicada) | **v0.1.60** (normalização de loudness medida no Android ao nível da faixa — LUFS EBU R128/BS.1770, true peak, alvo -16 LUFS e teto -1 dBTP por omissão, pré-amplificação, modos Desligado/Tags ReplayGain/Loudness medida com fallback para ReplayGain; análise em segundo plano de ficheiros locais/offline com progresso/cancelamento, sem alterar ficheiros, cache schema 16; formatos MP3/FLAC/M4A/MP4/OGG Vorbis/Opus/WAV a 44,1/48 kHz, mono/estéreo/5.1; durações de crossfade até 60 s mantidas; **sem ganho de álbum, sem limiter dinâmico, percurso medido apenas Android e só ficheiros locais, validação em dispositivo/Android Auto pendente**; tag e publicação no passo de release) |
+| Última release pública | **v0.1.60** ([release](https://github.com/ginjeira/MLib/releases/tag/v0.1.60)) |
+| Versão corrente | **v0.1.60 (publicada)** (normalização de loudness medida no Android ao nível da faixa — LUFS EBU R128/BS.1770, true peak, alvo -16 LUFS e teto -1 dBTP por omissão, pré-amplificação, modos Desligado/Tags ReplayGain/Loudness medida com fallback para ReplayGain; análise em segundo plano de ficheiros locais/offline com progresso/cancelamento, sem alterar ficheiros, cache schema 16; formatos MP3/FLAC/M4A/MP4/OGG Vorbis/Opus/WAV a 44,1/48 kHz, mono/estéreo/5.1; durações de crossfade até 60 s mantidas; **sem ganho de álbum, sem limiter dinâmico, percurso medido apenas Android e só ficheiros locais, validação em dispositivo/Android Auto pendente**) |
 | Versão anterior consolidada | **v0.1.43** (RC0–RC6 consolidadas; tag local) |
 | Tag `v0.1.27` | **Criada** (`fda3eb0`); build `45039489724` |
 | Tag `v0.1.28` | **Criada** (`6ccff1b`); build `45043559683` |
