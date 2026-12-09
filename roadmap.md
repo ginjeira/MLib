@@ -9,12 +9,12 @@ Este é o plano de execução corrente. O histórico detalhado permanece em `doc
 
 ## 0. Estado das versões 0.1.27 a 0.1.58
 
-Verificado em **08-12-2026**.
+Verificado em **09-12-2026**.
 
 | Item | Estado |
 |---|---|
-| Última release pública | **v0.1.57** |
-| Versão corrente (local, não publicada) | **v0.1.58** (correção P0 do contrato de ganho/timing do crossfade: a sobreposição só arranca com o alvo ReplayGain do próximo já resolvido, o timeout salta a sobreposição em vez de fazer fade sem ganho, o alvo antigo é limpo sincronamente em cada mudança de next, o job atrasado é cancelado no handoff, o ganho deixa de ser reaplicado após o handoff, o alvo em cache é aplicado sincronamente, o becoming-noisy é transferido para o motor de entrada e os logs A/B/sessão/ganho vão para `MLibCrossfade`; **normalização de loudness (P1) não incluída**; validação de áudio em dispositivo/Android Auto pendente; tag e publicação no passo de release) |
+| Última release pública | **v0.1.58** |
+| Versão corrente (publicada) | **v0.1.58** (correção P0 do contrato de ganho/timing do crossfade: a sobreposição só arranca com o alvo ReplayGain do próximo já resolvido, o timeout salta a sobreposição em vez de fazer fade sem ganho, o alvo antigo é limpo sincronamente em cada mudança de next, o job atrasado é cancelado no handoff, o ganho deixa de ser reaplicado após o handoff, o alvo em cache é aplicado sincronamente, o becoming-noisy é transferido para o motor de entrada e os logs A/B/sessão/ganho vão para `MLibCrossfade`; **normalização de loudness (P1) não incluída**; validação de áudio em dispositivo/Android Auto pendente; publicada em https://github.com/ginjeira/MLib/releases/tag/v0.1.58) |
 | Versão anterior consolidada | **v0.1.43** (RC0–RC6 consolidadas; tag local) |
 | Tag `v0.1.27` | **Criada** (`fda3eb0`); build `45039489724` |
 | Tag `v0.1.28` | **Criada** (`6ccff1b`); build `45043559683` |
