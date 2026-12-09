@@ -211,6 +211,13 @@ class AndroidPlatform(val context: AndroidApplication) : Platform {
         }
     }
 
+    /**
+     * Decodes PCM synchronously for BS.1770 analysis. Callers must run this off the
+     * main thread; unsupported files/layouts simply return null.
+     */
+    override fun analyzeLoudness(file: java.io.File): LoudnessAnalysis? =
+        AndroidLoudnessAnalyzer.analyze(file)
+
     override fun personalMessageLink(user: Long, message: Long, account: Long): String =
         "tg://openmessage?user_id=$user&message_id=$message" +
             if (account > 0) "&account_user_id=$account" else ""

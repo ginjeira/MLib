@@ -40,6 +40,13 @@ interface Platform {
     fun clearSyncEncryptionKey() {}
     fun observeNetwork(onType: (String) -> Unit): AutoCloseable
     fun metadata(path: String, name: String = ""): AudioMetadata
+    /**
+     * Measures integrated loudness and true peak for [file], or returns null when the
+     * host has no implementation or cannot decode the file. Desktop and server builds
+     * return null until measured loudness is implemented there; Android decodes PCM
+     * synchronously, so callers must run this off the main thread.
+     */
+    fun analyzeLoudness(file: java.io.File): LoudnessAnalysis? = null
     val supportsAppLock: Boolean get() = false
     /** Re-encodes a picked image into a compact JPEG suitable for a stored cover. */
     fun prepareCoverImage(bytes: ByteArray, maxSize: Int = 512): ByteArray? = null
