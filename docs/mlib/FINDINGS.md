@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026; Centro de Metadados nas Definições 0.1.57: 08-12-2026)
-**Versão:** 1.13 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56 + Centro de Metadados nas Definições 0.1.57)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026; Centro de Metadados nas Definições 0.1.57: 08-12-2026; correção P0 do crossfade 0.1.58: 08-12-2026)
+**Versão:** 1.13 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56 + Centro de Metadados nas Definições 0.1.57 + correção P0 do contrato de ganho do crossfade 0.1.58)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -483,3 +483,30 @@ não é visível; a execução em segundo plano não aplica nada sozinha. Ver
 
 **Limites:** a mudança é apenas de entrada/navegação; o comportamento do motor e da tarefa não
 muda. Ver [`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).
+
+---
+
+## Crossfade — contrato de ganho/timing P0 (0.1.58)
+
+**Data:** 08-12-2026.
+
+> **Natureza:** correção de som/timing do crossfade; **não** é normalização de loudness. A **P1
+> (normalização medida) NÃO está incluída**, e a validação de áudio em dispositivo/Android Auto
+> continua pendente.
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| CFP-01 | Gate de overlap | IMPLEMENTADO | `ReplayGain.kt` (`NextGainTarget`, `crossfadeTargetResolved`); `PlaybackQueue.kt` (`preloadNextReplayGain`) | `ReplayGainReadinessTest` | Sem alvo resolvido não há sobreposição; um resultado “sem tags” resolvido é um alvo válido. |
+| CFP-02 | Timeout | IMPLEMENTADO | `PlaybackQueue.kt` (`withTimeoutOrNull(CROSSFADE_GAIN_WAIT_MS)`, `skipping overlap`) | `ReplayGainReadinessTest` | O timeout salta a sobreposição e usa o avanço normal, em vez de fazer fade sem ganho. |
+| CFP-03 | Alvo antigo | IMPLEMENTADO | `PlaybackQueue.kt` (`preloadNextReplayGain`, `setNextTrackReplayGain(null,null)`) | `ReplayGainReadinessTest` | Limpeza síncrona do motor inativo em cada mudança de next. |
+| CFP-04 | Job atrasado | IMPLEMENTADO | `PlaybackQueue.kt` (`onCrossfadeHandoff` cancela `nextReplayGainJob`) | `TrueCrossfadeTest` | Um job concluído após o handoff não é aplicado ao motor errado. |
+| CFP-05 | Handoff | IMPLEMENTADO | `PlaybackQueue.kt` (`applyReplayGain(id, handoff, reason)`); `CrossfadePlayer.kt` (`finishHandoff`) | `TrueCrossfadeTest` | Sem reaplicação pós-handoff; alvo em cache aplicado sincronamente; AUTO sem alvo aplica neutro. |
+| CFP-06 | Becoming-noisy | IMPLEMENTADO | `CrossfadePlayer.kt` (`transferFocus`) | `TrueCrossfadeTest` | O becoming-noisy é transferido para o motor de entrada no handoff. |
+| CFP-07 | Diagnóstico | IMPLEMENTADO | `AudioEffects.kt`, `CrossfadePlayer.kt`, `PlaybackQueue.kt` | — | Logs `MLibCrossfade` com motor A/B, sessão, alvo, aplicado, volumes e foco/noisy. |
+| CFP-08 | Cancel no HANDOFF | IMPLEMENTADO | `Crossfade.kt` (`TrueCrossfadeMachine.cancel`) | `TrueCrossfadeTest` | `cancel()` durante HANDOFF colapsa para IDLE. |
+| CFP-09 | Normalização de loudness (P1) | **NÃO INCLUÍDO** | — | — | Continua a ser ReplayGain por tags locais em MP3/FLAC; sem LUFS/true peak/limiter. |
+| CFP-10 | Validação | PENDENTE (dispositivo) | — | 52 servidor + 355 desktop; baseline Android | Falta validar áudio em dispositivo: logs, loader lento, job atrasado, nível no handoff, becoming-noisy, Android Auto/DHU. |
+
+**Limites:** a correção garante o contrato de ganho/timing no código, mas o nível final depende do
+`LoudnessEnhancer` de cada OEM, que só se valida em dispositivo. Ver
+[`CROSSFADE-NORMALIZATION-AUDIT.md`](CROSSFADE-NORMALIZATION-AUDIT.md).

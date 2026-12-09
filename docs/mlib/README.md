@@ -11,6 +11,7 @@ This directory contains the product specification, architecture, source-project 
 | [Decisions](DECISIONS.md) | Accepted decisions and open questions |
 | [Roadmap](ROADMAP.md) | Phased implementation and acceptance criteria |
 | [Implementation audit](IMPLEMENTATION-AUDIT.md) | Current source state, identity changes and validation evidence |
+| [Crossfade and normalization audit](CROSSFADE-NORMALIZATION-AUDIT.md) | Crossfade gain/timing findings, P0 status and remaining loudness/device validation |
 | [Independent identity](INDEPENDENT-IDENTITY.md) | Separate installation, storage, signing and release identity |
 | [Persistence and sync](PERSISTENCE-AND-SYNC.md) | Local schema, CloudSync protocol and recovery-key model |
 | [MCat Player port status](MCAT-PLAYER-PORT-STATUS.md) | Current parity matrix, remaining port work and release impact |

@@ -537,3 +537,25 @@ O Centro de Metadados passa a abrir a partir das Definições, sem alterar o mot
 6. **Validação.** 52 testes de servidor + 348 desktop; baseline Android em CI.
 
 Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/METADATA-BULK-UPDATE.md`](docs/mlib/METADATA-BULK-UPDATE.md).
+
+---
+
+## 23. Pós-verificação 0.1.58 — contrato de ganho do crossfade (P0)
+
+**Data:** 08-12-2026
+**Versão:** 0.1.58 (correção P0 do crossfade; tag e publicação no passo de release)
+
+Corrige o contrato de ganho/timing que causava a mudança de nível intermitente após o crossfade.
+
+1. **Gate de overlap.** A sobreposição só começa quando o alvo ReplayGain da faixa seguinte está resolvido; um resultado “sem tags” resolvido também é um alvo válido. Teste: `ReplayGainReadinessTest`.
+2. **Timeout.** Se o alvo não resolver na janela, o timeout **salta a sobreposição** e usa o avanço normal — nunca há “crossfade without gain”. Teste: `ReplayGainReadinessTest`.
+3. **Alvo antigo.** O alvo do motor inativo é limpo sincronamente em cada mudança de next, antes do lookup assíncrono. Teste: `ReplayGainReadinessTest`.
+4. **Job atrasado.** O job de next gain é cancelado/invalidado no handoff, para não ser aplicado ao motor errado. Teste: `TrueCrossfadeTest`.
+5. **Handoff.** `applyReplayGain` deixa de reaplicar o ganho à faixa já audível; um alvo em cache (incluindo “sem tags”) é aplicado sincronamente e uma transição automática sem alvo resolvido aplica ganho neutro. Teste: `TrueCrossfadeTest`.
+6. **Becoming-noisy.** O handler é transferido para o motor de entrada no handoff. Teste: `TrueCrossfadeTest`.
+7. **Diagnóstico.** `AudioEffects`/`MLibCrossfade` registam motor A/B, sessão, alvo, ganho aplicado, volumes e foco/noisy.
+8. **CF-08.** `cancel()` durante HANDOFF colapsa a máquina para IDLE. Teste: `TrueCrossfadeTest`.
+9. **P1 não incluído.** A normalização de loudness medida (EBU R128/BS.1770, LUFS, true peak, limiter) **não** está nesta versão; mantém-se a leitura opcional de tags ReplayGain locais em MP3/FLAC.
+10. **Validação.** 52 testes de servidor + 355 desktop e baseline Android em CI; validação de áudio em dispositivo (loader lento, job atrasado, nível no handoff, becoming-noisy, BT/duck, Android Auto/DHU) continua pendente.
+
+Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/CROSSFADE-NORMALIZATION-AUDIT.md`](docs/mlib/CROSSFADE-NORMALIZATION-AUDIT.md).
