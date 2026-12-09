@@ -1,7 +1,7 @@
 # MLib — validação em dispositivo e Android Auto (0.1.60)
 
 **Data:** 09-12-2026
-**Versão:** 0.1.60 (versionCode 1060), tag `a2546fb03df99686bcd8caef36e0370591eda2b6`; publicação de docs `3f696af`.
+**Versão:** 0.1.60 (versionCode 1060), tag `v0.1.60` -> commit `a2546fb03df99686bcd8caef36e0370591eda2b6`; release publicada em 2026-12-09.
 **Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade e as regressões de metadata/serviço.
 **Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 397 de desktop = 449), mas não substitui saída de áudio física nem uma head-unit.
 

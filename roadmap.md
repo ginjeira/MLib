@@ -15,8 +15,9 @@ Verificado em **09-12-2026**.
 |---|---|
 | Última release pública | **v0.1.60** ([release](https://github.com/ginjeira/MLib/releases/tag/v0.1.60)) |
 | Versão corrente | **v0.1.60 (publicada)** (normalização de loudness medida no Android ao nível da faixa — LUFS EBU R128/BS.1770, true peak, alvo -16 LUFS e teto -1 dBTP por omissão, pré-amplificação, modos Desligado/Tags ReplayGain/Loudness medida com fallback para ReplayGain; análise em segundo plano de ficheiros locais/offline com progresso/cancelamento, sem alterar ficheiros, cache schema 16; formatos MP3/FLAC/M4A/MP4/OGG Vorbis/Opus/WAV a 44,1/48 kHz, mono/estéreo/5.1; durações de crossfade até 60 s mantidas; **sem ganho de álbum, sem limiter dinâmico, percurso medido apenas Android e só ficheiros locais, validação em dispositivo/Android Auto pendente**) |
-| Versão anterior consolidada | **v0.1.43** (baseline histórico da consolidação RC0–RC6; tag local). A release pública mais recente é **v0.1.60**. |
-| Tags `v0.1.43`–`v0.1.60` | **Publicadas** com builds e assets em GitHub Releases; o SHA-256 canónico de cada uma é o respetivo `SHA256SUMS.txt` (não duplicado aqui) |
+| Versão anterior | **v0.1.59** (crossfade até 60 s). |
+| Baseline de consolidação RC0–RC6 (histórico) | **v0.1.43** (tag local/histórica; ver log de release). |
+| Tags `v0.1.44`–`v0.1.60` | **Publicadas** com builds e assets em GitHub Releases; a tag `v0.1.43` é local/histórica e **não foi publicada**. O SHA-256 canónico de cada versão publicada é o respetivo `SHA256SUMS.txt` (não duplicado aqui) |
 | Tag `v0.1.27` | **Criada** (`fda3eb0`); build `45039489724` |
 | Tag `v0.1.28` | **Criada** (`6ccff1b`); build `45043559683` |
 | Tag `v0.1.29` | **Criada** (`b8c5162`); build `45047965275` |
@@ -134,7 +135,7 @@ Verificado em **09-12-2026**.
 - `mlib-0.1.27-x86_64.apk` — `6e388daf030e6fa4969666644a95d4d166226dcc51a00ab90597f192c141a7d9`
 - `SHA256SUMS.txt` — `4eb98fb62b4c4d4b80059abcfca9d96b5d936d3a22ba43ee9d09c258a14ab4ae`
 
-> A partir da **0.1.43**, o SHA-256 canónico é o `SHA256SUMS.txt` de cada release em GitHub Releases; não se duplicam aqui todos os hashes. A lista acima é histórica e termina na 0.1.42.
+> A partir da **0.1.44** (primeira release publicada depois da 0.1.42; a 0.1.43 foi apenas uma consolidação local/histórica), o SHA-256 canónico é o `SHA256SUMS.txt` de cada release em GitHub Releases; não se duplicam aqui todos os hashes. A lista acima é histórica e termina na 0.1.42.
 
 **Conteúdo por versão:**
 
