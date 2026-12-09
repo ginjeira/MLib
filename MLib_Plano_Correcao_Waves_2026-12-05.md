@@ -574,3 +574,27 @@ Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/CROSSF
 5. **Validação.** Suites de servidor e desktop verdes; baseline Android em CI. A validação de áudio em dispositivo, incluindo Android Auto/DHU, continua pendente.
 
 Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/CROSSFADE-VISIBILITY.md`](docs/mlib/CROSSFADE-VISIBILITY.md).
+
+---
+
+## 25. Pós-verificação 0.1.60 — normalização de loudness medida (P1, track-level)
+
+**Data:** 09-12-2026
+**Versão:** 0.1.60 (normalização de loudness medida ao nível da faixa no Android; tag e publicação no passo de release)
+
+Implementa a P1 de normalização de loudness **medida** ao nível da faixa, mantendo as tags
+ReplayGain como fallback. Não fecha os itens de álbum, limiter dinâmico, desktop, remoto ou
+validação em dispositivo.
+
+1. **Medidor.** `Loudness.kt` implementa LUFS integrado EBU R128 / ITU-R BS.1770 (K-weighting, blocos de 400 ms/100 ms, gating absoluto -70 LUFS e relativo -10 LU) e true peak a 4x; aceita 44,1/48 kHz e 1/2/6 canais. Teste: `LoudnessMeterTest`.
+2. **Política de ganho.** `LoudnessPolicy.kt` calcula `min(alvo+preamp-LUFS, teto-truePeak)` com clamp `[-30, +12] dB`; sem true peak válido não há boost; modo medido recua para ReplayGain. Teste: `LoudnessPolicyTest`.
+3. **Cache/schema 16.** `Library.kt` cria `loudness_tracks`, `loudness_links` e `loudness_albums`; `LoudnessStore.kt` invalida por tamanho/mtime e `analysis_version`. Teste: `LoudnessStoreTest`.
+4. **Decoder Android.** `AndroidLoudness.kt` descodifica MP3/FLAC/M4A/MP4/OGG Vorbis/Opus e WAV raw via `MediaExtractor`/`MediaCodec`; layouts não suportados devolvem `null`.
+5. **Job em segundo plano.** `LoudnessService.kt`/`LoudnessJob.kt` correm a análise num serviço em foreground `dataSync` com progresso/cancelamento; só mede e guarda, nunca altera ficheiros. Teste: `LoudnessJobSelectionTest`.
+6. **Reprodução.** `PlaybackGainResolver.kt`, `PlaybackQueue.kt` e `AudioEffects.kt` aplicam ganho positivo via `LoudnessEnhancer` e negativo pelo volume do motor, com fallback ReplayGain. Testes: `PlaybackGainResolverTest`, `ReplayGainReadinessTest`.
+7. **Definições.** `SettingsSheet.kt` expõe Desligado / Tags ReplayGain / Loudness medida, alvo -16 LUFS (-14/-16/-18/-23), teto -1 dBTP (-1/-2/-3/-4/-6), preamp e a tarefa de análise.
+8. **Crossfade.** As durações até 60 s da 0.1.59 mantêm-se.
+9. **Limitações.** Apenas ao nível da faixa (**sem ganho de álbum**), **sem limiter dinâmico** além do teto estático de true peak, **percurso medido apenas Android e só ficheiros locais** (sem ganho medido no desktop, sem análise remota/streaming) e **validação em dispositivo/Android Auto pendente**.
+10. **Validação.** 52 testes de servidor + 397 desktop; baseline Android em CI. Validação de áudio em dispositivo continua pendente.
+
+Detalhe em [`docs/mlib/LOUDNESS-NORMALIZATION.md`](docs/mlib/LOUDNESS-NORMALIZATION.md) e [`docs/mlib/CROSSFADE-NORMALIZATION-AUDIT.md`](docs/mlib/CROSSFADE-NORMALIZATION-AUDIT.md).

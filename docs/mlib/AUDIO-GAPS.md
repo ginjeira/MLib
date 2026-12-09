@@ -1,6 +1,6 @@
 # MLib — Áudio: estado atual e pontos por fechar
 
-**Data:** 07-12-2026 (atualizado com a 0.1.50)
+**Data:** 07-12-2026 (atualizado com a 0.1.50 e normalização de loudness medida P1 ao nível da faixa na 0.1.60)
 **Âmbito:** reprodução Android/shared, downloads/streaming, player desktop e servidor.
 **Método:** revisão estática do código + roadmap/verificação; sem dispositivo, sem saída de áudio física.
 
@@ -17,7 +17,7 @@ Faltam, por ordem de valor:
 1. **Retoma de fila/posição entre dispositivos** (CloudSync).
 2. **Fila editável completa** (tocar a seguir na UI, reordenar para baixo/drag, remover com Desfazer).
 3. **Sleep timer avançado** (fade-out, terminar faixa atual, duração personalizada, persistência).
-4. ~~**Qualidade de reprodução**~~ — equalizador, normalização/ReplayGain, crossfade verdadeiro e visibilidade compacta implementados (**0.1.46**, crossfade sobreposto em **0.1.47**, consolidação em **0.1.49**, ganho de entrada em **0.1.50**). **Gapless** continua pendente, assim como a validação de áudio em dispositivo do crossfade verdadeiro e da metadata no Android Auto/DHU.
+4. ~~**Qualidade de reprodução**~~ — equalizador, normalização (ReplayGain e, desde a 0.1.60, loudness **medida** ao nível da faixa no Android), crossfade verdadeiro e visibilidade compacta implementados (**0.1.46**, crossfade sobreposto em **0.1.47**, consolidação em **0.1.49**, ganho de entrada em **0.1.50**, loudness medida em **0.1.60**). **Gapless** continua pendente, assim como o ganho de álbum, o limiter dinâmico, o ganho medido no desktop, a análise remota/streaming e a validação de áudio em dispositivo do crossfade verdadeiro e da metadata no Android Auto/DHU.
 5. **Ecossistema**: widgets/quick settings, letras, LAN/handoff, servidor Wave 2 e packaging desktop.
 6. **Validação em dispositivo**: áudio físico, Bluetooth/headset, head-unit Android Auto, drivers desktop.
 
@@ -42,7 +42,7 @@ Faltam, por ordem de valor:
 | Player desktop (mpv) | Implementado (dev) | `MpvPlayer.kt:127-176`; volume/pitch/seek; packaging desativado |
 | Erros de formato | Implementado | `PlaybackQueue.kt:234-238` (unsupported/exceeds capabilities) |
 | Equalizador com presets/reset | Implementado (0.1.46) | `AudioQuality.kt`; `AndroidPlayer.kt:setEqualizer`; `MpvPlayer.kt:setEqualizer`; `SettingsSheet.kt` (`audio_quality`); `AudioQualityTest` |
-| Normalização / ReplayGain | Implementado (0.1.46) | `ReplayGain.kt`; `AndroidPlayer.kt:setNormalization/setTrackReplayGain`; `MpvPlayer.kt:setNormalization`; `ReplayGainTest` |
+| Normalização de volume | Implementado (ReplayGain 0.1.46; loudness medida track-level 0.1.60) | `Loudness.kt`/`LoudnessPolicy.kt`/`LoudnessStore.kt`; `AndroidLoudness.kt`; `LoudnessService.kt`; `PlaybackGainResolver.kt`; `ReplayGain.kt`; `AndroidPlayer.setNormalization/setTrackReplayGain`; `MpvPlayer.setNormalization`; `LoudnessMeterTest`; `LoudnessPolicyTest`; `LoudnessStoreTest`; `ReplayGainTest` |
 | Crossfade verdadeiro (sobreposição) | Implementado (Android, 0.1.47; consolidado 0.1.49; ganho 0.1.50) | `CrossfadePlayer.kt`; `AudioEffects.kt`; `Crossfade.kt` (`TrueCrossfadeMachine`); `PlaybackService.kt`; `PlaybackQueue.kt`; `SettingsSheet.kt` (`crossfade_seconds`); `CrossfadeTest`; `TrueCrossfadeTest` |
 | Visibilidade do crossfade (compacta) | Implementado (0.1.48; consolidado 0.1.49) | `CrossfadeUiState.kt`; `CrossfadeUi.kt`; `CrossfadeMetadata.kt`; `CrossfadeArtwork.kt`; `PlayerScreen.kt`; `SpotygramUI.kt`; `SettingsSheet.kt`; `PlaybackService.kt`; `CrossfadeUiStateTest` |
 
@@ -85,10 +85,10 @@ Faltam, por ordem de valor:
 - **Pendente:** validar áudio em dispositivo (saída física, Bluetooth/headset, Android Auto, latência/handoff) e a metadata/artwork no Auto (DHU/head-unit). No desktop a sobreposição continua indisponível (dois motores ou `AudioProcessor`).
 - **Esforço restante:** M (validação e decisão de default).
 
-#### F. Normalização de volume / ReplayGain — **implementado**
-- **Estado:** **implementado** na 0.1.46. `ReplayGain.kt` lê ID3v2 (MP3) e Vorbis comment (FLAC), limita pelo pico e aplica pré-amplificação; Android usa `LoudnessEnhancer`, desktop usa `replaygain`/`replaygain-preamp`/`replaygain-clip` do mpv.
-- **Evidência:** `ReplayGain.kt`; `AndroidPlayer.setNormalization/setTrackReplayGain`; `MpvPlayer.setNormalization`; teste `ReplayGainTest`.
-- **Limite:** MP4/M4A e OGG não são suportados e devolvem `null`.
+#### F. Normalização de volume — **implementado (ReplayGain + loudness medida track-level)**
+- **Estado:** **ReplayGain implementado** na 0.1.46 (`ReplayGain.kt` lê ID3v2/FLAC, limita pelo pico e aplica pré-amplificação; Android usa `LoudnessEnhancer`, desktop usa `replaygain`/`replaygain-preamp`/`replaygain-clip` do mpv). Desde a **0.1.60**, o Android tem também **loudness medida** ao nível da faixa: EBU R128/BS.1770 LUFS + true peak, alvo -16 LUFS e teto -1 dBTP por omissão, preamp, ganho positivo via `LoudnessEnhancer` e negativo via volume do motor, com fallback para ReplayGain. A análise corre em segundo plano sobre ficheiros locais/offline e usa cache schema 16.
+- **Evidência:** `Loudness.kt`; `LoudnessPolicy.kt`; `LoudnessStore.kt`; `AndroidLoudness.kt`; `LoudnessService.kt`; `LoudnessJob.kt`; `PlaybackGainResolver.kt`; `ReplayGain.kt`; `AndroidPlayer.setNormalization/setTrackReplayGain`; `AudioEffects.kt`; `MpvPlayer.setNormalization`; testes `LoudnessMeterTest`, `LoudnessPolicyTest`, `LoudnessStoreTest`, `LoudnessJobSelectionTest`, `PlaybackGainResolverTest`, `ReplayGainTest`.
+- **Limites:** tags ReplayGain continuam limitadas a MP3/FLAC; o modo medido cobre MP3/FLAC/M4A/MP4/OGG Vorbis/Opus/WAV a 44,1/48 kHz, mono/estéreo/5.1, mas **só Android e só ficheiros locais**; sem ganho de álbum, sem limiter dinâmico, sem ganho medido no desktop e sem análise remota/streaming. Ver `LOUDNESS-NORMALIZATION.md`.
 
 #### G. Equalizador — **implementado**
 - **Estado:** **implementado** na 0.1.46. Presets `OFF/FLAT/ROCK/POP/JAZZ/BASS/VOCAL` e reposição; Android `android.media.audiofx.Equalizer`, desktop filtro `equalizer` no `af` do mpv.
@@ -124,7 +124,7 @@ Faltam, por ordem de valor:
 1. **P1.A** retoma de fila/posição (maior valor multi-dispositivo).
 2. **P1.B** fila editável (UI + `move` + Desfazer).
 3. **P1.C** sleep timer avançado (pequeno, alto valor noturno).
-4. **P2.D** gapless (verificar/garantir). **P2.E** crossfade verdadeiro consolidado na 0.1.49 (Android, duração como único controlo, sem fade), com ganho de entrada e handoff idempotente na 0.1.50, e visibilidade compacta; falta validação em dispositivo/Auto (DHU). Equalizador e ReplayGain já implementados na 0.1.46.
+4. **P2.D** gapless (verificar/garantir). **P2.E** crossfade verdadeiro consolidado na 0.1.49 (Android, duração como único controlo, sem fade), com ganho de entrada e handoff idempotente na 0.1.50, visibilidade compacta e durações até 60 s na 0.1.59; falta validação em dispositivo/Auto (DHU). Equalizador e ReplayGain já implementados na 0.1.46; a normalização de loudness medida track-level entrou na 0.1.60 (Android/local), faltando álbum, limiter dinâmico, desktop, remoto/streaming e validação em dispositivo.
 5. **P3** widgets, letras, LAN, servidor Wave 2, desktop packaging.
 6. **Matriz de validação** em paralelo com cada entrega.
 

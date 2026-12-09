@@ -1,8 +1,8 @@
 # MLib — Qualidade de reprodução: plano de áudio
 
-**Data:** 07-12-2026 (atualizado com a 0.1.50 e durações até 60 s na 0.1.59)
+**Data:** 07-12-2026 (atualizado com a 0.1.50, durações até 60 s na 0.1.59 e normalização de loudness medida P1 ao nível da faixa na 0.1.60)
 **Âmbito:** definições partilhadas, equalizador local (Android e desktop), normalização
-(ReplayGain) e crossfade. Sem alterações ao formato de sync.
+(medida no Android e ReplayGain por tags) e crossfade. Sem alterações ao formato de sync.
 
 > Este documento complementa `docs/mlib/AUDIO-GAPS.md`. O equalizador, a normalização
 > (ReplayGain) e o crossfade verdadeiro (Android) estão implementados. O crossfade foi
@@ -23,16 +23,19 @@
 |---|---|---|
 | **5** | Crossfade verdadeiro (sobreposição) | **IMPLEMENTADO**: Android, dois motores, duração Off/2/4/6/8/12/15/20/30/45/60 s; sem fade simples |
 | **5a** | Visibilidade do crossfade | **IMPLEMENTADO** (compacta, 0.1.49); validação Android Auto/DHU pendente |
-| **6** | Normalização de volume / ReplayGain | **IMPLEMENTADO** |
+| **6** | Normalização de volume | **IMPLEMENTADO**: medido no Android (0.1.60) ao nível da faixa, com ReplayGain como fallback; desktop usa ReplayGain |
 | **7** | Equalizador com presets e reset | **IMPLEMENTADO** |
 
-Limites registados nesta entrega: o parser cobre ID3v2 (MP3) e Vorbis comment (FLAC) e **não
-suporta MP4/OGG**; o ganho é limitado pelo pico para evitar clipping; **repeat-one não faz
+Limites registados nesta entrega: o parser de tags cobre ID3v2 (MP3) e Vorbis comment (FLAC) e
+**não suporta MP4/OGG**; essa limitação aplica-se ao **fallback ReplayGain**, não ao modo medido,
+que descodifica MP3/FLAC/M4A/MP4/OGG Vorbis/Opus/WAV a 44,1/48 kHz. O **ganho medido é apenas
+Android e só para ficheiros locais** (sem ganho medido no desktop, sem análise remota/streaming),
+é **ao nível da faixa** (sem ganho de álbum) e **não tem limiter dinâmico** além do teto estático
+de true peak; a validação em dispositivo/Android Auto continua pendente. **repeat-one não faz
 crossfade**; todas as definições são **locais por dispositivo** (fora de `LibrarySync.settings`);
-o crossfade verdadeiro é **Android-only** e ainda **não foi validado com áudio em
-dispositivo**. A metadata de visibilidade é publicada no início da sobreposição e limpa no
-handoff; superfícies que ignoram atualizações de metadata a meio da reprodução podem não
-acompanhar o progresso, e o Android Auto carece de validação em DHU/head-unit.
+o crossfade verdadeiro é **Android-only**. A metadata de visibilidade é publicada no início da
+sobreposição e limpa no handoff; superfícies que ignoram atualizações de metadata a meio da
+reprodução podem não acompanhar o progresso, e o Android Auto carece de validação em DHU/head-unit.
 
 
 ---
@@ -201,10 +204,12 @@ dispositivo.
 ### 3.6 Interface
 
 `SettingsSheet.kt`, secção **“Qualidade de reprodução”**: além da linha do equalizador,
-tem um interruptor “Normalização de volume” e uma linha “Pré-amplificação” que abre um
-diálogo numérico de `-12` a `+12 dB` (passos de `0.5 dB`). O valor é validado antes de
-gravar. As strings EN/PT têm as mesmas chaves e placeholders. A linha do equalizador
-mantém-se.
+tem um seletor de **modo de normalização** (Desligado / Tags ReplayGain / Loudness medida), as
+linhas **Alvo de loudness** (-16 LUFS por omissão; -14/-16/-18/-23) e **Teto de true peak**
+(-1 dBTP por omissão; -1/-2/-3/-4/-6) no modo medido, uma linha **Pré-amplificação** que abre
+um diálogo numérico de `-12` a `+12 dB` (passos de `0.5 dB`) e, no Android, a tarefa
+**Análise de loudness**. O valor da pré-amplificação é validado antes de gravar. As strings
+EN/PT têm as mesmas chaves e placeholders. A linha do equalizador mantém-se.
 
 ### 3.7 Chaves de definições
 
@@ -212,6 +217,28 @@ mantém-se.
 |---|---|---|---|
 | `normalize_volume` | boolean | local | Omissão `false`; fora de `LibrarySync.settings`. |
 | `normalize_preamp_db` | float | local | Omissão `0`; limitado a `-12..+12`; fora de `LibrarySync.settings`. |
+| `loudness_mode` | string | local | `OFF` (omissão), `REPLAYGAIN` ou `MEASURED`; fora de `LibrarySync.settings`. |
+| `loudness_target_lufs` | float | local | Omissão `-16`; opções -14/-16/-18/-23. |
+| `loudness_ceiling_dbtp` | float | local | Omissão `-1`; opções -1/-2/-3/-4/-6. |
+
+### 3.8 Normalização de loudness medida (P1, Android, 0.1.60)
+
+O modo **Loudness medida** acrescenta uma análise real por faixa a partir dos ficheiros locais:
+
+- **Medidor** (`Loudness.kt`): LUFS integrado **EBU R128 / ITU-R BS.1770** com K-weighting,
+  blocos de 400 ms/hops de 100 ms, gating absoluto (-70 LUFS) e relativo (-10 LU), e **true
+  peak** a 4x. Aceita 44,1/48 kHz e 1/2/6 canais; outros layouts devolvem `null`.
+- **Ganho** (`LoudnessPolicy.kt`): `min(alvo + preamp − LUFS, teto − truePeak)`, clamp
+  `[-30, +12] dB`; sem true peak válido não há boost; o modo medido recua para ReplayGain.
+- **Aplicação** (`AudioEffects.kt`): ganho positivo via `LoudnessEnhancer`; ganho negativo via
+  volume do motor; o desktop continua a usar ReplayGain do mpv.
+- **Cache** (`LoudnessStore.kt`, schema 16): `loudness_tracks`/`loudness_links`;
+  invalidado por tamanho/mtime e `analysis_version`; a análise **nunca** altera o ficheiro.
+- **Job** (`LoudnessService.kt`): serviço em foreground `dataSync` com progresso/cancelamento
+  sobre ficheiros locais/offline.
+- **Limitações:** track-level (sem ganho de álbum), sem limiter dinâmico além do teto estático,
+  Android-only, ficheiros locais apenas e validação em dispositivo pendente. Detalhe em
+  [`LOUDNESS-NORMALIZATION.md`](LOUDNESS-NORMALIZATION.md).
 
 ---
 

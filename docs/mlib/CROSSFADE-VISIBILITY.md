@@ -1,7 +1,7 @@
 # Crossfade — visibilidade e configuração consolidadas
 
 **Data:** 07-12-2026
-**Estado:** consolidado em 0.1.49 e com ganho de entrada corrigido em 0.1.50; durações alargadas até 60 s em 0.1.59; validação de Android Auto/DHU pendente.
+**Estado:** consolidado em 0.1.49 e com ganho de entrada corrigido em 0.1.50; durações alargadas até 60 s em 0.1.59; ganho medido (track-level, Android) disponível a partir de 0.1.60; validação de Android Auto/DHU pendente.
 **Contexto:** o crossfade verdadeiro (dois motores, sobreposição) é o comportamento normal no
 Android. A duração é a única definição e o fade simples foi removido.
 
@@ -15,6 +15,7 @@ Android. A duração é a única definição e o fade simples foi removido.
 | **2** | Subtítulo `Crossfade: A → B` e arte gerada com badge `XF` na notificação e Android Auto; atualização no início e limpeza no handoff/cancelamento; logs `MLibCrossfade` | **IMPLEMENTADO**; validação Auto/DHU pendente |
 | **Configuração** | Duração `Off/2/4/6/8/12/15/20/30/45/60 s` como único controlo; sem `true_crossfade` e sem fade | **IMPLEMENTADO** |
 | **Ganho (0.1.50)** | ReplayGain da faixa de entrada aplicado ao motor B antes da sobreposição; reaplicação idempotente do `LoudnessEnhancer` no handoff | **IMPLEMENTADO**; validação em dispositivo/Auto pendente |
+| **Ganho medido (0.1.60)** | O mesmo contrato de ganho passa a usar a loudness medida (track-level, Android/local) quando o modo é Medido, com fallback ReplayGain; positivo via `LoudnessEnhancer`, negativo via volume do motor | **IMPLEMENTADO**; validação em dispositivo/Auto pendente |
 
 **Limite conhecido:** o resumo de metadata é publicado **no início da sobreposição** e limpo
 no handoff. Superfícies que ignoram atualizações de metadata a meio da reprodução podem
@@ -84,7 +85,7 @@ Chip compacto:
 
 ### 3.4 Definições → Qualidade de reprodução
 
-- Linha “Crossfade” com `Off` ou `N s` e diálogo com `Desligado / 2 / 4 / 6 / 8 / 12 s`.
+- Linha “Crossfade” com `Off` ou `N s` e diálogo com `Desligado / 2 / 4 / 6 / 8 / 12 / 15 / 20 / 30 / 45 / 60 s`.
 - Ajuda: sobrepõe o fim de uma faixa com o início da seguinte; Off desliga.
 - Sem toggle adicional, sem modo efetivo e sem envelope.
 - No desktop a linha aparece como **“Android only”**.

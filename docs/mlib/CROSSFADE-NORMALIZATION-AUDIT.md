@@ -6,9 +6,14 @@
 **Natureza:** auditoria técnica. Não implementa correções.
 
 > **Estado na 0.1.58 (08-12-2026):** o **P0** — contrato de ganho/timing do crossfade — foi
-> **IMPLEMENTADO** na 0.1.58. A **normalização de loudness (P1) NÃO está incluída** e continua
-> pendente; a validação de áudio em dispositivo e Android Auto também continua pendente.
-> Ver a secção 9 para o que ficou feito e o que falta.
+> **IMPLEMENTADO** na 0.1.58 e **publicado** na v0.1.59. A **normalização de loudness (P1) não
+> estava incluída** nessa versão.
+>
+> **Estado na 0.1.60 (09-12-2026):** a **P1 ao nível da faixa** está **implementada** no Android
+> (EBU R128/BS.1770 LUFS, true peak, alvo/teto/preamp, modos Off/ReplayGain/Medido, análise em
+> segundo plano e cache schema 16). Continuam **pendentes**: ganho de **álbum**, **limiter
+> dinâmico** além do teto estático de true peak, **ganho medido no desktop**, análise
+> **remota/streaming** e **validação em dispositivo/Android Auto**. Ver a secção 10.
 
 ---
 
@@ -229,3 +234,46 @@ O ponto 1 do `LMGL.md` está correto, mas **são dois problemas separados**:
   e sem mudança de nível no handoff; loader lento (>750 ms); job atrasado; becoming-noisy
   (desligar auscultadores); BT/duck; Android Auto/DHU.
 - Encerrar NR-06 (instrumentation Android) e os restantes achados NR-01..NR-08.
+
+---
+
+## 10. Estado após a 0.1.60 (09-12-2026)
+
+**P1 — normalização de loudness medida: IMPLEMENTADA ao nível da faixa no Android.**
+
+- **Análise:** EBU R128 / ITU-R BS.1770 integrated LUFS com K-weighting, blocos de 400 ms e hops
+  de 100 ms, gating absoluto (-70 LUFS) e relativo (-10 LU), mais true peak a 4x. Aceita
+  44,1/48 kHz e 1/2/6 canais; outros layouts devolvem `null`.
+- **Ganho/target:** alvo por omissão -16 LUFS (opções -14/-16/-18/-23); teto de true peak por
+  omissão -1 dBTP (opções -1/-2/-3/-4/-6); preamp configurável. Fórmula
+  `min(alvo+preamp-LUFS, teto-truePeak)`, clamp `[-30, +12] dB`.
+- **Aplicação:** ganho positivo via `LoudnessEnhancer`; ganho negativo via volume do motor
+  (não depende de boost negativo do OEM); desktop mantém o caminho ReplayGain do mpv.
+- **Modos/fallback:** Off / Tags ReplayGain / Loudness medida; uma medição em falta recua para
+  as tags ReplayGain.
+- **Armazenamento:** cache schema 16 (`loudness_tracks`/`loudness_links`/`loudness_albums`),
+  invalidada por tamanho/mtime e `analysis_version`; a análise **nunca** altera o ficheiro.
+- **Formatos:** MP3/FLAC/M4A/MP4/OGG Vorbis/Opus/WAV raw, 44,1/48 kHz, mono/estéreo/5.1.
+- **Job:** serviço em foreground (`dataSync`) com progresso/cancelamento.
+- **UI:** Definições expõem modo, alvo, teto, preamp e a tarefa de análise.
+
+**Relação com os achados NR (histórico acima mantém-se correto para a 0.1.57):**
+
+| Achado | Estado atual |
+|---|---|
+| NR-01 "não é normalização, é ReplayGain" | **Endereçado ao nível da faixa** no Android (0.1.60); a afirmação continua histórica para a 0.1.57. |
+| NR-02 cobertura de tags estreita | Parcialmente mitigado pelo modo medido; o parser de tags em si continua limitado a ID3v2/FLAC. |
+| NR-03 streaming/cache sem normalização | **Continua**: medição cobre apenas ficheiros locais/offline; sem análise remota/streaming. |
+| NR-04 `LoudnessEnhancer`/ganho negativo | **Mitigado no código**: negativo usa volume do motor; validação OEM continua pendente. |
+| NR-05 sem true peak/limiter | true peak e teto estático **implementados**; **limiter dinâmico continua ausente**. |
+| NR-06 sem instrumentation Android | **Continua pendente**. |
+| NR-07 UI promete mais do que faz | Mitigado: UI distingue Off / ReplayGain / Medido e anota "Android only". |
+| NR-08 M2 não fornece loudness | Inalterado (pipelines independentes). |
+
+**Continua por fazer (não incluído na 0.1.60):**
+
+- **Ganho de álbum** (a tabela `loudness_albums` existe, mas não há cálculo/UI por álbum).
+- **Limiter dinâmico / true-peak** para além do teto estático.
+- **Ganho medido no desktop** e análise **remota/streaming**.
+- **Validação em dispositivo/Android Auto** (LUFS/true peak medidos, ganho aplicado, Bluetooth,
+  DHU/head-unit) e encerramento de NR-06.
