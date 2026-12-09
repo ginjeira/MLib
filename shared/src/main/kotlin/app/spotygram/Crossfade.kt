@@ -9,7 +9,7 @@ import kotlin.math.sin
  * engines; the Android composite owns them. Desktop does not support the feature and leaves the
  * normal track transition untouched.
  */
-val ALLOWED_CROSSFADE_SECONDS: List<Int> = listOf(0, 2, 4, 6, 8, 12)
+val ALLOWED_CROSSFADE_SECONDS: List<Int> = listOf(0, 2, 4, 6, 8, 12, 15, 20, 30, 45, 60)
 
 /** Smallest tick used by the composite while applying the overlap envelope. */
 const val CROSSFADE_STEP_MS = 50L

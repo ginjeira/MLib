@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026; Centro de Metadados nas Definições 0.1.57: 08-12-2026; correção P0 do crossfade 0.1.58: 08-12-2026)
-**Versão:** 1.13 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56 + Centro de Metadados nas Definições 0.1.57 + correção P0 do contrato de ganho do crossfade 0.1.58)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026; Centro de Metadados nas Definições 0.1.57: 08-12-2026; correção P0 do crossfade 0.1.58: 08-12-2026; crossfade até 60 s 0.1.59: 09-12-2026)
+**Versão:** 1.13 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56 + Centro de Metadados nas Definições 0.1.57 + correção P0 do contrato de ganho do crossfade 0.1.58 + crossfade até 60 s 0.1.59)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -321,7 +321,7 @@ Achados de inset inferior descobertos na auditoria de UI (`docs/mlib/UI-INSET-AU
 
 | ID | Área | Estado | Evidência (file:line) | Teste | Notas |
 |---|---|---|---|---|---|
-| CFV-03 | Crossfade — configuração | IMPLEMENTADO | `SpotygramApp.kt` (`crossfadeSeconds`); `SettingsSheet.kt`; `PlaybackService.kt` | `CrossfadeTest`; `CrossfadeUiStateTest` | `crossfade_seconds` (Off/2/4/6/8/12) é a única definição. `true_crossfade` foi removida das preferências, strings, UI e testes. O composto é o motor Android por omissão; a duração é lida em execução. |
+| CFV-03 | Crossfade — configuração | IMPLEMENTADO | `SpotygramApp.kt` (`crossfadeSeconds`); `SettingsSheet.kt`; `PlaybackService.kt` | `CrossfadeTest`; `CrossfadeUiStateTest` | `crossfade_seconds` (Off/2/4/6/8/12/15/20/30/45/60) é a única definição. `true_crossfade` foi removida das preferências, strings, UI e testes. O composto é o motor Android por omissão; a duração é lida em execução. |
 | CFV-04 | Crossfade — fade fallback | REMOVIDO | `Crossfade.kt`; `PlaybackQueue.kt`; `CrossfadePlayer.kt`; `AndroidPlayer.kt`; `MpvPlayer.kt` | `CrossfadeTest`; `TrueCrossfadeTest` | Removidos `CrossfadePhase.FALLBACK`, `simpleFadeGains`, `fadeFactor`, `fadeOutDelayMs`, `shouldFadeTransition`, `setFade`/`setCrossfade` e o volume `base * fade`. Sem segundo motor, a transição é normal; se o composto falhar, usa-se um motor único sem fade. |
 | CFV-05 | Crossfade — UI compacta | IMPLEMENTADO | `CrossfadeUi.kt`; `PlayerScreen.kt`; `SpotygramUI.kt`; `CrossfadeMetadata.kt`; `CrossfadeArtwork.kt` | `CrossfadeUiStateTest` | O player completo mostra XF + “Crossfade · N s” e opcionalmente `A → B`; sem barras/timeline/ganhos. Mini-player e fila mantêm XF/entrada/saída. Notificação/Auto mantêm `Crossfade: A → B` e badge XF. |
 | CFV-06 | Crossfade — validação | PENDENTE | — | — | Falta validar áudio em dispositivo e metadata/artwork em Android Auto/DHU. |
@@ -510,3 +510,24 @@ muda. Ver [`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).
 **Limites:** a correção garante o contrato de ganho/timing no código, mas o nível final depende do
 `LoudnessEnhancer` de cada OEM, que só se valida em dispositivo. Ver
 [`CROSSFADE-NORMALIZATION-AUDIT.md`](CROSSFADE-NORMALIZATION-AUDIT.md).
+
+---
+
+## Crossfade — durações até 60 s (0.1.59)
+
+**Data:** 09-12-2026.
+
+> **Natureza:** extensão da lista de durações do crossfade Android; **não** é normalização de
+> loudness. A **P1 (normalização medida) NÃO está incluída** e a validação de áudio em
+> dispositivo/Android Auto continua pendente.
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| CFX-01 | Durações permitidas | IMPLEMENTADO | `Crossfade.kt` (`ALLOWED_CROSSFADE_SECONDS`) | `CrossfadeTest` | Lista passa a `0, 2, 4, 6, 8, 12, 15, 20, 30, 45, 60`; normalização para o valor mais próximo inalterada. |
+| CFX-02 | Diálogo rolável | IMPLEMENTADO | `SettingsSheet.kt` (`heightIn(max = 420.dp).verticalScroll(...)`) | baseline Android | As 11 opções continuam alcançáveis em ecrãs pequenos. |
+| CFX-03 | Faixas curtas | IMPLEMENTADO | `Crossfade.kt` (`trueCrossfadeFadeMs`, `crossfadeDelayMs`) | `CrossfadeTest`; `TrueCrossfadeTest` | A sobreposição é encurtada ao tempo restante e saltada quando não há espaço. |
+| CFX-04 | Normalização (P1) | **NÃO INCLUÍDO** | — | — | Continua a ser ReplayGain por tags locais em MP3/FLAC; sem LUFS/true peak/limiter. |
+| CFX-05 | Validação | PENDENTE (dispositivo) | — | suites server/desktop; baseline Android | Falta validar áudio em dispositivo e Android Auto/DHU. |
+
+**Limites:** a lista e o scroll são a única mudança desta versão; o contrato de ganho/timing da
+0.1.58 e a normalização para o valor mais próximo mantêm-se.

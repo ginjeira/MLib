@@ -1,7 +1,7 @@
 # Crossfade — visibilidade e configuração consolidadas
 
 **Data:** 07-12-2026
-**Estado:** consolidado em 0.1.49 e com ganho de entrada corrigido em 0.1.50; validação de Android Auto/DHU pendente.
+**Estado:** consolidado em 0.1.49 e com ganho de entrada corrigido em 0.1.50; durações alargadas até 60 s em 0.1.59; validação de Android Auto/DHU pendente.
 **Contexto:** o crossfade verdadeiro (dois motores, sobreposição) é o comportamento normal no
 Android. A duração é a única definição e o fade simples foi removido.
 
@@ -13,7 +13,7 @@ Android. A duração é a única definição e o fade simples foi removido.
 |---|---|---|
 | **1** | `CrossfadeUiState` partilhado, chip compacto no player completo, badge no mini-player e marcadores de entrada/saída na fila | **IMPLEMENTADO** |
 | **2** | Subtítulo `Crossfade: A → B` e arte gerada com badge `XF` na notificação e Android Auto; atualização no início e limpeza no handoff/cancelamento; logs `MLibCrossfade` | **IMPLEMENTADO**; validação Auto/DHU pendente |
-| **Configuração** | Duração `Off/2/4/6/8/12 s` como único controlo; sem `true_crossfade` e sem fade | **IMPLEMENTADO** |
+| **Configuração** | Duração `Off/2/4/6/8/12/15/20/30/45/60 s` como único controlo; sem `true_crossfade` e sem fade | **IMPLEMENTADO** |
 | **Ganho (0.1.50)** | ReplayGain da faixa de entrada aplicado ao motor B antes da sobreposição; reaplicação idempotente do `LoudnessEnhancer` no handoff | **IMPLEMENTADO**; validação em dispositivo/Auto pendente |
 
 **Limite conhecido:** o resumo de metadata é publicado **no início da sobreposição** e limpo

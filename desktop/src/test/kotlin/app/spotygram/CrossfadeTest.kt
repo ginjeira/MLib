@@ -29,12 +29,33 @@ class CrossfadeTest {
         assertEquals(8, allowedCrossfadeSeconds(9))
         assertEquals(8, allowedCrossfadeSeconds(10))
         assertEquals(12, allowedCrossfadeSeconds(11))
-        assertEquals(12, allowedCrossfadeSeconds(999))
+        assertEquals(60, allowedCrossfadeSeconds(999))
+    }
+
+    @Test
+    fun boundaryValuesAroundExtendedDurations() {
+        assertEquals(12, allowedCrossfadeSeconds(13))
+        assertEquals(15, allowedCrossfadeSeconds(14))
+        assertEquals(15, allowedCrossfadeSeconds(15))
+        assertEquals(15, allowedCrossfadeSeconds(16))
+        assertEquals(15, allowedCrossfadeSeconds(17))
+        assertEquals(20, allowedCrossfadeSeconds(18))
+        assertEquals(20, allowedCrossfadeSeconds(19))
+        assertEquals(20, allowedCrossfadeSeconds(20))
+        assertEquals(20, allowedCrossfadeSeconds(25))
+        assertEquals(30, allowedCrossfadeSeconds(26))
+        assertEquals(30, allowedCrossfadeSeconds(37))
+        assertEquals(45, allowedCrossfadeSeconds(38))
+        assertEquals(45, allowedCrossfadeSeconds(45))
+        assertEquals(60, allowedCrossfadeSeconds(53))
+        assertEquals(60, allowedCrossfadeSeconds(60))
+        assertEquals(60, allowedCrossfadeSeconds(61))
+        assertEquals(60, allowedCrossfadeSeconds(Int.MAX_VALUE))
     }
 
     @Test
     fun normalisationIsIdempotent() {
-        (-5..20).forEach { value ->
+        (-5..70).forEach { value ->
             val once = allowedCrossfadeSeconds(value)
             assertEquals(once, allowedCrossfadeSeconds(once))
         }

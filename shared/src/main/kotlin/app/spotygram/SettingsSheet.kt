@@ -878,7 +878,9 @@ fun SettingsSheet(
             onDismissRequest = { crossfadeDialog = false },
             title = { Text(tr(R.string.crossfade)) },
             text = {
-                Column {
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                ) {
                     Text(
                         tr(R.string.crossfade_help),
                         Modifier.padding(bottom = 8.dp),

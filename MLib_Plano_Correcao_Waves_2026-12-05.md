@@ -559,3 +559,18 @@ Corrige o contrato de ganho/timing que causava a mudança de nível intermitente
 10. **Validação.** 52 testes de servidor + 355 desktop e baseline Android em CI; validação de áudio em dispositivo (loader lento, job atrasado, nível no handoff, becoming-noisy, BT/duck, Android Auto/DHU) continua pendente.
 
 Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/CROSSFADE-NORMALIZATION-AUDIT.md`](docs/mlib/CROSSFADE-NORMALIZATION-AUDIT.md).
+
+---
+
+## 24. Pós-verificação 0.1.59 — crossfade até 60 segundos
+
+**Data:** 09-12-2026
+**Versão:** 0.1.59 (extensão das durações do crossfade Android; tag e publicação no passo de release)
+
+1. **Durações.** `ALLOWED_CROSSFADE_SECONDS` passa a `0, 2, 4, 6, 8, 12, 15, 20, 30, 45, 60`; a normalização para o valor mais próximo mantém-se. Teste: `CrossfadeTest`.
+2. **Definições.** O diálogo de duração tem um limite de altura com scroll, pelo que as 11 opções continuam alcançáveis em ecrãs pequenos. Teste: baseline Android.
+3. **Faixas curtas.** Uma sobreposição longa é encurtada ao tempo restante da faixa e saltada quando não há espaço; o contrato de ganho/timing da 0.1.58 mantém-se. Testes: `CrossfadeTest`, `TrueCrossfadeTest`.
+4. **P1 não incluído.** A normalização de loudness medida continua fora desta versão; permanece a leitura opcional de tags ReplayGain locais em MP3/FLAC.
+5. **Validação.** Suites de servidor e desktop verdes; baseline Android em CI. A validação de áudio em dispositivo, incluindo Android Auto/DHU, continua pendente.
+
+Detalhe em [`docs/mlib/FINDINGS.md`](docs/mlib/FINDINGS.md) e [`docs/mlib/CROSSFADE-VISIBILITY.md`](docs/mlib/CROSSFADE-VISIBILITY.md).

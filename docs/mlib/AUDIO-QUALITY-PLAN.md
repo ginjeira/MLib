@@ -1,12 +1,12 @@
 # MLib — Qualidade de reprodução: plano de áudio
 
-**Data:** 07-12-2026 (atualizado com a 0.1.50)
+**Data:** 07-12-2026 (atualizado com a 0.1.50 e durações até 60 s na 0.1.59)
 **Âmbito:** definições partilhadas, equalizador local (Android e desktop), normalização
 (ReplayGain) e crossfade. Sem alterações ao formato de sync.
 
 > Este documento complementa `docs/mlib/AUDIO-GAPS.md`. O equalizador, a normalização
 > (ReplayGain) e o crossfade verdadeiro (Android) estão implementados. O crossfade foi
-> consolidado na 0.1.49: a **duração** (Off/2/4/6/8/12 s) é a única definição, o antigo
+> consolidado na 0.1.49: a **duração** (Off/2/4/6/8/12/15/20/30/45/60 s) é a única definição, o antigo
 > interruptor `true_crossfade` e o fade simples foram removidos, e o player composto
 > (`CrossfadePlayer`) é o motor Android por omissão. Se o composto não inicializar, a
 > reprodução continua num motor único com transição normal (sem fade). Na 0.1.50, o ReplayGain
@@ -21,7 +21,7 @@
 
 | Ponto | Funcionalidade | Estado |
 |---|---|---|
-| **5** | Crossfade verdadeiro (sobreposição) | **IMPLEMENTADO**: Android, dois motores, duração Off/2/4/6/8/12 s; sem fade simples |
+| **5** | Crossfade verdadeiro (sobreposição) | **IMPLEMENTADO**: Android, dois motores, duração Off/2/4/6/8/12/15/20/30/45/60 s; sem fade simples |
 | **5a** | Visibilidade do crossfade | **IMPLEMENTADO** (compacta, 0.1.49); validação Android Auto/DHU pendente |
 | **6** | Normalização de volume / ReplayGain | **IMPLEMENTADO** |
 | **7** | Equalizador com presets e reset | **IMPLEMENTADO** |
@@ -232,7 +232,7 @@ motor único com a transição normal.
 
 ### 4.2 Configuração
 
-- **Duração é o único controlo:** `0`, `2`, `4`, `6`, `8`, `12` segundos. `0` (omissão)
+- **Duração é o único controlo:** `0`, `2`, `4`, `6`, `8`, `12`, `15`, `20`, `30`, `45`, `60` segundos. `0` (omissão)
   desliga. Valores inválidos são normalizados para o mais próximo; negativos passam a `0`.
 - Ajuda: sobrepõe o fim de uma faixa com o início da seguinte; Off desliga.
 - Não há toggle `true_crossfade` nem reinício necessário para ativar/alterar a duração.
@@ -242,7 +242,7 @@ motor único com a transição normal.
 
 `shared/src/main/kotlin/app/spotygram/Crossfade.kt`:
 
-- `ALLOWED_CROSSFADE_SECONDS = [0, 2, 4, 6, 8, 12]` e `CROSSFADE_STEP_MS = 50`.
+- `ALLOWED_CROSSFADE_SECONDS = [0, 2, 4, 6, 8, 12, 15, 20, 30, 45, 60]` e `CROSSFADE_STEP_MS = 50`.
 - `allowedCrossfadeSeconds(seconds: Int): Int` normaliza para o conjunto permitido.
 - `crossfadeDelayMs(durationMs, positionMs, speed, fadeMs): Long` agenda o início da
   sobreposição em tempo de relógio.
@@ -258,7 +258,7 @@ de ter `fadeFactor` e do volume `base * fade` (o volume é apenas o do utilizado
 ### 4.4 Interface
 
 `SettingsSheet.kt`, secção **“Qualidade de reprodução”**: linha “Crossfade” com o valor
-(Off ou `N s`) e diálogo com `Desligado / 2 / 4 / 6 / 8 / 12 s`. Não há interruptor adicional
+(Off ou `N s`) e diálogo com `Desligado / 2 / 4 / 6 / 8 / 12 / 15 / 20 / 30 / 45 / 60 s`. Não há interruptor adicional
 nem resumo de modo/envelope.
 
 O cartão do leitor completo é compacto: badge **XF**, “Crossfade · N s” e, durante a
@@ -269,7 +269,7 @@ a fila mantêm apenas indicadores XF/entrada/saída.
 
 | Chave | Tipo | Âmbito | Notas |
 |---|---|---|---|
-| `crossfade_seconds` | int | local | Omissão `0`; permitidos `0, 2, 4, 6, 8, 12`; fora de `LibrarySync.settings`; não sincronizado. |
+| `crossfade_seconds` | int | local | Omissão `0`; permitidos `0, 2, 4, 6, 8, 12, 15, 20, 30, 45, 60`; fora de `LibrarySync.settings`; não sincronizado. |
 
 `true_crossfade` foi removida das preferências, da UI, das strings e dos testes.
 
