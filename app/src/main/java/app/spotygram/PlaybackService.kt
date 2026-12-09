@@ -96,18 +96,17 @@ class PlaybackService : MediaLibraryService() {
             override fun onConnect(
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
-            ): MediaSession.ConnectionResult {
-                if (fullAccess(controller)) {
-                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
+            ): MediaSession.ConnectionResult =
+                when (accessFor(controller)) {
+                    ControllerAccess.FULL ->
+                        MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
+                    ControllerAccess.LIMITED ->
+                        MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                            .setAvailableSessionCommands(LIMITED_SESSION_COMMANDS)
+                            .setAvailablePlayerCommands(LIMITED_PLAYER_COMMANDS)
+                            .build()
+                    ControllerAccess.REJECT -> MediaSession.ConnectionResult.reject()
                 }
-                if (controller.isTrusted) {
-                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                        .setAvailableSessionCommands(LIMITED_SESSION_COMMANDS)
-                        .setAvailablePlayerCommands(LIMITED_PLAYER_COMMANDS)
-                        .build()
-                }
-                return MediaSession.ConnectionResult.reject()
-            }
 
             override fun onGetLibraryRoot(
                 session: MediaLibrarySession,
@@ -466,17 +465,27 @@ class PlaybackService : MediaLibraryService() {
         return builder.build()
     }
 
-    private fun fullAccess(controller: MediaSession.ControllerInfo): Boolean =
-        controller.packageName == packageName ||
-            controller.uid == Process.myUid() ||
-            controller.uid == Process.SYSTEM_UID ||
-            controller.packageName in TRUSTED_CONTROLLER_PACKAGES
+    private fun accessFor(controller: MediaSession.ControllerInfo): ControllerAccess =
+        controllerAccess(
+            packageName = controller.packageName,
+            uid = controller.uid,
+            isTrusted = controller.isTrusted,
+            ownPackage = packageName,
+            ownUid = Process.myUid(),
+            systemUid = Process.SYSTEM_UID,
+            trustedPackages = TRUSTED_CONTROLLER_PACKAGES,
+        )
 
-    private fun mayConnect(controller: MediaSession.ControllerInfo): Boolean =
-        fullAccess(controller) || controller.isTrusted
-
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) =
-        if (mayConnect(controllerInfo)) session else null
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
+        // Android Auto binds through the legacy MediaBrowserService action. Media3 asks here
+        // first with a synthetic LEGACY_CONTROLLER_VERSION controller (unknown package, uid -1,
+        // untrusted) and only supplies the real package/UID to onConnect. Rejecting this bind
+        // makes onBind() return null and the car host spins forever.
+        val legacyBind =
+            controllerInfo.controllerVersion ==
+                MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION
+        return if (mayBind(legacyBind, accessFor(controllerInfo))) session else null
+    }
 
     override fun onDestroy() {
         libraryObserver?.cancel()

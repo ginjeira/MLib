@@ -598,3 +598,19 @@ validação em dispositivo.
 10. **Validação.** 52 testes de servidor + 397 desktop; baseline Android em CI. Validação de áudio em dispositivo continua pendente.
 
 Detalhe em [`docs/mlib/LOUDNESS-NORMALIZATION.md`](docs/mlib/LOUDNESS-NORMALIZATION.md) e [`docs/mlib/CROSSFADE-NORMALIZATION-AUDIT.md`](docs/mlib/CROSSFADE-NORMALIZATION-AUDIT.md).
+
+---
+
+## 26. Pós-verificação 0.1.61 — bind legacy do Android Auto
+
+**Data:** 09-12-2026
+**Versão:** 0.1.61 (correção do bind legacy do Android Auto; tag e publicação no passo de release)
+
+Corrige a regressão de abertura no Android Auto introduzida pelo endurecimento AND-02, sem alargar o acesso a controladores não confiáveis.
+
+1. **Causa.** O Android Auto liga por `android.media.browse.MediaBrowserService`. O Media3 1.8.0 chama primeiro `onGetSession` com um controlador sintético (`LEGACY_CONTROLLER_VERSION`, package `android.media.session.MediaController`, uid -1, `isTrusted=false`); a política `mayConnect` rejeitava-o, `onBind` devolvia `null` e o carro ficava a girar sem abrir.
+2. **Correção.** `onGetSession` aceita o bind legacy sintético; a autorização real mantém-se em `onConnect`, que recebe o package/UID reais.
+3. **Política.** Extraída para `shared/src/main/kotlin/app/spotygram/ServiceAccess.kt` (`FULL`/`LIMITED`/`REJECT`, `mayBind`). `FULL` para MLib/sistema/allowlist de projeção; `LIMITED` para trusted fora da allowlist; `REJECT` para o resto.
+4. **Testes.** `ServiceAccessTest` (13): allowlist, uid próprio/sistema, trusted/não confiável e a identidade sintética exata do Media3; o bind legacy é aceite e um controlador não legacy rejeitado continua rejeitado.
+5. **Segurança.** Os controladores não autorizados continuam a receber `ConnectionResult.reject()` e não obtêm `BrowserRoot`; a política de biblioteca/transporte do AND-02 mantém-se.
+6. **Limitações/validação.** Validação em head-unit/DHU físico pendente. Hosts apenas trusted fora da allowlist (algumas unidades Automotive OS/OEM) continuam transport-only.

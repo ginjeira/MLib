@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026; Centro de Metadados nas Definições 0.1.57: 08-12-2026; correção P0 do crossfade 0.1.58: 08-12-2026; crossfade até 60 s 0.1.59: 09-12-2026; normalização de loudness medida P1 ao nível da faixa 0.1.60: 09-12-2026)
-**Versão:** 1.14 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56 + Centro de Metadados nas Definições 0.1.57 + correção P0 do contrato de ganho do crossfade 0.1.58 + crossfade até 60 s 0.1.59 + normalização de loudness medida P1 track-level 0.1.60)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026; Centro de Metadados nas Definições 0.1.57: 08-12-2026; correção P0 do crossfade 0.1.58: 08-12-2026; crossfade até 60 s 0.1.59: 09-12-2026; normalização de loudness medida P1 ao nível da faixa 0.1.60: 09-12-2026; correção do bind legacy do Android Auto 0.1.61: 09-12-2026)
+**Versão:** 1.15 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56 + Centro de Metadados nas Definições 0.1.57 + correção P0 do contrato de ganho do crossfade 0.1.58 + crossfade até 60 s 0.1.59 + normalização de loudness medida P1 track-level 0.1.60 + correção do bind legacy do Android Auto 0.1.61)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -31,9 +31,9 @@
 | RC2 | 17 |
 | RC3 | 13 |
 | RC4 | 7 |
-| RC5 | 14 |
+| RC5 | 15 |
 | RC6 | 11 |
-| **Total** | **117** |
+| **Total** | **118** |
 
 ---
 
@@ -164,12 +164,12 @@
 
 ---
 
-## RC5 — Segurança Android (14)
+## RC5 — Segurança Android (15)
 
 | ID | Severidade | Área | Wave | Estado | Evidência (file:line) | Teste exigido | Notas |
 |---|---|---|---|---|---|---|---|
 | AND-01 | Médio | Android | RC5 | CORRIGIDO | `AndroidManifest.xml:22-26`; `MainActivity.kt:39,149-163`; `AndroidPlatform.kt:429-446` | Intent pré-auth e quota | Partilha antes do lock; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
-| AND-02 | Médio | Android | RC5 | CORRIGIDO | `PlaybackService.kt:44-54,83-86` | Controller não autorizado | `isTrusted` contorna allowlist; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-02 | Médio | Android | RC5 | CORRIGIDO | `PlaybackService.kt:96-109,468-488`; `shared/src/main/kotlin/app/spotygram/ServiceAccess.kt:4-46` | Controller não autorizado | `isTrusted` contorna allowlist; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
 | AND-03 | Médio | Android | RC5 | CORRIGIDO | `MainActivity.kt:51-57`; `SpotygramApp.kt:17,1157` | Quota agregada | Bypass do lock; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
 | AND-04 | Baixo | Android | RC5 | CORRIGIDO | `UpdateInstaller.kt:315-322`; `app/build.gradle.kts:15` | Update válido/inválido | Impacto limitado pelo assinante; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
 | AND-05 | Médio | Android | RC5 | CORRIGIDO | `AndroidPlayer.kt:85-93` | Artwork por content URI/data | `file://`; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
@@ -181,6 +181,7 @@
 | AND-11 | Baixo | Android | RC5 | CORRIGIDO | `AutoLibrary.kt:286-306`; `LibrarySync.kt:168-172,190-193` | Allowlist de capas | Leitura local; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
 | AND-12 | Baixo | Android | RC5 | CORRIGIDO | `PlaybackService.kt:114-119,155-160,348` | Clamp de página/artwork | DoS de controlador; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
 | AND-13 | Baixo | Android | RC5 | CORRIGIDO | `UpdateInstaller.kt:26,50-58,350-356`; `SettingsSheet.kt:158-166` | Limpar temporários | Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
+| AND-14 | Alto | Android | RC5 | CORRIGIDO | `PlaybackService.kt:96-109,468-488`; `shared/src/main/kotlin/app/spotygram/ServiceAccess.kt:4-46`; `ServiceAccessTest.kt` | `ServiceAccessTest` | Regressão do endurecimento AND-02: o controlador legacy sintético do Media3 (`LEGACY_CONTROLLER_VERSION`, package desconhecido, uid -1, não confiável) era rejeitado em `onGetSession`, pelo que `onBind` devolvia null e o Android Auto ficava a girar indefinidamente; a autorização passa a ficar em `onConnect` com o package/UID reais. |
 | THEME-01 | Baixo | Android | RC5 | CORRIGIDO | `values-night/styles.xml:2`; `AndroidManifest.xml` | Tema noturno aplica | Nome `Theme.Spotygram` vs `Theme.MLib`; Verificação estática; build/instrumentação Android pendentes de runner com SDK. |
 
 ---

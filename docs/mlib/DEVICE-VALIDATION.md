@@ -1,9 +1,9 @@
-# MLib — validação em dispositivo e Android Auto (0.1.60)
+# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.61)
 
 **Data:** 09-12-2026
-**Versão:** 0.1.60 (versionCode 1060), tag `v0.1.60` -> commit `a2546fb03df99686bcd8caef36e0370591eda2b6`; release publicada em 2026-12-09.
+**Versão:** 0.1.61 (versionCode 1061); tag/publicação pendentes. A checklist de loudness abaixo é a da 0.1.60 e continua válida.
 **Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade e as regressões de metadata/serviço.
-**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 397 de desktop = 449), mas não substitui saída de áudio física nem uma head-unit.
+**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 410 de desktop = 462), mas não substitui saída de áudio física nem uma head-unit.
 
 > Este documento não declara nenhuma destas verificações como feitas. Marcar cada linha apenas
 > com evidência registada (dispositivo, build, data, resultado). Ver também
@@ -17,9 +17,9 @@
 
 ## 1. Instalação e atualização
 
-- [ ] Instalar 0.1.60 limpa (release assinada) num dispositivo Android.
+- [ ] Instalar 0.1.61 limpa (release assinada) num dispositivo Android.
 - [ ] Atualizar de uma versão anterior (p.ex. 0.1.59) sem perder biblioteca, playlists, favoritas, fila/posição nem chave CloudSync.
-- [ ] Confirmar `versionName` 0.1.60 / `versionCode` 1060 e package `pt.ginjeira.mlib`.
+- [ ] Confirmar `versionName` 0.1.61 / `versionCode` 1061 e package `pt.ginjeira.mlib`.
 - [ ] Abrir a app, reproduzir uma faixa e confirmar que a migração de schema 15→16 não bloqueia o arranque.
 
 ## 2. Normalização medida — análise
@@ -61,6 +61,8 @@
 
 ## 6. Android Auto / DHU
 
+- [ ] **[0.1.61] Abrir a app no Android Auto e confirmar que o browser abre sem spinner infinito (root visível).**
+- [ ] **[0.1.61] Confirmar que um controller não autorizado continua rejeitado (sem regressão do AND-02).**
 - [ ] Abrir a app numa head-unit ou no DHU e navegar (Início, faixas, playlists, álbuns, artistas, offline, recentes).
 - [ ] Escolher uma faixa numa lista inicia reprodução (sem limpar a fila partilhada com o telemóvel).
 - [ ] Reprodução com normalização medida ativa: nível consistente entre faixas.
@@ -87,8 +89,9 @@
 | Faixa curta/skip/pausa | PENDENTE | — |
 | Bluetooth/headset | PENDENTE | — |
 | Android Auto/DHU | PENDENTE | — |
+| Bind legacy Android Auto (0.1.61) | PENDENTE | — |
 | Metadata/serviço | PENDENTE | — |
 
-**Conclusão:** nenhuma área foi validada em dispositivo para a 0.1.60. As limitações de âmbito
+**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.61 acrescenta o bind legacy do Android Auto e continua por validar em head-unit/DHU. As limitações de âmbito
 (ganho de álbum, limiter dinâmico, gapless, ganho medido no desktop, análise remota/streaming,
 validação de dispositivo) continuam abertas.

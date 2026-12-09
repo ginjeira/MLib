@@ -6,7 +6,7 @@ plugins {
     id("org.jetbrains.compose") version "1.12.0" apply false
 }
 
-version = "0.1.60"
+version = "0.1.61"
 
 // Supply-chain baseline for Dependency-Track/SBOM work (DEP-01):
 // - Dependency locking is enabled for every configuration. The app, desktop and
