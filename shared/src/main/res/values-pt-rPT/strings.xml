@@ -876,4 +876,11 @@
     <string name="metadata_job_discard">Descartar</string>
     <string name="metadata_job_discarded">Pré-visualização descartada.</string>
     <string name="metadata_job_notification_permission">Permite notificações para veres o progresso dos metadados e a pré-visualização pronta.</string>
+    <string name="loudness_job_channel">Volume</string>
+    <string name="loudness_job_running">A analisar o volume…</string>
+    <string name="loudness_job_analyzing">%1$s · %2$d/%3$d</string>
+    <string name="loudness_job_done">Análise de volume concluída</string>
+    <string name="loudness_job_done_counts">%1$d analisadas, %2$d falhadas</string>
+    <string name="loudness_job_failed">A análise de volume falhou</string>
+    <string name="loudness_job_cancel">Cancelar</string>
 </resources>

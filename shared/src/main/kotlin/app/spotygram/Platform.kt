@@ -72,6 +72,16 @@ interface Platform {
         }
     }
     fun cancelMetadataJob(app: SpotygramApp) {}
+    /**
+     * Starts the explicit loudness analysis. The default keeps it in-process so desktop and
+     * server builds continue while the app runs; Android overrides this with a foreground
+     * service. [trackIds] limits the run to specific tracks, otherwise all local tracks are
+     * considered.
+     */
+    fun startLoudnessJob(app: SpotygramApp, trackIds: Set<String>? = null) {
+        app.scope.launch { app.runLoudnessJob(trackIds) }
+    }
+    fun cancelLoudnessJob(app: SpotygramApp) {}
     fun installer(app: SpotygramApp): UpdateInstallation
     fun assetName(version: String, abi: String = releaseAbi): String
     fun logPlaybackError(code: String)

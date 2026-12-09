@@ -346,6 +346,21 @@ class AndroidPlatform(val context: AndroidApplication) : Platform {
         )
     }
 
+    override fun startLoudnessJob(app: SpotygramApp, trackIds: Set<String>?) {
+        ContextCompat.startForegroundService(
+            context,
+            Intent(context, LoudnessService::class.java)
+                .setAction(LoudnessService.ACTION_START)
+                .putExtra(LoudnessService.EXTRA_TRACK_IDS, trackIds?.toTypedArray()),
+        )
+    }
+
+    override fun cancelLoudnessJob(app: SpotygramApp) {
+        context.startService(
+            Intent(context, LoudnessService::class.java).setAction(LoudnessService.ACTION_CANCEL)
+        )
+    }
+
     override fun installer(app: SpotygramApp): UpdateInstallation = UpdateInstaller(context)
 
     override fun assetName(version: String, abi: String) = "mlib-$version-$abi.apk"

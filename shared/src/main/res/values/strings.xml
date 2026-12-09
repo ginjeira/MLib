@@ -871,4 +871,11 @@
     <string name="metadata_job_discard">Discard</string>
     <string name="metadata_job_discarded">Preview discarded.</string>
     <string name="metadata_job_notification_permission">Allow notifications to see metadata progress and the finished preview.</string>
+    <string name="loudness_job_channel">Loudness</string>
+    <string name="loudness_job_running">Analyzing loudness…</string>
+    <string name="loudness_job_analyzing">%1$s · %2$d/%3$d</string>
+    <string name="loudness_job_done">Loudness analysis complete</string>
+    <string name="loudness_job_done_counts">%1$d analyzed, %2$d failed</string>
+    <string name="loudness_job_failed">Loudness analysis failed</string>
+    <string name="loudness_job_cancel">Cancel</string>
 </resources>

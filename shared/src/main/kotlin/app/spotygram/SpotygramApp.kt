@@ -61,6 +61,9 @@ class SpotygramApp(val platform: Platform) {
      */
     val metadataJob = MutableStateFlow<MetadataJobState>(MetadataJobState.Idle)
     private var metadataJobJob: Job? = null
+    /** Explicit per-track loudness analysis. It only caches measurements; no gain is applied. */
+    val loudnessJob = MutableStateFlow<LoudnessJobState>(LoudnessJobState.Idle)
+    private var loudnessJobJob: Job? = null
     private val metadataPendingStore by lazy {
         MetadataPendingStore(File(filesDir, METADATA_PENDING_FILE))
     }
@@ -1250,6 +1253,146 @@ class SpotygramApp(val platform: Platform) {
         metadataJobJob = null
         metadataJob.value = MetadataJobState.Idle
         runCatching { metadataPendingStore.delete() }
+    }
+
+    /**
+     * Explicitly starts per-track loudness analysis. A running job is kept as-is so the
+     * action cannot start two analyses or reset progress. Android runs the job inside a
+     * foreground service; the desktop/server default runs it in [scope].
+     */
+    fun startLoudnessJob(trackIds: Set<String>? = null) {
+        if (loudnessJob.value is LoudnessJobState.Running) return
+        platform.startLoudnessJob(this, trackIds)
+    }
+
+    /**
+     * Analyzes the selected local tracks and caches one complete record per payload.
+     *
+     * A PENDING row is written before each measurement so an interrupted run is retried, but
+     * no partial result is ever stored. Success writes READY with the BS.1770 values; a null
+     * result writes UNSUPPORTED and an exception writes ERROR. Album-level loudness is still
+     * pending, and nothing here changes playback gain or the Settings UI.
+     */
+    suspend fun runLoudnessJob(
+        trackIds: Set<String>? = null,
+        onProgress: (done: Int, total: Int, title: String) -> Unit = { _, _, _ -> },
+    ) {
+        val job = currentCoroutineContext()[Job]
+        loudnessJobJob?.takeIf { it !== job }?.cancel()
+        loudnessJobJob = job
+        var analyzed = 0
+        var failed = 0
+        try {
+            val (candidates, store) =
+                withContext(Dispatchers.IO) {
+                    val state = library.state.value
+                    val source =
+                        if (trackIds == null) state.localTracks
+                        else state.tracks.filter { it.id in trackIds }
+                    val store = library.loudnessStore()
+                    fun recordFor(track: Track): LoudnessTrackRecord? {
+                        if (track.fileKey.isNotEmpty()) return store.track("fk:${track.fileKey}")
+                        val hash = sha256File(File(track.path)) ?: return null
+                        return store.track("sha256:$hash")
+                    }
+                    selectLoudnessCandidates(source, ::recordFor) to store
+                }
+            val total = candidates.size
+            var done = 0
+            fun publish(title: String) {
+                loudnessJob.value = LoudnessJobState.Running(done, total, title)
+            }
+            publish("")
+            for (track in candidates) {
+                currentCoroutineContext().ensureActive()
+                publish(track.title)
+                val file = File(track.path)
+                val fileKey = track.fileKey
+                val contentHash =
+                    if (fileKey.isEmpty()) withContext(Dispatchers.IO) { sha256File(file) }
+                    else ""
+                if (contentHash == null || (fileKey.isEmpty() && contentHash.isEmpty())) {
+                    failed++
+                } else {
+                    val contentKey = loudnessContentKey(fileKey, contentHash)
+                    val size = withContext(Dispatchers.IO) { file.length() }
+                    val mtime = withContext(Dispatchers.IO) { file.lastModified() }
+                    val base =
+                        LoudnessTrackRecord(
+                            contentKey = contentKey,
+                            fileKey = fileKey,
+                            contentHash = contentHash,
+                            sourceSize = size,
+                            sourceMtime = mtime,
+                        )
+                    withContext(Dispatchers.IO) {
+                        store.upsertTrack(base.copy(status = LoudnessStatus.PENDING))
+                    }
+                    var analysis: LoudnessAnalysis? = null
+                    var exception: Exception? = null
+                    try {
+                        analysis = withContext(Dispatchers.IO) { platform.analyzeLoudness(file) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        exception = e
+                    }
+                    val error = exception
+                    val result = analysis
+                    when {
+                        error != null ->
+                            withContext(Dispatchers.IO) {
+                                store.upsertTrack(
+                                    base.copy(
+                                        status = LoudnessStatus.ERROR,
+                                        error = shortLoudnessError(error),
+                                    )
+                                )
+                                failed++
+                            }
+                        result != null ->
+                            withContext(Dispatchers.IO) {
+                                store.upsertTrack(
+                                    base.copy(
+                                        lufs = result.lufs.takeIf { it.isFinite() },
+                                        truePeakDbtp = result.truePeakDbtp.takeIf { it.isFinite() },
+                                        samplePeakDbfs =
+                                            result.samplePeakDbfs.takeIf { it.isFinite() },
+                                        analysisVersion = result.analysisVersion,
+                                        analyzedAt = System.currentTimeMillis(),
+                                        status = LoudnessStatus.READY,
+                                    )
+                                )
+                                analyzed++
+                            }
+                        else ->
+                            withContext(Dispatchers.IO) {
+                                store.upsertTrack(base.copy(status = LoudnessStatus.UNSUPPORTED))
+                                failed++
+                            }
+                    }
+                }
+                done++
+                publish(track.title)
+                onProgress(done, total, track.title)
+            }
+            loudnessJob.value = LoudnessJobState.Done(analyzed, failed)
+        } catch (e: CancellationException) {
+            loudnessJob.value = LoudnessJobState.Idle
+            throw e
+        } catch (e: Exception) {
+            loudnessJob.value = LoudnessJobState.Failed(shortLoudnessError(e))
+        } finally {
+            if (loudnessJobJob === job) loudnessJobJob = null
+        }
+    }
+
+    /** Cancels a running analysis, resets the state and asks the platform to stop its job. */
+    fun cancelLoudnessJob() {
+        loudnessJobJob?.cancel()
+        loudnessJobJob = null
+        loudnessJob.value = LoudnessJobState.Idle
+        platform.cancelLoudnessJob(this)
     }
 
     /** Previews external (iTunes/Deezer/MusicBrainz) fills without writing anything. */
