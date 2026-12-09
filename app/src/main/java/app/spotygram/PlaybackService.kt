@@ -293,8 +293,25 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** Builds the dual-engine composite; returns null so the caller keeps normal playback. */
+    /** Builds the dual-engine composite, retrying transient failures once. */
     private fun buildCrossfadePlayer(): CrossfadePlayer? {
+        repeat(2) { attempt ->
+            val built = buildCrossfadePlayerOnce()
+            if (built != null) return built
+            android.util.Log.w(
+                "PlaybackService",
+                "crossfade composite build failed attempt=${attempt + 1}",
+            )
+        }
+        android.util.Log.w(
+            "PlaybackService",
+            "crossfade composite unavailable; using single engine for this service",
+        )
+        return null
+    }
+
+    /** Builds the dual-engine composite; returns null so the caller keeps normal playback. */
+    private fun buildCrossfadePlayerOnce(): CrossfadePlayer? {
         val engineA = runCatching { buildEngine(handleAudioFocus = true) }.getOrNull() ?: return null
         val engineB =
             runCatching { buildEngine(handleAudioFocus = false) }.getOrElse {

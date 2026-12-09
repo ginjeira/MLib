@@ -76,6 +76,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private var pendingCrossfadeHandoff = false
     private var crossfadeSchedule: Job? = null
     private var crossfadeStartKey: String? = null
+    private var crossfadeSkipLogKey: String? = null
     private var pendingResumeSeekId: String? = null
     private var pendingResumeSeekPosition = 0L
     private var crossfadeSeconds = 0
@@ -721,47 +722,140 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         app.crossfadeState.value = CrossfadeUiState.IDLE
     }
 
+    private fun nextQueueItem(): MediaItem? =
+        path.getOrNull(cursor + 1)
+            ?.let { index -> ids.getOrNull(index)?.let { app.track(it) } }
+            ?.mediaItem()
+
     /**
      * Schedules the start of the overlap so it ends with the current track. The delay is the
      * remaining media time divided by playback speed, minus the fade duration. Only the Android
      * composite supports this; other engines keep the normal transition and never fade.
+     *
+     * Every early return logs a distinct reason so a single logcat line identifies the gate.
+     * The start key is only claimed once the cheap validation passes, so a seek, a paused tick
+     * or an unresolved gain can be retried by a later [onEvents] call.
      */
     private fun scheduleCrossfade(durationMs: Long) {
-        if (crossfadeSeconds <= 0 || !exo.supportsTrueCrossfade) return
-        if (editing || restoring || ids.isEmpty()) return
-        if (mode.repeat == Player.REPEAT_MODE_ONE || !exo.isPlaying) return
-        if (durationMs <= 0L) return
-        val id = exo.currentMediaItem?.mediaId ?: return
-        val key = "$id:$durationMs"
-        if (key == crossfadeStartKey) return
-        crossfadeStartKey = key
+        fun skip(reason: String, id: String? = null) {
+            val logKey =
+                "$reason:${id.orEmpty()}:${exo.currentMediaItem?.mediaId}:${exo.duration}"
+            if (logKey == crossfadeSkipLogKey) return
+            crossfadeSkipLogKey = logKey
+            app.platform.logCrossfade(
+                "schedule skip reason=$reason" + (id?.let { " id=$it" } ?: "")
+            )
+        }
+
         val fadeMs = crossfadeSeconds * 1000L
+        if (crossfadeSeconds <= 0) {
+            skip("disabled")
+            return
+        }
+        if (!exo.supportsTrueCrossfade) {
+            skip("unsupported")
+            return
+        }
+        if (exo.crossfadeOverdue()) {
+            app.platform.logCrossfade("stale composite fade; cancelling and rescheduling")
+            cancelCrossfadeTransition()
+        }
+        if (editing) {
+            skip("editing")
+            return
+        }
+        if (restoring) {
+            skip("restoring")
+            return
+        }
+        if (ids.isEmpty()) {
+            skip("empty")
+            return
+        }
+        if (mode.repeat == Player.REPEAT_MODE_ONE) {
+            skip("repeat_one")
+            return
+        }
+        if (!exo.isPlaying) {
+            skip("not_playing")
+            return
+        }
+        if (durationMs <= 0L) {
+            skip("no_duration")
+            return
+        }
+        val id =
+            exo.currentMediaItem?.mediaId
+                ?: run {
+                    skip("no_item")
+                    return
+                }
+        val key = "$id:$durationMs"
+        // The pending job already owns this decision; logging every progress tick would be noise.
+        if (key == crossfadeStartKey) return
         val delayMs =
-            crossfadeDelayMs(durationMs, exo.currentPosition, exo.playbackParameters.speed, fadeMs)
+            crossfadeStartDelayMs(
+                durationMs,
+                exo.currentPosition,
+                exo.playbackParameters.speed,
+                fadeMs,
+            )
+        if (delayMs < 0L) {
+            skip("ended", id)
+            crossfadeStartKey = null
+            return
+        }
         crossfadeSchedule?.cancel()
         crossfadeSchedule = null
-        if (delayMs <= 0L) return
+        // Claim the track only once every cheap gate has passed and immediately before launch.
+        // A zero delay still launches: the composite shortens the ramp to the time that is left.
+        crossfadeStartKey = key
+        crossfadeSkipLogKey = null
         crossfadeSchedule =
             scope.launch {
-                delay(delayMs)
+                if (delayMs > 0L) delay(delayMs)
                 crossfadeSchedule = null
-                if (!exo.isPlaying || exo.currentMediaItem?.mediaId != id) return@launch
-                val nextItem =
-                    path.getOrNull(cursor + 1)
-                        ?.let { index -> ids.getOrNull(index)?.let { app.track(it) } }
-                        ?.mediaItem()
-                if (nextItem == null) {
-                    app.platform.logCrossfade("no next item; overlap not started")
+                if (exo.currentMediaItem?.mediaId != id) {
+                    skip("id_changed", id)
+                    crossfadeStartKey = null
                     return@launch
                 }
-                if (nextGain.id != nextItem.mediaId) preloadNextReplayGain(nextItem)
-                val job = nextReplayGainJob
+                if (!exo.isPlaying) {
+                    skip("not_playing_after_wait", id)
+                    crossfadeStartKey = null
+                    return@launch
+                }
+                val nextItem = nextQueueItem()
+                if (nextItem == null) {
+                    skip("no_next", id)
+                    crossfadeStartKey = null
+                    return@launch
+                }
+                if (
+                    shouldPreloadNextGain(
+                        nextItem.mediaId,
+                        nextGain,
+                        nextReplayGainJob?.isActive == true,
+                    )
+                ) {
+                    preloadNextReplayGain(nextItem)
+                }
+                val job = nextReplayGainJob?.takeIf { it.isActive }
                 val needsWait = !crossfadeTargetResolved(nextItem.mediaId, nextGain) && job != null
                 if (needsWait) {
                     withTimeoutOrNull(CROSSFADE_GAIN_WAIT_MS) { job.join() }
                 }
                 // The wait may outlast a pause, handoff or queue edit.
-                if (!exo.isPlaying || exo.currentMediaItem?.mediaId != id) return@launch
+                if (exo.currentMediaItem?.mediaId != id) {
+                    skip("id_changed", id)
+                    crossfadeStartKey = null
+                    return@launch
+                }
+                if (!exo.isPlaying) {
+                    skip("not_playing_after_wait", id)
+                    crossfadeStartKey = null
+                    return@launch
+                }
                 if (needsWait) {
                     app.platform.logCrossfade(
                         "next gain wait result id=${nextItem.mediaId} " +
@@ -772,11 +866,13 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 if (!crossfadeTargetResolved(nextItem.mediaId, nextGain)) {
                     // A timeout means "skip the overlap", never "fade without gain". The
                     // composite keeps the normal advance armed, so playback is safe (CF-01).
+                    // Clearing the key lets a later tick retry the lookup instead of latching.
                     app.platform.logCrossfade(
                         "next gain not ready after up to ${CROSSFADE_GAIN_WAIT_MS}ms " +
                             "id=${nextItem.mediaId} ready=${nextGain.ready}; " +
-                            "skipping overlap (normal advance)"
+                            "skipping overlap (normal advance) reason=gain_not_ready"
                     )
+                    crossfadeStartKey = null
                     return@launch
                 }
                 val info = nextGain.info
@@ -789,6 +885,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 if (exo.beginCrossfade(fadeMs)) return@launch
                 // No true overlap was possible. The composite keeps the normal transition; no
                 // fade-out/fade-in is applied.
+                skip("begin_rejected", id)
                 crossfadeStartKey = null
             }
     }

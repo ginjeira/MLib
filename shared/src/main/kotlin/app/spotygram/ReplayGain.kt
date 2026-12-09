@@ -55,6 +55,21 @@ fun crossfadeTargetResolved(nextId: String?, target: NextGainTarget): Boolean =
     nextId != null && target.matches(nextId)
 
 /**
+ * True when the preloaded next target must be (re)resolved. A target that finished `NotReady`
+ * is retried when no lookup is in flight, so a file that becomes available while the track is
+ * still current can still authorize the overlap.
+ */
+fun shouldPreloadNextGain(
+    nextId: String?,
+    target: NextGainTarget,
+    lookupInFlight: Boolean,
+): Boolean {
+    if (nextId == null) return false
+    if (target.id != nextId) return true
+    return !target.ready && !lookupInFlight
+}
+
+/**
  * Minimal, read-only ReplayGain tag reader. It understands ID3v2 TXXX frames (MP3) and
  * FLAC Vorbis comments. Container formats without these tags (MP4/M4A, OGG, ...) return
  * `null` instead of throwing. Reads are bounded so a malformed tag cannot exhaust memory.

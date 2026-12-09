@@ -38,6 +38,32 @@ fun crossfadeDelayMs(durationMs: Long, positionMs: Long, speed: Float, fadeMs: L
     return (remaining / safeSpeed).toLong() - fadeMs
 }
 
+/**
+ * Wall-clock delay before the overlap must start. A track already inside the fade window returns
+ * 0 so the composite can start a shortened ramp with [trueCrossfadeFadeMs]; a negative result
+ * means there is nothing to fade (disabled/unknown duration/already ended).
+ */
+fun crossfadeStartDelayMs(
+    durationMs: Long,
+    positionMs: Long,
+    speed: Float,
+    fadeMs: Long,
+): Long {
+    if (fadeMs <= 0L || durationMs <= 0L) return -1L
+    val safeSpeed = if (speed.isFinite() && speed > 0f) speed else 1f
+    val remainingWall = ((durationMs - positionMs).coerceAtLeast(0L) / safeSpeed).toLong()
+    if (remainingWall <= 0L) return -1L
+    return (remainingWall - fadeMs).coerceAtLeast(0L)
+}
+
+/**
+ * True when a composite overlap has exceeded its expected duration, which means its ticker
+ * stopped before the handoff. The 1 s grace allows for scheduling jank before declaring the
+ * ticker stalled. The composite can cancel/reset and fall back to a normal advance.
+ */
+fun crossfadeMachineOverdue(nowMs: Long, startedAtMs: Long, fadeMs: Long): Boolean =
+    fadeMs > 0L && nowMs - startedAtMs > fadeMs + CROSSFADE_STEP_MS * 20
+
 // --- True (overlapping) crossfade ---------------------------------------------------------
 
 /** Lifecycle of one true-crossfade attempt. */

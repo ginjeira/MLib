@@ -59,6 +59,8 @@ interface Player {
     fun setNextTrackGain(gainDb: Float?) {}
     /** True only for the dual-engine Android composite; other engines have no crossfade. */
     val supportsTrueCrossfade: Boolean get() = false
+    /** True when a true-crossfade has overrun its own deadline (stalled ticker). */
+    fun crossfadeOverdue(): Boolean = false
     /** Starts an overlapping fade; returns false when no overlap is possible. */
     fun beginCrossfade(fadeMs: Long): Boolean = false
     fun cancelCrossfade() {}

@@ -52,6 +52,7 @@ class AndroidPlayer(
             applyVolume()
         }
     override val supportsTrueCrossfade get() = crossfadePlayer != null
+    override fun crossfadeOverdue(): Boolean = crossfadePlayer?.crossfadeOverdue() ?: false
     override fun beginCrossfade(fadeMs: Long) = crossfadePlayer?.beginCrossfade(fadeMs) ?: false
     override fun cancelCrossfade() {
         crossfadePlayer?.cancelCrossfade()

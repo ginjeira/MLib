@@ -614,3 +614,21 @@ Corrige a regressão de abertura no Android Auto introduzida pelo endurecimento 
 4. **Testes.** `ServiceAccessTest` (13): allowlist, uid próprio/sistema, trusted/não confiável e a identidade sintética exata do Media3; o bind legacy é aceite e um controlador não legacy rejeitado continua rejeitado.
 5. **Segurança.** Os controladores não autorizados continuam a receber `ConnectionResult.reject()` e não obtêm `BrowserRoot`; a política de biblioteca/transporte do AND-02 mantém-se.
 6. **Limitações/validação.** Validação em head-unit/DHU físico pendente. Hosts apenas trusted fora da allowlist (algumas unidades Automotive OS/OEM) continuam transport-only.
+
+---
+
+## 27. Pós-verificação 0.1.62 — latch de agendamento/ganho do crossfade
+
+**Data:** 09-12-2026
+**Versão:** 0.1.62 (correção do latch de agendamento/ganho do crossfade; tag e publicação no passo de release)
+
+Corrige o latch que podia parar o crossfade em todas as faixas seguintes até um force-stop, sem alterar a regra de nunca fazer fade sem ganho resolvido.
+
+1. **Causa.** `PlaybackQueue.scheduleCrossfade` reivindicava `crossfadeStartKey` antes de validar e retornava quando o atraso calculado era `<= 0`; como a chave ficava presa, os ticks seguintes com a mesma chave eram ignorados e o crossfade deixava de ser agendado até reiniciar o serviço. Um alvo de ganho `NotReady` também não era retentado, contribuindo para o mesmo latch.
+2. **Agendamento.** `Crossfade.kt` ganha `crossfadeStartDelayMs`: dentro da janela devolve 0 e o composto inicia um fade encurtado (`trueCrossfadeFadeMs`) em vez de saltar; uma faixa já terminada devolve -1. `scheduleCrossfade` só reivindica `crossfadeStartKey` depois da validação e limpa-a em todos os abortos (`id_changed`, `not_playing_after_wait`, `no_next`, `gain_not_ready`, `begin_rejected`, `ended`), pelo que um `onEvents` posterior tenta de novo.
+3. **Ganho.** `ReplayGain.kt` ganha `shouldPreloadNextGain`, que retenta um alvo `NotReady` quando não há lookup em curso; a regra CF-01 (nunca fazer fade sem alvo resolvido) mantém-se.
+4. **Composto.** `Crossfade.kt` ganha `crossfadeMachineOverdue`; `CrossfadePlayer.kt` recupera um fade obsoleto/atrasado em `beginCrossfade`, torna o ticker seguro a exceções (`tick`/`tickOnce`), pré-carrega o próximo em `finishHandoff` e `syncNormalAdvanceIndex` auto-repara um avanço normal perdido.
+5. **Serviço.** `PlaybackService.buildCrossfadePlayer` tenta o build do composto duas vezes e regista as falhas; se ambas falharem usa um motor único nessa instância de serviço (`buildCrossfadePlayerOnce`).
+6. **Diagnóstico.** Todos os regressos antecipados do agendamento registam `schedule skip reason=...` em `MLibCrossfade`.
+7. **Testes.** Novo `CrossfadeSchedulingTest` (16): janela de fade, início imediato, faixa curta, faixa terminada, conversão por velocidade, fade desativado/duração desconhecida, watchdog do composto, `shouldPreloadNextGain` e ausência de próximo. Totais: 52 servidor + 426 desktop (410 + 16) = 478. Baseline Android em CI.
+8. **Limitações/validação.** Validação de áudio em dispositivo, Android Auto/DHU, seek para os últimos 15 s, faixa <15 s, ganho inicialmente `NotReady` e várias transições continuam pendentes. Se o composto não construir após as duas tentativas, o serviço fica em motor único até um novo serviço/processo.

@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026; Centro de Metadados nas Definições 0.1.57: 08-12-2026; correção P0 do crossfade 0.1.58: 08-12-2026; crossfade até 60 s 0.1.59: 09-12-2026; normalização de loudness medida P1 ao nível da faixa 0.1.60: 09-12-2026; correção do bind legacy do Android Auto 0.1.61: 09-12-2026)
-**Versão:** 1.15 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56 + Centro de Metadados nas Definições 0.1.57 + correção P0 do contrato de ganho do crossfade 0.1.58 + crossfade até 60 s 0.1.59 + normalização de loudness medida P1 track-level 0.1.60 + correção do bind legacy do Android Auto 0.1.61)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026; Centro de Metadados nas Definições 0.1.57: 08-12-2026; correção P0 do crossfade 0.1.58: 08-12-2026; crossfade até 60 s 0.1.59: 09-12-2026; normalização de loudness medida P1 ao nível da faixa 0.1.60: 09-12-2026; correção do bind legacy do Android Auto 0.1.61: 09-12-2026; correção do latch de agendamento/ganho do crossfade 0.1.62: 09-12-2026)
+**Versão:** 1.16 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56 + Centro de Metadados nas Definições 0.1.57 + correção P0 do contrato de ganho do crossfade 0.1.58 + crossfade até 60 s 0.1.59 + normalização de loudness medida P1 track-level 0.1.60 + correção do bind legacy do Android Auto 0.1.61 + correção do latch de agendamento/ganho do crossfade 0.1.62)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -532,6 +532,29 @@ muda. Ver [`METADATA-BULK-UPDATE.md`](METADATA-BULK-UPDATE.md).
 
 **Limites:** a lista e o scroll são a única mudança desta versão; o contrato de ganho/timing da
 0.1.58 e a normalização para o valor mais próximo mantêm-se.
+
+---
+
+## Crossfade — latch de agendamento/ganho (0.1.62)
+
+**Data:** 09-12-2026.
+
+> **Natureza:** correção do latch de agendamento/ganho do crossfade; **não** é normalização de
+> loudness. A **P1 (normalização medida) NÃO está incluída** e a validação de áudio em
+> dispositivo/Android Auto continua pendente.
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| CFL-01 | Agendamento / fade encurtado | IMPLEMENTADO | `Crossfade.kt` (`crossfadeStartDelayMs`); `PlaybackQueue.kt` (`scheduleCrossfade`) | `CrossfadeSchedulingTest` | Dentro da janela o atraso é 0 e inicia-se um fade encurtado (`trueCrossfadeFadeMs`) em vez de retornar; uma faixa já terminada devolve -1. |
+| CFL-02 | Higiene da chave / retry | IMPLEMENTADO | `PlaybackQueue.kt` (`crossfadeStartKey`, `scheduleCrossfade`) | `CrossfadeSchedulingTest` | A chave só é reivindicada após validação e é limpa em todos os abortos (`id_changed`, `not_playing_after_wait`, `no_next`, `gain_not_ready`, `begin_rejected`, `ended`), permitindo que um `onEvents` posterior tente de novo. |
+| CFL-03 | Ganho `NotReady` | IMPLEMENTADO | `ReplayGain.kt` (`shouldPreloadNextGain`); `PlaybackQueue.kt` (`scheduleCrossfade`) | `CrossfadeSchedulingTest`; `ReplayGainReadinessTest` | Um alvo `NotReady` sem lookup em curso volta a ser pré-carregado; a regra CF-01 (nunca fazer fade sem alvo resolvido) mantém-se. |
+| CFL-04 | Composto: watchdog/ticker/handoff | IMPLEMENTADO | `Crossfade.kt` (`crossfadeMachineOverdue`); `Player.kt` (`crossfadeOverdue`); `AndroidPlayer.kt` (`crossfadeOverdue`); `PlaybackQueue.kt` (`crossfadeOverdue` check in `scheduleCrossfade`); `CrossfadePlayer.kt` (`beginCrossfade`, `tick`/`tickOnce`, `finishHandoff`, `syncNormalAdvanceIndex`) | `CrossfadeSchedulingTest`; `TrueCrossfadeTest` | Recupera um fade obsoleto/atrasado, torna o ticker seguro a exceções, pré-carrega o próximo após o handoff e auto-repara um avanço normal perdido na linha lógica. |
+| CFL-05 | Retry do build do serviço | IMPLEMENTADO | `PlaybackService.kt` (`buildCrossfadePlayer`/`buildCrossfadePlayerOnce`) | baseline Android | O build do composto é tentado duas vezes com log das falhas; se ambas falharem usa um motor único nessa instância de serviço (residual: só um novo serviço/processo tenta de novo). |
+| CFL-06 | Validação | PENDENTE (dispositivo) | — | 52 servidor + 426 desktop; baseline Android | Falta validar em dispositivo: seek para os últimos 15 s, faixa <15 s, ganho inicialmente `NotReady`, várias transições e ausência de `schedule skip reason=gain_not_ready` preso. |
+
+**Limites:** a correção elimina o latch lógico no código, mas a validação de áudio real,
+Android Auto/DHU e a recuperação após reinício do serviço continuam pendentes. Ver
+[`CROSSFADE-NORMALIZATION-AUDIT.md`](CROSSFADE-NORMALIZATION-AUDIT.md).
 
 ---
 

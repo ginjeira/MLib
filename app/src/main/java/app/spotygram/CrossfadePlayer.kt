@@ -147,7 +147,15 @@ class CrossfadePlayer(
     }
 
     fun beginCrossfade(fadeMs: Long): Boolean {
-        if (released || machine.phase == CrossfadePhase.CROSSFADING) return false
+        if (released) return false
+        if (machine.phase == CrossfadePhase.CROSSFADING) {
+            if (!crossfadeMachineOverdue(nowMs(), machine.startedAtMs, machine.fadeMs)) {
+                Log.d(TAG, "begin rejected: overlap already running")
+                return false
+            }
+            Log.w(TAG, "stale overlap detected; resetting before a new begin")
+            runCatching { cancelCrossfade() }
+        }
         val next = logicalItems.getOrNull(currentIndex + 1)
         if (next == null) {
             machine.reset()
@@ -185,26 +193,36 @@ class CrossfadePlayer(
         }
         // The overlap takes over the transition, so the active engine no longer needs the
         // queued next item used by the normal auto-advance path.
-        disarmNormalAdvance()
-        outgoingEngine = outgoing
-        incomingEngine = incoming
-        currentGains = CrossfadeGains(1f, 0f)
-        lastTickLogProgress = 0
-        applyVolumes()
-        incoming.playWhenReady = true
-        incoming.play()
-        Log.d(
-            TAG,
-            "begin active=${labelOf(outgoing)} incoming=${labelOf(incoming)} fadeMs=$fade " +
-                "targetGain=$nextTargetGainDb targetPeak=$nextTargetPeak " +
-                "userVolume=$userVolume gains=$currentGains ${engineVolumes()} " +
-                "${engineSessions()}"
-        )
-        beginMetadata(fadeMs = fade)
-        publishUiState(CrossfadePhase.CROSSFADING, 0f, fade)
-        handler.postDelayed(ticker, CROSSFADE_STEP_MS)
-        return true
+        return try {
+            disarmNormalAdvance()
+            outgoingEngine = outgoing
+            incomingEngine = incoming
+            currentGains = CrossfadeGains(1f, 0f)
+            lastTickLogProgress = 0
+            applyVolumes()
+            incoming.playWhenReady = true
+            incoming.play()
+            Log.d(
+                TAG,
+                "begin active=${labelOf(outgoing)} incoming=${labelOf(incoming)} fadeMs=$fade " +
+                    "targetGain=$nextTargetGainDb targetPeak=$nextTargetPeak " +
+                    "userVolume=$userVolume gains=$currentGains ${engineVolumes()} " +
+                    "${engineSessions()}"
+            )
+            beginMetadata(fadeMs = fade)
+            publishUiState(CrossfadePhase.CROSSFADING, 0f, fade)
+            handler.postDelayed(ticker, CROSSFADE_STEP_MS)
+            true
+        } catch (t: Exception) {
+            Log.e(TAG, "begin crossfade failed; resetting", t)
+            runCatching { cancelCrossfade() }
+            false
+        }
     }
+
+    fun crossfadeOverdue(): Boolean =
+        machine.phase == CrossfadePhase.CROSSFADING &&
+            crossfadeMachineOverdue(nowMs(), machine.startedAtMs, machine.fadeMs)
 
     fun cancelCrossfade() {
         handler.removeCallbacks(ticker)
@@ -539,6 +557,15 @@ class CrossfadePlayer(
 
     private fun tick() {
         if (released) return
+        try {
+            tickOnce()
+        } catch (t: Exception) {
+            Log.e(TAG, "crossfade tick failed; resetting", t)
+            runCatching { cancelCrossfade() }
+        }
+    }
+
+    private fun tickOnce() {
         val now = nowMs()
         val result = machine.tick(now)
         currentGains = result.gains
@@ -621,6 +648,8 @@ class CrossfadePlayer(
         setPlayer(incoming)
         active.playWhenReady = logicalPlayWhenReady
         applyVolumes()
+        runCatching { preloadNext() }
+            .onFailure { Log.w(TAG, "handoff preload failed", it) }
         publishUiState(CrossfadePhase.IDLE)
         invalidateState()
     }
@@ -898,12 +927,16 @@ class CrossfadePlayer(
         return if (engine === active) 1f else 0f
     }
 
-    /** Detects a normal auto-advance after [armNormalAdvance] and moves the logical item. */
+    /**
+     * Keeps the logical timeline in sync when the engine auto-advances. This also repairs a
+     * missed [armNormalAdvance] (for example an engine-driven transition that was not armed),
+     * so the logical index still follows the engine instead of drifting behind it.
+     */
     private fun syncNormalAdvanceIndex() {
-        if (!normalAdvanceArmed) return
         val playing = active.currentMediaItem?.mediaId ?: return
+        if (machine.phase == CrossfadePhase.CROSSFADING || machine.phase == CrossfadePhase.HANDOFF) return
         val index = logicalItems.indexOfFirst { it.mediaId == playing }
-        if (index > currentIndex && index in logicalItems.indices) {
+        if (index > currentIndex) {
             currentIndex = index
             normalAdvanceArmed = false
             pendingDiscontinuity =

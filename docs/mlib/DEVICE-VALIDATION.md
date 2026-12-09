@@ -1,9 +1,9 @@
-# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.61)
+# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.62)
 
 **Data:** 09-12-2026
-**Versão:** 0.1.61 (versionCode 1061); tag/publicação pendentes. A checklist de loudness abaixo é a da 0.1.60 e continua válida.
+**Versão:** 0.1.62 (versionCode 1062); tag/publicação pendentes. A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade.
 **Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade e as regressões de metadata/serviço.
-**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 410 de desktop = 462), mas não substitui saída de áudio física nem uma head-unit.
+**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 426 de desktop = 478), mas não substitui saída de áudio física nem uma head-unit.
 
 > Este documento não declara nenhuma destas verificações como feitas. Marcar cada linha apenas
 > com evidência registada (dispositivo, build, data, resultado). Ver também
@@ -17,9 +17,9 @@
 
 ## 1. Instalação e atualização
 
-- [ ] Instalar 0.1.61 limpa (release assinada) num dispositivo Android.
+- [ ] Instalar 0.1.62 limpa (release assinada) num dispositivo Android.
 - [ ] Atualizar de uma versão anterior (p.ex. 0.1.59) sem perder biblioteca, playlists, favoritas, fila/posição nem chave CloudSync.
-- [ ] Confirmar `versionName` 0.1.61 / `versionCode` 1061 e package `pt.ginjeira.mlib`.
+- [ ] Confirmar `versionName` 0.1.62 / `versionCode` 1062 e package `pt.ginjeira.mlib`.
 - [ ] Abrir a app, reproduzir uma faixa e confirmar que a migração de schema 15→16 não bloqueia o arranque.
 
 ## 2. Normalização medida — análise
@@ -51,6 +51,10 @@
 - [ ] **Skip manual**, **pausa**, **stop**, **seek** e **repeat-one**: cancelam/evitam sobreposição.
 - [ ] `adb logcat -s MLibCrossfade`: próximo/início/handoff e ganho aplicado coerentes; nenhum “crossfade without gain”.
 - [ ] Metadata `Crossfade: A → B` e arte `XF` aparecem no início e são limpas no handoff.
+- [ ] **[0.1.62] Latch: fazer seek para os últimos 15 s de uma faixa e deixar as faixas seguintes tocar; a sobreposição continua a acontecer.**
+- [ ] **[0.1.62] Faixa com duração inferior a 15 s: fade encurtado ao tempo restante, sem saltar as transições seguintes.**
+- [ ] **[0.1.62] Faixa seguinte com ganho inicialmente `NotReady` (streamed/não descarregada) e depois disponível: o retry resolve o ganho e a sobreposição acontece.**
+- [ ] **[0.1.62] Reprodução contínua por várias transições (sem force-stop) e sem latch de `schedule skip reason=gain_not_ready`.**
 
 ## 5. Áudio físico e acessórios
 
@@ -67,6 +71,7 @@
 - [ ] Escolher uma faixa numa lista inicia reprodução (sem limpar a fila partilhada com o telemóvel).
 - [ ] Reprodução com normalização medida ativa: nível consistente entre faixas.
 - [ ] Crossfade em Auto: metadata/artwork `Crossfade: A → B` / `XF` aparece e é limpo (alguns templates podem ignorar atualizações a meio).
+- [ ] **[0.1.62] Confirmar em `adb logcat -s MLibCrossfade` que não fica `schedule skip reason=gain_not_ready` preso e que não é necessário force-stop para retomar as sobreposições.**
 - [ ] Avisos de navegação/ducking não quebram o áudio nem o ganho.
 
 ## 7. Regressões de metadata e serviço
@@ -90,8 +95,9 @@
 | Bluetooth/headset | PENDENTE | — |
 | Android Auto/DHU | PENDENTE | — |
 | Bind legacy Android Auto (0.1.61) | PENDENTE | — |
+| Latch de crossfade (0.1.62) | PENDENTE | — |
 | Metadata/serviço | PENDENTE | — |
 
-**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.61 acrescenta o bind legacy do Android Auto e continua por validar em head-unit/DHU. As limitações de âmbito
+**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade e continua por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
 (ganho de álbum, limiter dinâmico, gapless, ganho medido no desktop, análise remota/streaming,
 validação de dispositivo) continuam abertas.
