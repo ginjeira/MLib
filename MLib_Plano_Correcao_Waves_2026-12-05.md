@@ -620,7 +620,7 @@ Corrige a regressão de abertura no Android Auto introduzida pelo endurecimento 
 ## 27. Pós-verificação 0.1.62 — latch de agendamento/ganho do crossfade
 
 **Data:** 09-12-2026
-**Versão:** 0.1.62 (correção do latch de agendamento/ganho do crossfade; tag e publicação no passo de release)
+**Versão:** 0.1.62 (correção do latch de agendamento/ganho do crossfade; publicada em 09-12-2026 (run 48365630245))
 
 Corrige o latch que podia parar o crossfade em todas as faixas seguintes até um force-stop, sem alterar a regra de nunca fazer fade sem ganho resolvido.
 

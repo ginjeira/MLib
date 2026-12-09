@@ -13,12 +13,12 @@ Verificado em **09-12-2026**.
 
 | Item | Estado |
 |---|---|
-| Última release pública | **v0.1.61** ([release](https://github.com/ginjeira/MLib/releases/tag/v0.1.61)) |
-| Versão corrente | **v0.1.62 (local, não publicada)** (correção do latch de agendamento/ganho do crossfade: o `scheduleCrossfade` deixava de agendar novas sobreposições até force-stop quando o atraso era `<= 0`; passa a usar `crossfadeStartDelayMs` para iniciar um fade encurtado dentro da janela, reivindica `crossfadeStartKey` só após validação e limpa-a em todos os abortos para permitir retry, retenta o ganho `NotReady` sem lookup em curso (mantendo CF-01), recupera fades obsoletos no composto, ticker seguro a exceções, pré-carrega após handoff, auto-repara o avanço normal, regista `schedule skip reason=...` e tenta o build do composto duas vezes; validação em dispositivo/Android Auto/DHU pendente) |
+| Última release pública | **v0.1.62** ([release](https://github.com/ginjeira/MLib/releases/tag/v0.1.62)) |
+| Versão corrente | **v0.1.62 (publicada)** (correção do latch de agendamento/ganho do crossfade: o `scheduleCrossfade` deixava de agendar novas sobreposições até force-stop quando o atraso era `<= 0`; passa a usar `crossfadeStartDelayMs` para iniciar um fade encurtado dentro da janela, reivindica `crossfadeStartKey` só após validação e limpa-a em todos os abortos para permitir retry, retenta o ganho `NotReady` sem lookup em curso (mantendo CF-01), recupera fades obsoletos no composto, ticker seguro a exceções, pré-carrega após handoff, auto-repara o avanço normal, regista `schedule skip reason=...` e tenta o build do composto duas vezes; validação em dispositivo/Android Auto/DHU pendente) |
 | Versão anterior | **v0.1.61** (correção do bind legacy do Android Auto). |
 | Baseline de consolidação RC0–RC6 (histórico) | **v0.1.43** (tag local/histórica; ver log de release). |
-| Tags `v0.1.44`–`v0.1.61` | **Publicadas** com builds e assets em GitHub Releases; a tag `v0.1.43` é local/histórica e **não foi publicada**. O SHA-256 canónico de cada versão publicada é o respetivo `SHA256SUMS.txt` (não duplicado aqui) |
-| Tag v0.1.62 | **Preparada localmente**; tag e publicação manual pendentes |
+| Tags `v0.1.44`–`v0.1.62` | **Publicadas** com builds e assets em GitHub Releases; a tag `v0.1.43` é local/histórica e **não foi publicada**. O SHA-256 canónico de cada versão publicada é o respetivo `SHA256SUMS.txt` (não duplicado aqui) |
+| Tag v0.1.62 | **Publicada** (run `48365630245`); publicada em 09-12-2026 (`publishedAt` `2026-12-09T17:52:45Z`) |
 | Tag `v0.1.27` | **Criada** (`fda3eb0`); build `45039489724` |
 | Tag `v0.1.28` | **Criada** (`6ccff1b`); build `45043559683` |
 | Tag `v0.1.29` | **Criada** (`b8c5162`); build `45047965275` |
@@ -38,7 +38,7 @@ Verificado em **09-12-2026**.
 | Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035, 0.1.36 / 1036, 0.1.37 / 1037, 0.1.38 / 1038, 0.1.39 / 1039, 0.1.40 / 1040, 0.1.41 / 1041, 0.1.42 / 1042, 0.1.43 / 1043, 0.1.44 / 1044, 0.1.45 / 1045, 0.1.46 / 1046, 0.1.47 / 1047, 0.1.48 / 1048, 0.1.49 / 1049, 0.1.50 / 1050, 0.1.51 / 1051, 0.1.52 / 1052, 0.1.53 / 1053, 0.1.54 / 1054, 0.1.55 / 1055, 0.1.56 / 1056, 0.1.57 / 1057, 0.1.58 / 1058, 0.1.59 / 1059, 0.1.60 / 1060, 0.1.61 / 1061 e 0.1.62 / 1062 |
 | Assinatura | `6e8fc1d09b55e70c6183b8cbbebad96d935f01a24558af356b697a942541e200` |
 | Publicação automática | **Desativada**; cada versão é acordada com o owner |
-| Próxima versão | **v0.1.62 preparada** (correção do latch de agendamento/ganho do crossfade); publicação manual pendente |
+| Próxima versão | **A acordar** |
 
 **Hashes publicados (histórico até 0.1.42):**
 

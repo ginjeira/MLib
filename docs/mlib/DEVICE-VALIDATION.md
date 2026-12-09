@@ -1,7 +1,7 @@
 # MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.62)
 
 **Data:** 09-12-2026
-**Versão:** 0.1.62 (versionCode 1062); tag/publicação pendentes. A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade.
+**Versão:** 0.1.62 (versionCode 1062); publicada em 09-12-2026. A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade.
 **Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade e as regressões de metadata/serviço.
 **Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 426 de desktop = 478), mas não substitui saída de áudio física nem uma head-unit.
 
