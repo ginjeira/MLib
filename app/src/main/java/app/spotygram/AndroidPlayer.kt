@@ -58,7 +58,13 @@ class AndroidPlayer(
     }
     private fun applyVolume() {
         if (released) return
-        runCatching { native.volume = baseVolume }
+        if (crossfadePlayer != null) {
+            // The composite owns the envelope and applies each engine's effects factor itself.
+            runCatching { native.volume = baseVolume }
+        } else {
+            val factor = effects?.volumeFactor ?: 1f
+            runCatching { native.volume = (baseVolume * factor).coerceIn(0f, 1f) }
+        }
     }
     override fun prepare() = native.prepare()
     override fun play() = native.play()
@@ -79,6 +85,27 @@ class AndroidPlayer(
     override fun setTrackReplayGain(gainDb: Float?, peak: Float?) {
         crossfadePlayer?.setTrackReplayGain(gainDb, peak)
             ?: effects?.setTrackReplayGain(gainDb, peak)
+    }
+    override fun setGainEnabled(enabled: Boolean) {
+        val composite = crossfadePlayer
+        if (composite != null) {
+            composite.setGainEnabled(enabled)
+        } else {
+            effects?.setGainEnabled(enabled)
+            applyVolume()
+        }
+    }
+    override fun setTrackGain(gainDb: Float?) {
+        val composite = crossfadePlayer
+        if (composite != null) {
+            composite.setTrackGain(gainDb)
+        } else {
+            effects?.setTrackGain(gainDb)
+            applyVolume()
+        }
+    }
+    override fun setNextTrackGain(gainDb: Float?) {
+        crossfadePlayer?.setNextTrackGain(gainDb)
     }
     override fun setNextTrackReplayGain(gainDb: Float?, peak: Float?) {
         crossfadePlayer?.setNextTrackReplayGain(gainDb, peak)

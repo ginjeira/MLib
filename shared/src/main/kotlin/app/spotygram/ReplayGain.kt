@@ -28,10 +28,16 @@ val ReplayGainLookup.infoOrNull: ReplayGainInfo?
 
 /**
  * Target held by the inactive engine for the preloaded next item. [ready] is only true after
- * the lookup resolves; [info] may legitimately be null (no ReplayGain tags). An unresolved
- * target never matches, which keeps the overlap gate deterministic.
+ * the lookup resolves; [info] may legitimately be null (no ReplayGain tags). [target] carries
+ * the resolved policy decision (measured, ReplayGain or neutral) that Android applies.
+ * An unresolved target never matches, which keeps the overlap gate deterministic.
  */
-data class NextGainTarget(val id: String?, val info: ReplayGainInfo?, val ready: Boolean) {
+data class NextGainTarget(
+    val id: String?,
+    val info: ReplayGainInfo?,
+    val ready: Boolean,
+    val target: GainTarget? = null,
+) {
     val resolved: Boolean
         get() = ready && id != null
 
@@ -40,7 +46,7 @@ data class NextGainTarget(val id: String?, val info: ReplayGainInfo?, val ready:
     fun cleared(): NextGainTarget = NONE
 
     companion object {
-        val NONE = NextGainTarget(null, null, false)
+        val NONE = NextGainTarget(null, null, false, null)
     }
 }
 

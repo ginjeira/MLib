@@ -5,6 +5,7 @@ import android.media.audiofx.LoudnessEnhancer
 import android.util.Log
 import androidx.media3.exoplayer.ExoPlayer
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import androidx.media3.common.Player as NativePlayer
 
@@ -25,6 +26,14 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
     private var preampDb = 0f
     private var trackGainDb: Float? = null
     private var trackPeak: Float? = null
+    // Measured/ReplayGain path. Positive gain uses LoudnessEnhancer; negative gain is applied
+    // by the engine volume so attenuation does not depend on OEM negative-boost support.
+    private var measuredEnabled = false
+    private var measuredGainDb: Float? = null
+    private var appliedMeasuredMb: Int? = null
+    private var appliedMeasuredEnabled = false
+    @Volatile var volumeFactor: Float = 1f
+        private set
     private var released = false
     private val sessionListener =
         object : NativePlayer.Listener {
@@ -63,6 +72,12 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
 
     fun setNormalization(enabled: Boolean, preampDb: Float) {
         if (released) return
+        // The measured path owns the enhancer/volume while it is active. The legacy toggle
+        // only drives engines that never called setGainEnabled.
+        if (measuredEnabled) {
+            Log.d(TAG, "[$label] legacy normalization ignored (measured gain active)")
+            return
+        }
         normalizationEnabled = enabled
         this.preampDb = preampDb
         if (!enabled) {
@@ -77,6 +92,10 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
 
     fun setTrackReplayGain(gainDb: Float?, peak: Float?) {
         if (released) return
+        if (measuredEnabled) {
+            Log.d(TAG, "[$label] legacy track gain ignored (measured gain active)")
+            return
+        }
         trackGainDb = gainDb
         trackPeak = peak
         Log.d(
@@ -89,6 +108,40 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
         } else {
             updateLoudness()
         }
+    }
+
+    /** Enables the measured/ReplayGain path; disabling restores unity engine volume. */
+    fun setGainEnabled(enabled: Boolean) {
+        if (released) return
+        measuredEnabled = enabled
+        if (!enabled) {
+            volumeFactor = 1f
+            disableMeasuredLoudness()
+            Log.d(TAG, "[$label] measured gain off session=${sessionOf()}")
+            return
+        }
+        Log.d(TAG, "[$label] measured gain on session=${sessionOf()}")
+        applyMeasuredGain()
+    }
+
+    /**
+     * Stores the final policy gain (preamp and ceiling already applied). Positive gain is
+     * boosted with the enhancer; negative gain attenuates through the engine volume factor.
+     */
+    fun setTrackGain(gainDb: Float?) {
+        if (released) return
+        measuredGainDb = gainDb
+        Log.d(
+            TAG,
+            "[$label] measured track gain=$gainDb enabled=$measuredEnabled " +
+                "session=${sessionOf()}"
+        )
+        if (!measuredEnabled) {
+            volumeFactor = 1f
+            disableMeasuredLoudness()
+            return
+        }
+        applyMeasuredGain()
     }
 
     private fun attachEqualizer() {
@@ -137,16 +190,102 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
 
     private fun attachLoudness() {
         releaseLoudness()
-        if (!normalizationEnabled) return
-        val session = runCatching { exo.audioSessionId }.getOrNull() ?: return
-        if (session <= 0) return
+        if (!loudnessNeeded()) return
+        ensureLoudness() ?: return
+        applyLoudness()
+    }
+
+    /** Legacy normalization always wanted an enhancer; measured mode only for positive gain. */
+    private fun loudnessNeeded(): Boolean =
+        if (measuredEnabled) {
+            val gain = measuredGainDb
+            gain != null && gain.isFinite() && gain > GAIN_EPS_DB
+        } else {
+            normalizationEnabled
+        }
+
+    /** Creates the enhancer without applying a target; callers choose legacy or measured. */
+    private fun ensureLoudness(): LoudnessEnhancer? {
+        loudness?.let { return it }
+        val session = runCatching { exo.audioSessionId }.getOrNull() ?: return null
+        if (session <= 0) return null
         val created =
             runCatching { LoudnessEnhancer(session) }
                 .onFailure { Log.w(TAG, "[$label] loudness attach failed session=$session", it) }
-                .getOrNull() ?: return
+                .getOrNull() ?: return null
         loudness = created
+        appliedLoudness = null
+        appliedMeasuredMb = null
+        appliedMeasuredEnabled = false
         Log.d(TAG, "[$label] loudness attached session=$session")
-        updateLoudness()
+        return created
+    }
+
+    private fun applyLoudness() {
+        if (measuredEnabled) applyMeasuredGain() else updateLoudness()
+    }
+
+    /**
+     * Applies a final measured target. Positive gain is boosted by the enhancer; negative gain
+     * is attenuation through [volumeFactor], so it does not rely on OEM negative-mB support.
+     */
+    private fun applyMeasuredGain() {
+        if (released) return
+        val gain = measuredGainDb
+        when {
+            !measuredEnabled || gain == null || !gain.isFinite() -> {
+                volumeFactor = 1f
+                disableMeasuredLoudness()
+            }
+            gain > GAIN_EPS_DB -> {
+                volumeFactor = 1f
+                val effect = ensureLoudness() ?: return
+                val millibels = (gain * 100f).roundToInt()
+                if (appliedMeasuredMb == millibels && appliedMeasuredEnabled) return
+                val session = sessionOf()
+                runCatching {
+                        effect.setTargetGain(millibels)
+                        effect.setEnabled(true)
+                    }
+                    .onSuccess {
+                        appliedMeasuredMb = millibels
+                        appliedMeasuredEnabled = true
+                        Log.d(
+                            TAG,
+                            "[$label] measured gain target=${millibels}mB " +
+                                "volumeFactor=$volumeFactor applied session=$session"
+                        )
+                    }
+                    .onFailure {
+                        Log.w(
+                            TAG,
+                            "[$label] measured gain target=${millibels}mB failed " +
+                                "session=$session applied=${appliedMeasuredMb}",
+                            it,
+                        )
+                    }
+            }
+            gain <= -GAIN_EPS_DB -> {
+                volumeFactor = 10.0.pow(gain.toDouble() / 20.0).toFloat()
+                disableMeasuredLoudness()
+                Log.d(
+                    TAG,
+                    "[$label] measured attenuation gain=$gain " +
+                        "volumeFactor=$volumeFactor session=${sessionOf()}"
+                )
+            }
+            else -> {
+                volumeFactor = 1f
+                disableMeasuredLoudness()
+                Log.d(TAG, "[$label] measured gain neutral gain=$gain")
+            }
+        }
+    }
+
+    private fun disableMeasuredLoudness() {
+        runCatching { loudness?.setEnabled(false) }
+        appliedMeasuredMb = null
+        appliedMeasuredEnabled = false
     }
 
     private fun updateLoudness() {
@@ -188,6 +327,8 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
 
     private fun releaseLoudness() {
         appliedLoudness = null
+        appliedMeasuredMb = null
+        appliedMeasuredEnabled = false
         val current = loudness ?: return
         loudness = null
         runCatching { current.setEnabled(false) }
@@ -208,5 +349,6 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
 
     private companion object {
         private const val TAG = "MLibCrossfade"
+        private const val GAIN_EPS_DB = 0.01f
     }
 }

@@ -1,6 +1,8 @@
 package app.spotygram
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -52,5 +54,24 @@ class ReplayGainReadinessTest {
         val afterHandoff = resolved.cleared()
         assertFalse(afterHandoff.resolved)
         assertFalse(crossfadeTargetResolved("next", afterHandoff))
+    }
+
+    @Test
+    fun nextTargetCarriesTheResolvedPolicyDecision() {
+        val policy = GainTarget(4f, -1f, GainSource.MEASURED, true)
+        val target = NextGainTarget("next", null, ready = true, target = policy)
+        assertEquals(policy, target.target)
+        assertTrue(target.matches("next"))
+        assertTrue(crossfadeTargetResolved("next", target))
+        assertNull(NextGainTarget.NONE.target)
+        assertNull(NextGainTarget.NONE.cleared().target)
+    }
+
+    @Test
+    fun unresolvedTargetDropsThePolicyDecision() {
+        val policy = GainTarget(-6f, -1f, GainSource.REPLAYGAIN, true)
+        val unresolved = NextGainTarget("next", null, ready = false, target = policy)
+        assertFalse(unresolved.resolved)
+        assertFalse(crossfadeTargetResolved("next", unresolved))
     }
 }

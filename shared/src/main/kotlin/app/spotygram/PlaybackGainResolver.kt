@@ -36,6 +36,7 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
     private var cacheKey: CacheKey? = null
     private var cacheValue: PlaybackGainLookup? = null
 
+    @Synchronized
     fun load(trackId: String): PlaybackGainLookup {
         val track = app.track(trackId) ?: return PlaybackGainLookup.NotReady
         if (track.path.isEmpty()) return PlaybackGainLookup.NotReady
@@ -67,6 +68,7 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
     }
 
     /** Drops the memoized target so the next [load] re-reads the cache and tags. */
+    @Synchronized
     fun invalidate() {
         cacheKey = null
         cacheValue = null

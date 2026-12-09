@@ -116,6 +116,36 @@ class CrossfadePlayer(
         Log.d(TAG, "next target engine=$engine gain=$gainDb peak=$peak")
     }
 
+    /** Enables the measured path on both engines; each keeps its own attenuation factor. */
+    fun setGainEnabled(enabled: Boolean) {
+        effectsA.setGainEnabled(enabled)
+        effectsB.setGainEnabled(enabled)
+        applyVolumes()
+        Log.d(TAG, "measured gain enabled=$enabled ${engineVolumes()}")
+    }
+
+    /** Applies the resolved final gain to the audible engine and refreshes its volume factor. */
+    fun setTrackGain(gainDb: Float?) {
+        val engine = if (active === engineA) "A" else "B"
+        currentTargetGainDb = gainDb
+        currentTargetPeak = null
+        if (active === engineA) effectsA.setTrackGain(gainDb)
+        else effectsB.setTrackGain(gainDb)
+        applyVolumes()
+        Log.d(TAG, "measured track target engine=$engine gain=$gainDb")
+    }
+
+    /** Applies the resolved final gain to the preloaded engine; never re-applied at handoff. */
+    fun setNextTrackGain(gainDb: Float?) {
+        val engine = if (active === engineA) "B" else "A"
+        nextTargetGainDb = gainDb
+        nextTargetPeak = null
+        if (active === engineA) effectsB.setTrackGain(gainDb)
+        else effectsA.setTrackGain(gainDb)
+        applyVolumes()
+        Log.d(TAG, "measured next target engine=$engine gain=$gainDb")
+    }
+
     fun beginCrossfade(fadeMs: Long): Boolean {
         if (released || machine.phase == CrossfadePhase.CROSSFADING) return false
         val next = logicalItems.getOrNull(currentIndex + 1)
@@ -849,8 +879,8 @@ class CrossfadePlayer(
     }
 
     private fun applyVolumes() {
-        val a = (userVolume * gainOf(engineA)).coerceIn(0f, 1f)
-        val b = (userVolume * gainOf(engineB)).coerceIn(0f, 1f)
+        val a = (userVolume * gainOf(engineA) * effectsA.volumeFactor).coerceIn(0f, 1f)
+        val b = (userVolume * gainOf(engineB) * effectsB.volumeFactor).coerceIn(0f, 1f)
         runCatching { engineA.volume = a }
         runCatching { engineB.volume = b }
     }

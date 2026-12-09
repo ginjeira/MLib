@@ -48,6 +48,15 @@ interface Player {
     fun setEqualizer(preset: String) {}
     fun setNormalization(enabled: Boolean, preampDb: Float) {}
     fun setTrackReplayGain(gainDb: Float?, peak: Float?) {}
+    /**
+     * Enables measured/ReplayGain loudness on engines that apply it directly (Android).
+     * Desktop mpv keeps its tag-driven [setNormalization] path and ignores this.
+     */
+    fun setGainEnabled(enabled: Boolean) {}
+    /** Applies the resolved gain (preamp/ceiling already included) to the current track. */
+    fun setTrackGain(gainDb: Float?) {}
+    /** Applies the resolved gain to the preloaded next track; composite-only. */
+    fun setNextTrackGain(gainDb: Float?) {}
     /** True only for the dual-engine Android composite; other engines have no crossfade. */
     val supportsTrueCrossfade: Boolean get() = false
     /** Starts an overlapping fade; returns false when no overlap is possible. */
