@@ -1,9 +1,11 @@
-# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.62)
+# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.63)
 
-**Data:** 09-12-2026
-**Versão:** 0.1.62 (versionCode 1062); publicada em 09-12-2026. A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade.
-**Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade e as regressões de metadata/serviço.
-**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 426 de desktop = 478), mas não substitui saída de áudio física nem uma head-unit.
+**Data:** 10-12-2026
+**Versão:** 0.1.63 (versionCode 1063); preparada localmente, ainda não publicada. A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade e a 0.1.63 acrescenta a de Lote 1+2 (duplicados e EQ personalizado).
+**Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade, os duplicados e o equalizador personalizado, e as regressões de metadata/serviço.
+**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 496 de desktop = 548), mas não substitui saída de áudio física nem uma head-unit.
+
+> Owner report (10-12-2026, 0.1.62): Android Auto opens and crossfade works; normalization still to evaluate.
 
 > Este documento não declara nenhuma destas verificações como feitas. Marcar cada linha apenas
 > com evidência registada (dispositivo, build, data, resultado). Ver também
@@ -17,9 +19,9 @@
 
 ## 1. Instalação e atualização
 
-- [ ] Instalar 0.1.62 limpa (release assinada) num dispositivo Android.
+- [ ] Instalar 0.1.63 limpa (release assinada) num dispositivo Android.
 - [ ] Atualizar de uma versão anterior (p.ex. 0.1.59) sem perder biblioteca, playlists, favoritas, fila/posição nem chave CloudSync.
-- [ ] Confirmar `versionName` 0.1.62 / `versionCode` 1062 e package `pt.ginjeira.mlib`.
+- [ ] Confirmar `versionName` 0.1.63 / `versionCode` 1063 e package `pt.ginjeira.mlib`.
 - [ ] Abrir a app, reproduzir uma faixa e confirmar que a migração de schema 15→16 não bloqueia o arranque.
 
 ## 2. Normalização medida — análise
@@ -81,7 +83,18 @@
 - [ ] Serviço de loudness e serviço de metadados não colidem (notificações distintas, sem ANR).
 - [ ] Reinício da app preserva fila/posição, modo de loudness e duração de crossfade.
 
-## 8. Resultado
+## 8. Lote 1+2 — duplicados e EQ personalizado (0.1.63)
+
+- [ ] **[0.1.63] Rever duplicados — fusão em massa com grupos fortes selecionados por omissão, grupos possíveis advisórios, detalhes por faixa e escolha do keeper.**
+- [ ] **[0.1.63] Confirmação antes de fundir e snapshot JSON opcional; a fusão é atómica e preserva ano/género/art do melhor doador, favoritos, playlists, álbuns, downloads e progresso.**
+- [ ] **[0.1.63] Sem ressurreição após reindexação/reconvergência: as faixas fundidas ficam protegidas por tombstones.**
+- [ ] **[0.1.63] Faixas derivadas de perfil ficam de fora da fusão.**
+- [ ] **[0.1.63] Filtro “No dispositivo” com label em Todas as músicas; a ajuda da duração mínima do áudio fica visível inline.**
+- [ ] **[0.1.63] EQ personalizado — oito bandas (60 Hz–8 kHz, ±12 dB) e preamp 0–−12 dB aplicados em live no telemóvel e no Android Auto.**
+- [ ] **[0.1.63] Sem clipping audível com boost de bandas + preamp; confirmar o mapeamento de bandas (contagem/frequências dependentes do OEM).**
+- [ ] **[0.1.63] EQ guardado localmente (não sincronizado) e persistido após reinício.**
+
+## 9. Resultado
 
 | Área | Estado | Evidência / notas |
 |---|---|---|
@@ -96,8 +109,9 @@
 | Android Auto/DHU | PENDENTE | — |
 | Bind legacy Android Auto (0.1.61) | PENDENTE | — |
 | Latch de crossfade (0.1.62) | PENDENTE | — |
+| Lote 1+2 (0.1.63) | PENDENTE | — |
 | Metadata/serviço | PENDENTE | — |
 
-**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade e continua por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
+**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade e a 0.1.63 acrescenta Lote 1+2 (duplicados e EQ personalizado), ambos por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
 (ganho de álbum, limiter dinâmico, gapless, ganho medido no desktop, análise remota/streaming,
 validação de dispositivo) continuam abertas.

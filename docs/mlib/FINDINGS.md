@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026; Centro de Metadados nas Definições 0.1.57: 08-12-2026; correção P0 do crossfade 0.1.58: 08-12-2026; crossfade até 60 s 0.1.59: 09-12-2026; normalização de loudness medida P1 ao nível da faixa 0.1.60: 09-12-2026; correção do bind legacy do Android Auto 0.1.61: 09-12-2026; correção do latch de agendamento/ganho do crossfade 0.1.62: 09-12-2026)
-**Versão:** 1.16 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56 + Centro de Metadados nas Definições 0.1.57 + correção P0 do contrato de ganho do crossfade 0.1.58 + crossfade até 60 s 0.1.59 + normalização de loudness medida P1 track-level 0.1.60 + correção do bind legacy do Android Auto 0.1.61 + correção do latch de agendamento/ganho do crossfade 0.1.62)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026; Centro de Metadados nas Definições 0.1.57: 08-12-2026; correção P0 do crossfade 0.1.58: 08-12-2026; crossfade até 60 s 0.1.59: 09-12-2026; normalização de loudness medida P1 ao nível da faixa 0.1.60: 09-12-2026; correção do bind legacy do Android Auto 0.1.61: 09-12-2026; correção do latch de agendamento/ganho do crossfade 0.1.62: 09-12-2026; duplicados/custom EQ 0.1.63: 10-12-2026)
+**Versão:** 1.17 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56 + Centro de Metadados nas Definições 0.1.57 + correção P0 do contrato de ganho do crossfade 0.1.58 + crossfade até 60 s 0.1.59 + normalização de loudness medida P1 track-level 0.1.60 + correção do bind legacy do Android Auto 0.1.61 + correção do latch de agendamento/ganho do crossfade 0.1.62 + duplicados/custom EQ 0.1.63)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -584,3 +584,25 @@ Android Auto/DHU e a recuperação após reinício do serviço continuam pendent
 **Limites:** o medidor aceita exatamente 44,1/48 kHz e 1/2/6 canais; layouts diferentes devolvem
 `null` (categoria `UNSUPPORTED`). O true peak tem transitórios nas fronteiras por zero-padding. O
 ganho final depende do `LoudnessEnhancer`/volume de cada OEM e só se valida em dispositivo.
+
+---
+
+## Duplicados — ciclo de vida (0.1.63)
+
+**Data:** 10-12-2026.
+
+> **Natureza:** Lote 1 (duplicados #5/#6 e #7/#8) implementado localmente na 0.1.63. O tratamento
+> de duplicados fica coerente na aquisição, na fusão manual e na reindexação; a fusão em massa em
+> “Rever duplicados” é atómica e protegida por tombstones. A validação física em
+> dispositivo/Android Auto continua pendente.
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| DUP-01 | Identidade fragmentada / prevenção | CORRIGIDO | `TrackDuplicates.kt` (modelo forte/possível partilhado); `AcquisitionDedup.kt`; `MusicAcquisition.kt` (destino refrescado e fontes completas com dedup cross-source); `Library.kt` (pré-indexação) | `TrackDuplicatesTest`; `AcquisitionDedupTest` | A dedup da aquisição usa o mesmo modelo forte/possível que a Biblioteca e corre contra um destino refrescado, prevenindo duplicados no primeiro job. |
+| DUP-02 | Fusão manual/opaca | CORRIGIDO | `DuplicateMergeSelection.kt` (grupos fortes/possíveis, escolha do keeper, detalhes por faixa, snapshot JSON); `Library.kt` (fusão atómica) | `DuplicateMergeSelectionTest` | “Rever duplicados” oferece fusão em massa com grupos fortes selecionados por omissão, grupos possíveis advisórios, confirmação e snapshot JSON opcional. |
+| DUP-03 | Ressurreição por tombstone na reindexação | CORRIGIDO | `LibrarySync.kt`; `Library.kt` (tombstones persistentes); `DuplicateMergeSelection.kt` | `TrackDuplicatesTest`; `LibrarySyncConvergenceTest` | As faixas fundidas ficam protegidas por tombstones e não ressuscitam na reindexação nem na convergência do CloudSync. |
+| DUP-04 | Fusão de faixas derivadas de perfil | CORRIGIDO | `DuplicateMergeSelection.kt` (exclusão de faixas de perfil); `TrackDuplicates.kt` | `DuplicateMergeSelectionTest` | Faixas derivadas de perfil ficam fora dos grupos fundíveis; a fusão preserva ano/género/art do melhor doador, favoritos, playlists, álbuns, downloads e progresso. |
+
+**Limites:** os tombstones são permanentes, pelo que não existe undo real/backup restaurável; não
+há fingerprint de áudio para duplicados “possíveis”, que continuam advisórios; e a validação em
+dispositivo/Android Auto da fusão em massa e da ausência de ressurreição continua pendente.

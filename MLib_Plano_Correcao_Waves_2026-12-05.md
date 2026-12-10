@@ -632,3 +632,19 @@ Corrige o latch que podia parar o crossfade em todas as faixas seguintes até um
 6. **Diagnóstico.** Todos os regressos antecipados do agendamento registam `schedule skip reason=...` em `MLibCrossfade`.
 7. **Testes.** Novo `CrossfadeSchedulingTest` (16): janela de fade, início imediato, faixa curta, faixa terminada, conversão por velocidade, fade desativado/duração desconhecida, watchdog do composto, `shouldPreloadNextGain` e ausência de próximo. Totais: 52 servidor + 426 desktop (410 + 16) = 478. Baseline Android em CI.
 8. **Limitações/validação.** Validação de áudio em dispositivo, Android Auto/DHU, seek para os últimos 15 s, faixa <15 s, ganho inicialmente `NotReady` e várias transições continuam pendentes. Se o composto não construir após as duas tentativas, o serviço fica em motor único até um novo serviço/processo.
+
+---
+
+## 28. Pós-verificação 0.1.63 — Lotes 1+2 (duplicados + EQ personalizado)
+
+**Data:** 10-12-2026
+**Versão:** 0.1.63 (Lote 1+2; preparada localmente, publicação manual pendente)
+
+Combina o **Lote 1 (duplicados #5/#6 e #7/#8)** e o **Lote 2 (EQ personalizado #3)** numa única versão local.
+
+1. **Duplicados.** A dedup da aquisição passa a correr contra um destino refrescado (e fontes completas quando a dedup cross-source está ativa) com um modelo forte/possível partilhado (`TrackDuplicates`). As faixas fundidas ficam protegidas por tombstones, pelo que não ressuscitam na reindexação/reconvergência. “Rever duplicados” ganha fusão em massa: grupos fortes selecionados por omissão, grupos possíveis advisórios, detalhes por faixa, escolha do keeper, confirmação e snapshot JSON opcional (`DuplicateMergeSelection`). A fusão é atómica e preserva ano/género/art do melhor doador, favoritos, playlists, álbuns, downloads e progresso; faixas de perfil ficam de fora.
+2. **Biblioteca.** Filtro **No dispositivo** com label em Todas as músicas e ajuda da duração mínima do áudio visível inline.
+3. **EQ personalizado.** Modo **Personalizado** com oito bandas (60 Hz–8 kHz, ±12 dB) e preamp 0–−12 dB, aplicado em live no Android e no mpv, guardado localmente (não sincronizado).
+4. **Testes.** 496 desktop + 52 servidor = 548, 0 falhas. Baseline Android em CI.
+5. **Residuais.** Não há undo real/backup restaurável (tombstones permanentes); não há fingerprint de áudio para duplicados possíveis; o EQ depende do número/centro de bandas e do range do OEM (várias bandas podem mapear para um alvo) e boost de bandas + preamp pode saturar/clipar; e a validação física de áudio/EQ e de duplicados em dispositivo e Android Auto/DHU continua pendente.
+6. **Publicação.** Manual e pendente; a tag `v0.1.63` ainda não foi criada.
