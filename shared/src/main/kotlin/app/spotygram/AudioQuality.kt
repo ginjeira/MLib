@@ -6,6 +6,9 @@ import kotlin.math.roundToInt
 /** One band of a graphic equalizer. [hz] is the centre frequency, [gainDb] the boost or cut. */
 data class EqBand(val hz: Int, val gainDb: Float)
 
+/** Playback surface whose equalizer profile is being edited. */
+enum class EqualizerTarget { DEVICE, CAR }
+
 /**
  * Local, per-device playback equalizer presets. The keys are persisted in the settings
  * preferences and intentionally stay out of `LibrarySync.settings` so two devices can use
@@ -66,7 +69,7 @@ data class CustomEqualizer(
     fun encodeGains(): String = gainsDb.joinToString(",") { formatEqDecimal(it) }
 }
 
-fun decodeCustomEqualizer(gains: String?, preampDb: Float): CustomEqualizer {
+fun decodeCustomEqualizerOrNull(gains: String?, preampDb: Float): CustomEqualizer? {
     val parsed =
         gains
             ?.split(',')
@@ -75,9 +78,13 @@ fun decodeCustomEqualizer(gains: String?, preampDb: Float): CustomEqualizer {
                 values.size == EQ_FREQUENCIES.size && values.all { it != null && it.isFinite() }
             }
             ?.map { it!! }
-            ?: List(EQ_FREQUENCIES.size) { 0f }
+            ?: return null
     return CustomEqualizer(parsed, preampDb).normalized()
 }
+
+fun decodeCustomEqualizer(gains: String?, preampDb: Float): CustomEqualizer =
+    decodeCustomEqualizerOrNull(gains, preampDb)
+        ?: CustomEqualizer(List(EQ_FREQUENCIES.size) { 0f }, preampDb).normalized()
 
 data class EqualizerCurve(
     val enabled: Boolean,
@@ -108,6 +115,32 @@ fun resolveEqualizerCurve(
         }
         else -> EqualizerCurve(enabled = true, bands = preset.bands(), preampDb = 0f)
     }
+
+/**
+ * Resolves the curve for the active playback surface. The car profile is only used while a car
+ * host media controller is connected; otherwise the device profile applies.
+ */
+fun activeEqualizerCurve(
+    carActive: Boolean,
+    devicePreset: EqualizerPreset,
+    deviceCustom: CustomEqualizer,
+    carPreset: EqualizerPreset,
+    carCustom: CustomEqualizer,
+): EqualizerCurve =
+    if (carActive) resolveEqualizerCurve(carPreset, carCustom)
+    else resolveEqualizerCurve(devicePreset, deviceCustom)
+
+/** Falls back to the device profile until a valid car profile is explicitly stored. */
+fun carEqualizerPresetKey(deviceKey: String?, carKey: String?): String {
+    val device = equalizerPreset(deviceKey ?: "off").key
+    if (carKey.isNullOrBlank()) return device
+    val car = equalizerPreset(carKey)
+    // A garbage car key also normalizes to OFF, so only an explicit "off" is stored OFF.
+    if (car != EqualizerPreset.OFF || carKey.trim().equals("off", ignoreCase = true)) {
+        return car.key
+    }
+    return device
+}
 
 fun nearestEqBand(centerHz: Int, bands: List<EqBand>): EqBand? =
     bands.minByOrNull { abs(it.hz - centerHz) }

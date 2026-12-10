@@ -105,6 +105,9 @@ fun SettingsSheet(
     val resumeMinutes by app.resumeMinutes.collectAsStateWithLifecycle()
     val currentEqualizer by app.equalizerPreset.collectAsStateWithLifecycle()
     val currentCustom by app.customEqualizer.collectAsStateWithLifecycle()
+    val currentCarEqualizer by app.carEqualizerPreset.collectAsStateWithLifecycle()
+    val currentCarCustom by app.carCustomEqualizer.collectAsStateWithLifecycle()
+    val carSession by app.carSession.collectAsStateWithLifecycle()
     val normalizePreampDb by app.normalizePreampDb.collectAsStateWithLifecycle()
     val loudnessMode by app.loudnessMode.collectAsStateWithLifecycle()
     val loudnessTargetLufs by app.loudnessTargetLufs.collectAsStateWithLifecycle()
@@ -119,6 +122,7 @@ fun SettingsSheet(
     var confirmArchive by remember { mutableStateOf(false) }
     var sleepDialog by remember { mutableStateOf(false) }
     var equalizerDialog by remember { mutableStateOf(false) }
+    var equalizerTarget by rememberSaveable { mutableStateOf(EqualizerTarget.DEVICE) }
     var equalizerCustomDialog by rememberSaveable { mutableStateOf(false) }
     var preampDialog by remember { mutableStateOf(false) }
     var loudnessModeDialog by remember { mutableStateOf(false) }
@@ -172,10 +176,17 @@ fun SettingsSheet(
                 )
                 ListItem(
                     headlineContent = { Text(tr(R.string.equalizer)) },
-                    supportingContent = { Text(equalizerLabel(currentEqualizer)) },
+                    supportingContent = {
+                        Text(equalizerSummary(currentEqualizer, currentCarEqualizer))
+                    },
                     leadingContent = { Icon(Icons.Rounded.Equalizer, null) },
                     trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
-                    modifier = Modifier.clickable { equalizerDialog = true },
+                    modifier =
+                        Modifier.clickable {
+                            equalizerTarget =
+                                if (carSession) EqualizerTarget.CAR else EqualizerTarget.DEVICE
+                            equalizerDialog = true
+                        },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
                 ListItem(
@@ -1240,6 +1251,27 @@ fun SettingsSheet(
             title = { Text(tr(R.string.equalizer)) },
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    val targetKey =
+                        if (equalizerTarget == EqualizerTarget.CAR) currentCarEqualizer
+                        else currentEqualizer
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = equalizerTarget == EqualizerTarget.DEVICE,
+                            onClick = { equalizerTarget = EqualizerTarget.DEVICE },
+                            label = { Text(tr(R.string.equalizer_target_device)) },
+                        )
+                        FilterChip(
+                            selected = equalizerTarget == EqualizerTarget.CAR,
+                            onClick = { equalizerTarget = EqualizerTarget.CAR },
+                            label = { Text(tr(R.string.equalizer_android_auto)) },
+                        )
+                    }
+                    Text(
+                        tr(R.string.equalizer_targets_help),
+                        Modifier.padding(top = 8.dp, bottom = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Text(
                         tr(R.string.equalizer_help),
                         Modifier.padding(bottom = 8.dp),
@@ -1247,15 +1279,15 @@ fun SettingsSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     EqualizerPreset.entries.forEach { preset ->
-                        val selected = preset.key == currentEqualizer
+                        val selected = preset.key == targetKey
                         TextButton(
                             onClick = {
                                 if (preset == EqualizerPreset.CUSTOM) {
                                     equalizerDialog = false
-                                    app.changeEqualizerPreset(preset.key)
+                                    app.changeEqualizerPreset(preset.key, equalizerTarget)
                                     equalizerCustomDialog = true
                                 } else {
-                                    app.changeEqualizerPreset(preset.key)
+                                    app.changeEqualizerPreset(preset.key, equalizerTarget)
                                     equalizerDialog = false
                                 }
                             },
@@ -1269,7 +1301,7 @@ fun SettingsSheet(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    app.changeEqualizerPreset(EqualizerPreset.OFF.key)
+                    app.changeEqualizerPreset(EqualizerPreset.OFF.key, equalizerTarget)
                     equalizerDialog = false
                 }) { Text(tr(R.string.equalizer_reset)) }
             },
@@ -1279,16 +1311,21 @@ fun SettingsSheet(
         )
     }
     if (equalizerCustomDialog) {
+        val targetCustom =
+            if (equalizerTarget == EqualizerTarget.CAR) currentCarCustom else currentCustom
         val gains =
             remember {
                 mutableStateListOf<Float>().apply {
-                    addAll(currentCustom.normalized().gainsDb)
+                    addAll(targetCustom.normalized().gainsDb)
                 }
             }
-        var preamp by remember { mutableStateOf(currentCustom.normalized().preampDb) }
+        var preamp by remember { mutableStateOf(targetCustom.normalized().preampDb) }
+        val targetLabel =
+            if (equalizerTarget == EqualizerTarget.CAR) tr(R.string.equalizer_android_auto)
+            else tr(R.string.equalizer_target_device)
         GlassDialog(
             onDismissRequest = { equalizerCustomDialog = false },
-            title = { Text(tr(R.string.equalizer_custom)) },
+            title = { Text("${tr(R.string.equalizer_custom)} · $targetLabel") },
             text = {
                 Column(
                     Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
@@ -1307,7 +1344,7 @@ fun SettingsSheet(
                                 value = gains[index],
                                 onValueChange = { gains[index] = it },
                                 onValueChangeFinished = {
-                                    app.changeCustomEqualizer(gains.toList(), preamp)
+                                    app.changeCustomEqualizer(gains.toList(), preamp, equalizerTarget)
                                 },
                                 valueRange = -12f..12f,
                                 steps = 47,
@@ -1332,7 +1369,7 @@ fun SettingsSheet(
                             value = preamp,
                             onValueChange = { preamp = it },
                             onValueChangeFinished = {
-                                app.changeCustomEqualizer(gains.toList(), preamp)
+                                app.changeCustomEqualizer(gains.toList(), preamp, equalizerTarget)
                             },
                             valueRange = -12f..0f,
                             steps = 23,
@@ -1359,7 +1396,7 @@ fun SettingsSheet(
                         onClick = {
                             for (i in gains.indices) gains[i] = 0f
                             preamp = 0f
-                            app.changeCustomEqualizer(gains.toList(), preamp)
+                            app.changeCustomEqualizer(gains.toList(), preamp, equalizerTarget)
                         }
                     ) {
                         Text(tr(R.string.equalizer_reset))
@@ -1369,7 +1406,7 @@ fun SettingsSheet(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        app.changeCustomEqualizer(gains.toList(), preamp)
+                        app.changeCustomEqualizer(gains.toList(), preamp, equalizerTarget)
                         equalizerCustomDialog = false
                     }
                 ) {
@@ -1802,6 +1839,13 @@ private fun equalizerLabel(key: String): String =
         EqualizerPreset.VOCAL -> tr(R.string.equalizer_vocal)
         EqualizerPreset.CUSTOM -> tr(R.string.equalizer_custom)
     }
+
+private fun equalizerSummary(deviceKey: String, carKey: String): String {
+    val device = equalizerLabel(deviceKey)
+    val car = equalizerLabel(carKey)
+    return if (device == car) device
+    else "$device · ${tr(R.string.equalizer_android_auto)}: $car"
+}
 
 private fun bandLabel(hz: Int): String =
     if (hz >= 1000) tr(R.string.equalizer_band_khz, hz / 1000)

@@ -1,5 +1,16 @@
 package app.spotygram
 
+/** Projection and automotive packages that act as an Android Auto / Automotive OS host. */
+val CAR_HOST_PACKAGES =
+    setOf(
+        "com.google.android.projection.gearhead",
+        "com.google.android.gms.car",
+        "com.google.android.apps.automotive",
+        "com.android.car",
+    )
+
+fun isCarHostPackage(packageName: String): Boolean = packageName in CAR_HOST_PACKAGES
+
 /** Authorization level for MLib's exported media library service. */
 enum class ControllerAccess {
     /** Full library browsing and playback (MLib itself, the Android system, projection hosts). */

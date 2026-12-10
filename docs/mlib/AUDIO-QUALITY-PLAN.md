@@ -1,6 +1,6 @@
 # MLib — Qualidade de reprodução: plano de áudio
 
-**Data:** 07-12-2026 (atualizado com a 0.1.50, durações até 60 s na 0.1.59 e normalização de loudness medida P1 ao nível da faixa na 0.1.60); proposta de EQ personalizado registada em 10-12-2026; EQ personalizado MVP implementado em 10-12-2026
+**Data:** 07-12-2026 (atualizado com a 0.1.50, durações até 60 s na 0.1.59 e normalização de loudness medida P1 ao nível da faixa na 0.1.60); proposta de EQ personalizado registada em 10-12-2026; EQ personalizado MVP implementado em 10-12-2026; perfis por superfície MVP implementados em 10-12-2026
 **Âmbito:** definições partilhadas, equalizador local (Android e desktop), normalização
 (medida no Android e ReplayGain por tags) e crossfade. Sem alterações ao formato de sync.
 
@@ -26,7 +26,7 @@
 | **6** | Normalização de volume | **IMPLEMENTADO**: medido no Android (0.1.60) ao nível da faixa, com ReplayGain como fallback; desktop usa ReplayGain |
 | **7** | Equalizador com presets e reset | **IMPLEMENTADO** |
 | **3** | Equalizador gráfico personalizado | **IMPLEMENTADO (MVP, publicado na 0.1.63)** (validação pendente; §5) |
-| **4** | Perfil de EQ por superfície (telemóvel/tablet vs Android Auto) | **BACKLOG** (§5.6; depende do ponto 3) |
+| **4** | Perfil de EQ por superfície (telemóvel/tablet vs Android Auto) | **IMPLEMENTADO (MVP, não publicado)** (validação pendente; §5.6) |
 
 Limites registados nesta entrega: o parser de tags cobre ID3v2 (MP3) e Vorbis comment (FLAC) e
 **não suporta MP4/OGG**; essa limitação aplica-se ao **fallback ReplayGain**, não ao modo medido,
@@ -362,7 +362,8 @@ a fila mantêm apenas indicadores XF/entrada/saída.
   reset, aplicado ao **motor único**, aos **dois motores do crossfade** (A/B) e ao **Android
   Auto** (que ouve a mesma curva do motor ativo).
 - **Companheiro (LMGL ponto 4):** perfis de EQ por superfície (telemóvel/tablet vs Android Auto)
-  ficam para uma fase posterior (§5.6); dependem do ponto 3.
+  foram implementados como MVP em 10-12-2026 (§5.6); a deteção AAOS/OEM e a validação em
+  dispositivo continuam pendentes.
 
 ### 5.2 UX
 
@@ -449,29 +450,42 @@ fun resolveEqualizerCurve(preset: EqualizerPreset, custom: CustomEqualizer?): Eq
 
 ### 5.6 Ponto 4 / Android Auto
 
-- **Hoje:** o Android Auto ouve a **mesma curva** do motor ativo (não há perfil separado).
-- **Ponto 4 (fase posterior):** perfil distinto por superfície exige **deteção de superfície**
-  (telemóvel/tablet vs Android Auto) e **chaves de curva por superfície**; fica na **Fase 3**,
-  dependente do ponto 3.
-- Não descrever os perfis por superfície como existentes até estarem implementados e validados.
+- **Perfis separados:** existem perfis **DEVICE** (telemóvel/tablet) e **CAR** (Android Auto),
+  guardados em preferências locais e **não sincronizadas** (`equalizer_preset_car`,
+  `equalizer_custom_gains_car`, `equalizer_preamp_db_car`). Enquanto nenhuma chave de carro
+  estiver guardada, o perfil de carro **herda** o perfil do dispositivo e **espelha** as
+  alterações do dispositivo até à primeira gravação de carro.
+- **Deteção:** um controlador de media de um car-host ligado ao `PlaybackService` (pacotes
+  `com.google.android.projection.gearhead`, `com.google.android.gms.car`,
+  `com.google.android.apps.automotive` e `com.android.car`) define `carSession`;
+  `onPostConnect`/`onDisconnected` derivam-no dos controladores atualmente ligados e
+  `onDestroy` limpa-o.
+- **Aplicação e UI:** `PlaybackQueue` combina `carSession` + os dois perfis e escolhe a curva
+  ativa; o diálogo do EQ tem um seletor **Telemóvel/tablet vs Android Auto** e mostra as duas
+  etiquetas quando diferem.
+- **Limitações:** a variância de pacotes em **AAOS/OEM** pode não ativar o perfil de carro;
+  `carSession` significa “está ligado um controlador de car-host”, não “o áudio está
+  encaminhado para o carro”; a **validação em dispositivo** continua pendente.
 
 ### 5.7 Fases e esforço
 
 - **Fase 1 — MVP (M):** **implementada** (publicada na 0.1.63): modelo/persistência/pipeline +
   Android e mpv + UI de sliders horizontais + testes.
 - **Fase 2 — polish (S–M):** **pendente**: barras verticais e acabamento de acessibilidade.
-- **Fase 3 — perfis por superfície (M–L):** **pendente**: deteção de superfície e curvas por
-  superfície (`§5.6`, ponto 4).
-- **Não publicado/agendado.** O MVP está implementado localmente sem versão nem publicação; as
-  fases 2 e 3 não estão atribuídas a uma versão.
+- **Fase 3 — perfis por superfície (M–L):** **implementada como MVP** (não publicada):
+  perfis DEVICE/CAR, herança/espelho e deteção por controlador de car-host (`§5.6`, ponto 4).
+  **Pendente:** deteção AAOS/OEM mais robusta e validação em dispositivo.
+- **Não publicado/agendado.** O MVP dos perfis por superfície está implementado localmente sem
+  versão nem publicação; as barras verticais/a11y (Fase 2) e o refinamento AAOS/OEM continuam
+  pendentes e não estão atribuídos a uma versão.
 
 ### 5.8 Testes e aceitação
 
 - **Testes puros:** normalização/clamp de ganhos e preamp; `resolveEqualizerCurve` (presets,
   `CUSTOM`, `OFF`); encode/decode CSV e **CSV malformado** (fallback plano); mapeamento “banda
   mais próxima”/`equalizerLevels` para dispositivos de **5/8/10 bandas**; construção do grafo
-  mpv. Estado atual: **496 testes desktop, 0 falhas** — `AudioQualityTest` **23** e
-  `MpvEqualizerTest` **7**.
+  mpv. Estado atual: **508 testes desktop, 0 falhas** — `AudioQualityTest` **32**,
+  `ServiceAccessTest` **16** e `MpvEqualizerTest` **7**.
 - **Validação em dispositivo:** **pendente** e necessária para o `android.media.audiofx.Equalizer`
   (bandas/intervalos dependentes do OEM), para a aplicação do preamp/clipping e para o Android
   Auto.
@@ -488,7 +502,7 @@ fun resolveEqualizerCurve(preset: EqualizerPreset, custom: CustomEqualizer?): Eq
 | EQ de hardware não anexa | `AudioEffects` usa `runCatching` e não quebra a reprodução, mas **não há aviso na UI** quando o efeito não pode ser anexado (ex.: sessão inválida). A reprodução continua sem EQ. |
 | Continuidade no crossfade | Aplicar a mesma curva a A e B via `AudioEffects`. |
 | Complexidade das barras verticais | MVP com sliders horizontais; barras na Fase 2. |
-| Deteção de superfície (AA/perfil) | Adiar para a Fase 3 (ponto 4); hoje AA ouve a curva única. |
+| Deteção de superfície (AA/perfil) | Perfis DEVICE/CAR por controlador de car-host; a variância de pacotes AAOS/OEM pode não ativar o perfil de carro e a validação em dispositivo está pendente. |
 
 - **Detalhe e evidência:** [`AUDIO-GAPS.md`](AUDIO-GAPS.md) secção 3.I. Decisão `D-026` em
   [`DECISIONS.md`](DECISIONS.md).

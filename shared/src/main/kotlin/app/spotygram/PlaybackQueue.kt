@@ -131,8 +131,20 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         app.playback = this
         equalizerJob =
             scope.launch {
-                combine(app.equalizerPreset, app.customEqualizer) { key, custom ->
-                        resolveEqualizerCurve(equalizerPreset(key), custom)
+                combine(
+                        app.carSession,
+                        app.equalizerPreset,
+                        app.customEqualizer,
+                        app.carEqualizerPreset,
+                        app.carCustomEqualizer,
+                    ) { car, dKey, dCustom, cKey, cCustom ->
+                        activeEqualizerCurve(
+                            car,
+                            equalizerPreset(dKey),
+                            dCustom,
+                            equalizerPreset(cKey),
+                            cCustom,
+                        )
                     }
                     .distinctUntilChanged()
                     .collect { exo.setEqualizerCurve(it) }

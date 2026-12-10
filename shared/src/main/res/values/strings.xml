@@ -648,6 +648,9 @@
     <string name="equalizer_preamp_help">Lowers the whole curve from 0 to -12 dB to leave headroom and avoid clipping.</string>
     <string name="equalizer_apply">Apply</string>
     <string name="equalizer_reset">Reset</string>
+    <string name="equalizer_target_device">Phone/tablet</string>
+    <string name="equalizer_android_auto">Android Auto</string>
+    <string name="equalizer_targets_help">Configure separate equalizer settings for this device and Android Auto.</string>
     <string name="volume_normalization">Volume normalization</string>
     <string name="volume_normalization_help">Uses local measured loudness analysis or ReplayGain tags on this device. Not synced.</string>
     <string name="volume_normalization_off">Off</string>

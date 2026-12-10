@@ -28,6 +28,27 @@ class ServiceAccessTest {
         )
 
     @Test
+    fun carHostPackagesAreRecognized() {
+        assertTrue(isCarHostPackage("com.google.android.projection.gearhead"))
+        assertTrue(isCarHostPackage("com.google.android.gms.car"))
+        assertTrue(isCarHostPackage("com.google.android.apps.automotive"))
+        assertTrue(isCarHostPackage("com.android.car"))
+    }
+
+    @Test
+    fun nonCarHostPackagesAreNotRecognized() {
+        assertFalse(isCarHostPackage("com.android.systemui"))
+        assertFalse(isCarHostPackage("com.android.bluetooth"))
+        assertFalse(isCarHostPackage(ownPackage))
+        assertFalse(isCarHostPackage("com.thirdparty.app"))
+    }
+
+    @Test
+    fun carHostAllowlistMatchesProjectionPolicy() {
+        assertTrue(CAR_HOST_PACKAGES.containsAll(trustedPackages))
+    }
+
+    @Test
     fun ownPackageGetsFullAccess() {
         assertEquals(ControllerAccess.FULL, access(packageName = ownPackage, uid = 10999))
     }

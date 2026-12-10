@@ -2,6 +2,7 @@ package app.spotygram
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -155,6 +156,41 @@ class AudioQualityTest {
     }
 
     @Test
+    fun decodeOrNullAcceptsValidAndZeroCurves() {
+        val zero = decodeCustomEqualizerOrNull("0,0,0,0,0,0,0,0", -2f)
+        assertNotNull(zero)
+        assertEquals(List(EQ_FREQUENCIES.size) { 0f }, zero!!.gainsDb)
+        assertEquals(-2f, zero.preampDb)
+
+        val valid = decodeCustomEqualizerOrNull("0,3,-1.5,12,-12,1,2,4", -3f)
+        assertEquals(
+            CustomEqualizer(listOf(0f, 3f, -1.5f, 12f, -12f, 1f, 2f, 4f), -3f).normalized(),
+            valid,
+        )
+    }
+
+    @Test
+    fun decodeOrNullRejectsMissingWrongLengthGarbageAndNonFinite() {
+        assertNull(decodeCustomEqualizerOrNull(null, -1f))
+        assertNull(decodeCustomEqualizerOrNull("1,2,3", -1f))
+        assertNull(decodeCustomEqualizerOrNull("garbage,1,2,3,4,5,6,7", -1f))
+        assertNull(decodeCustomEqualizerOrNull("NaN,0,0,0,0,0,0,0", -1f))
+        assertNull(decodeCustomEqualizerOrNull("Infinity,0,0,0,0,0,0,0", -1f))
+        assertNull(decodeCustomEqualizerOrNull("-Infinity,0,0,0,0,0,0,0", -1f))
+    }
+
+    @Test
+    fun decodeFallsBackToFlatWhenOrNullRejects() {
+        val flat = decodeCustomEqualizer("1,2,3", -1f)
+        assertEquals(List(EQ_FREQUENCIES.size) { 0f }, flat.gainsDb)
+        assertEquals(-1f, flat.preampDb)
+        assertEquals(
+            List(EQ_FREQUENCIES.size) { 0f },
+            decodeCustomEqualizer("NaN,0,0,0,0,0,0,0", -3f).gainsDb,
+        )
+    }
+
+    @Test
     fun decodeClampsValuesAndPreamp() {
         val decoded =
             decodeCustomEqualizer("20,-20,0,0,0,0,0,0", 9f)
@@ -163,6 +199,82 @@ class AudioQualityTest {
         assertEquals(0f, decoded.preampDb)
 
         assertEquals(-12f, decodeCustomEqualizer(null, -40f).preampDb)
+    }
+
+    @Test
+    fun activeCurveUsesDeviceProfileWhenCarInactive() {
+        val device = CustomEqualizer(gainsDb = List(EQ_FREQUENCIES.size) { 4f })
+        val car = CustomEqualizer(gainsDb = List(EQ_FREQUENCIES.size) { -4f })
+        val curve =
+            activeEqualizerCurve(
+                carActive = false,
+                devicePreset = EqualizerPreset.CUSTOM,
+                deviceCustom = device,
+                carPreset = EqualizerPreset.CUSTOM,
+                carCustom = car,
+            )
+        assertEquals(resolveEqualizerCurve(EqualizerPreset.CUSTOM, device), curve)
+        assertTrue(curve.bands.all { it.gainDb == 4f })
+    }
+
+    @Test
+    fun activeCurveUsesCarProfileWhenCarActive() {
+        val device = CustomEqualizer(gainsDb = List(EQ_FREQUENCIES.size) { 4f })
+        val car = CustomEqualizer(gainsDb = List(EQ_FREQUENCIES.size) { -4f })
+        val curve =
+            activeEqualizerCurve(
+                carActive = true,
+                devicePreset = EqualizerPreset.CUSTOM,
+                deviceCustom = device,
+                carPreset = EqualizerPreset.CUSTOM,
+                carCustom = car,
+            )
+        assertEquals(resolveEqualizerCurve(EqualizerPreset.CUSTOM, car), curve)
+        assertTrue(curve.bands.all { it.gainDb == -4f })
+    }
+
+    @Test
+    fun activeCurveSwitchesIndependentPresets() {
+        val flat = CustomEqualizer()
+        val deviceCurve =
+            activeEqualizerCurve(
+                carActive = false,
+                devicePreset = EqualizerPreset.BASS,
+                deviceCustom = flat,
+                carPreset = EqualizerPreset.VOCAL,
+                carCustom = flat,
+            )
+        val carCurve =
+            activeEqualizerCurve(
+                carActive = true,
+                devicePreset = EqualizerPreset.BASS,
+                deviceCustom = flat,
+                carPreset = EqualizerPreset.VOCAL,
+                carCustom = flat,
+            )
+        assertEquals(EqualizerPreset.BASS.bands(), deviceCurve.bands)
+        assertEquals(EqualizerPreset.VOCAL.bands(), carCurve.bands)
+    }
+
+    @Test
+    fun carPresetKeyInheritsWhenMissingOrInvalid() {
+        assertEquals("off", carEqualizerPresetKey(null, null))
+        assertEquals("rock", carEqualizerPresetKey("rock", null))
+        assertEquals("off", carEqualizerPresetKey(null, "not-a-preset"))
+        assertEquals("rock", carEqualizerPresetKey("rock", "not-a-preset"))
+        assertEquals("rock", carEqualizerPresetKey("rock", "   "))
+    }
+
+    @Test
+    fun carPresetKeyUsesExplicitKnownCarKey() {
+        assertEquals("jazz", carEqualizerPresetKey("rock", "jazz"))
+        assertEquals("off", carEqualizerPresetKey("rock", "off"))
+        assertEquals("off", carEqualizerPresetKey("rock", " OFF "))
+    }
+
+    @Test
+    fun carPresetKeyNormalizesOverrideKey() {
+        assertEquals("bass", carEqualizerPresetKey("rock", "  BASS  "))
     }
 
     @Test

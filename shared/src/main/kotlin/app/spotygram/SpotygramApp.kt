@@ -94,6 +94,20 @@ class SpotygramApp(val platform: Platform) {
             )
         )
     }
+    val carEqualizerPreset by lazy {
+        MutableStateFlow(
+            carEqualizerPresetKey(
+                prefs.getString("equalizer_preset", "off"),
+                prefs.getString("equalizer_preset_car", null),
+            )
+        )
+    }
+    val carCustomEqualizer by lazy { MutableStateFlow(storedCarCustomEqualizer()) }
+    val carSession = MutableStateFlow(false)
+
+    fun setCarSession(active: Boolean) {
+        if (carSession.value != active) carSession.value = active
+    }
     val normalizeVolume by lazy {
         MutableStateFlow(prefs.getBoolean("normalize_volume", false))
     }
@@ -203,6 +217,12 @@ class SpotygramApp(val platform: Platform) {
                 prefs.getString("equalizer_custom_gains", null),
                 prefs.getFloat("equalizer_preamp_db", 0f),
             )
+        carEqualizerPreset.value =
+            carEqualizerPresetKey(
+                prefs.getString("equalizer_preset", "off"),
+                prefs.getString("equalizer_preset_car", null),
+            )
+        carCustomEqualizer.value = storedCarCustomEqualizer()
         normalizeVolume.value = prefs.getBoolean("normalize_volume", false)
         normalizePreampDb.value =
             prefs.getFloat("normalize_preamp_db", 0f).coerceIn(-12f, 12f)
@@ -343,24 +363,71 @@ class SpotygramApp(val platform: Platform) {
     }
 
     fun equalizerCurve(): EqualizerCurve =
-        resolveEqualizerCurve(equalizerPreset(equalizerPreset.value), customEqualizer.value)
+        activeEqualizerCurve(
+            carSession.value,
+            equalizerPreset(equalizerPreset.value),
+            customEqualizer.value,
+            equalizerPreset(carEqualizerPreset.value),
+            carCustomEqualizer.value,
+        )
 
-    fun changeEqualizerPreset(value: String) {
+    fun changeEqualizerPreset(
+        value: String,
+        target: EqualizerTarget = EqualizerTarget.DEVICE,
+    ) {
         val preset = equalizerPreset(value)
-        prefs.edit().putString("equalizer_preset", preset.key).apply()
-        equalizerPreset.value = preset.key
+        when (target) {
+            EqualizerTarget.DEVICE -> {
+                prefs.edit().putString("equalizer_preset", preset.key).apply()
+                equalizerPreset.value = preset.key
+                // The car profile inherits the device preset until a car key is stored.
+                if (prefs.getString("equalizer_preset_car", null) == null) {
+                    carEqualizerPreset.value = preset.key
+                }
+            }
+            EqualizerTarget.CAR -> {
+                prefs.edit().putString("equalizer_preset_car", preset.key).apply()
+                carEqualizerPreset.value = preset.key
+            }
+        }
     }
 
-    fun changeCustomEqualizer(gains: List<Float>, preampDb: Float) {
+    fun changeCustomEqualizer(
+        gains: List<Float>,
+        preampDb: Float,
+        target: EqualizerTarget = EqualizerTarget.DEVICE,
+    ) {
         val normalized = CustomEqualizer(gains, preampDb).normalized()
-        prefs
-            .edit()
-            .putString("equalizer_custom_gains", normalized.encodeGains())
-            .putFloat("equalizer_preamp_db", normalized.preampDb)
-            .apply()
-        customEqualizer.value = normalized
-        equalizerPreset.value = EqualizerPreset.CUSTOM.key
-        prefs.edit().putString("equalizer_preset", EqualizerPreset.CUSTOM.key).apply()
+        when (target) {
+            EqualizerTarget.DEVICE -> {
+                prefs
+                    .edit()
+                    .putString("equalizer_custom_gains", normalized.encodeGains())
+                    .putFloat("equalizer_preamp_db", normalized.preampDb)
+                    .putString("equalizer_preset", EqualizerPreset.CUSTOM.key)
+                    .apply()
+                customEqualizer.value = normalized
+                equalizerPreset.value = EqualizerPreset.CUSTOM.key
+                // Mirror the device curve into the inherited car profile until it is stored.
+                if (prefs.getString("equalizer_custom_gains_car", null) == null) {
+                    carCustomEqualizer.value = normalized
+                }
+                // The inherited car preset must switch to CUSTOM to use the mirrored gains.
+                if (prefs.getString("equalizer_preset_car", null) == null) {
+                    carEqualizerPreset.value = EqualizerPreset.CUSTOM.key
+                }
+            }
+            EqualizerTarget.CAR -> {
+                prefs
+                    .edit()
+                    .putString("equalizer_custom_gains_car", normalized.encodeGains())
+                    .putFloat("equalizer_preamp_db_car", normalized.preampDb)
+                    .putString("equalizer_preset_car", EqualizerPreset.CUSTOM.key)
+                    .apply()
+                carCustomEqualizer.value = normalized
+                carEqualizerPreset.value = EqualizerPreset.CUSTOM.key
+            }
+        }
     }
 
     fun changeNormalizeVolume(value: Boolean) {
@@ -402,6 +469,16 @@ class SpotygramApp(val platform: Platform) {
             albumMode = false,
             ceilingDbtp = loudnessCeilingDbtp.value,
         )
+
+    /**
+     * Reads the car custom curve. Until the car profile is explicitly stored it mirrors the
+     * device curve so switching surfaces never introduces an unexpected flat response.
+     */
+    private fun storedCarCustomEqualizer(): CustomEqualizer {
+        val gains = prefs.getString("equalizer_custom_gains_car", null) ?: return customEqualizer.value
+        return decodeCustomEqualizerOrNull(gains, prefs.getFloat("equalizer_preamp_db_car", 0f))
+            ?: customEqualizer.value
+    }
 
     /**
      * Reads the persisted mode. When it was never written, the legacy normalization flag

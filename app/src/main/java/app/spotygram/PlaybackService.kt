@@ -46,16 +46,13 @@ class PlaybackService : MediaLibraryService() {
          * accept-all Media3 connection behaviour is not sufficient.
          */
         private val TRUSTED_CONTROLLER_PACKAGES =
-            setOf(
-                "com.google.android.projection.gearhead",
-                "com.google.android.gms.car",
-                "com.google.android.apps.automotive",
-                "com.android.car",
-                "com.android.systemui",
-                "com.google.android.systemui",
-                "com.android.bluetooth",
-                "com.google.android.bluetooth",
-            )
+            CAR_HOST_PACKAGES +
+                setOf(
+                    "com.android.systemui",
+                    "com.google.android.systemui",
+                    "com.android.bluetooth",
+                    "com.google.android.bluetooth",
+                )
 
         /** Transport-only commands for trusted controllers outside the explicit allowlist. */
         private val LIMITED_PLAYER_COMMANDS =
@@ -107,6 +104,24 @@ class PlaybackService : MediaLibraryService() {
                             .build()
                     ControllerAccess.REJECT -> MediaSession.ConnectionResult.reject()
                 }
+
+            override fun onPostConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+            ) {
+                app.setCarSession(
+                    session.connectedControllers.any { isCarHostPackage(it.packageName) }
+                )
+            }
+
+            override fun onDisconnected(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+            ) {
+                app.setCarSession(
+                    session.connectedControllers.any { isCarHostPackage(it.packageName) }
+                )
+            }
 
             override fun onGetLibraryRoot(
                 session: MediaLibrarySession,
@@ -510,6 +525,7 @@ class PlaybackService : MediaLibraryService() {
         queue.close()
         app.crossfadeState.value = CrossfadeUiState.IDLE
         AutoLibrary.clearArtworkCache()
+        app.setCarSession(false)
         super.onDestroy()
     }
 }

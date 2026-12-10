@@ -653,6 +653,9 @@
     <string name="equalizer_preamp_help">Baixa a curva inteira de 0 a -12 dB para deixar margem e evitar clipping.</string>
     <string name="equalizer_apply">Aplicar</string>
     <string name="equalizer_reset">Reiniciar</string>
+    <string name="equalizer_target_device">Telemóvel/tablet</string>
+    <string name="equalizer_android_auto">Android Auto</string>
+    <string name="equalizer_targets_help">Configura definições de equalizador separadas para este dispositivo e o Android Auto.</string>
     <string name="volume_normalization">Normalização de volume</string>
     <string name="volume_normalization_help">Usa análise de loudness local medida ou etiquetas ReplayGain neste dispositivo. Não é sincronizado.</string>
     <string name="volume_normalization_off">Desligada</string>
