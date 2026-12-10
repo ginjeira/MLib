@@ -82,6 +82,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private var pendingResumeSeekPosition = 0L
     private var crossfadeSeconds = 0
     private var gainSettingsVersion = 0L
+    /**
+     * A gain refresh was requested while a composite owned the engines. It is applied after
+     * the handoff (or the next normal transition) so the incoming level is never reset mid-fade.
+     */
+    private var deferredGainRefresh = false
     private var cleanupPosition: Long? = null
     private var pendingStart: Job? = null
     private val progress = mutableMapOf<String, PlaybackProgress>()
@@ -174,6 +179,12 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             replayGainJob = null
                             nextReplayGainJob?.cancel()
                             nextReplayGainJob = null
+                            // While a composite owns the engines, never clear or re-apply the
+                            // incoming gain; defer the whole refresh until the handoff.
+                            if (crossfadeActive()) {
+                                deferredGainRefresh = true
+                                return@collect
+                            }
                             // A settings change invalidates the preloaded target before the
                             // active track is refreshed asynchronously.
                             nextGain = NextGainTarget.NONE
@@ -454,6 +465,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         if (updatedMode != mode) app.persistPlaybackMode(updatedMode)
         resetOrder(index)
         window()
+        applyFallbackTrackGain()
+        ids.getOrNull(current)?.let { app.requestTrackLoudness(it) }
         exo.prepare()
         exo.play()
         changed()
@@ -580,16 +593,25 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 if (nextGain.id != item.mediaId) return@launch
                 when (lookup) {
                     is PlaybackGainLookup.Ready -> {
+                        // A pending target resolves the overlap at the fallback level now; the
+                        // real measurement can upgrade it once the file is available.
+                        if (lookup.pending) app.requestTrackLoudness(item.mediaId)
+                        val resolved =
+                            if (lookup.pending)
+                                lookup.copy(target = fallbackGainTarget(app.loudnessSettings()))
+                            else lookup
                         nextGain =
-                            NextGainTarget(item.mediaId, lookup.replayGain, true, lookup.target)
-                        applyNextGain(lookup)
+                            NextGainTarget(item.mediaId, resolved.replayGain, true, resolved.target)
+                        applyNextGain(resolved)
                         app.platform.logCrossfade(
-                            "next gain ready id=${item.mediaId} gain=${lookup.target.gainDb} " +
-                                "source=${lookup.target.source} peak=${lookup.replayGain?.peak}"
+                            "next gain ready id=${item.mediaId} gain=${resolved.target.gainDb} " +
+                                "source=${resolved.target.source} pending=${lookup.pending} " +
+                                "peak=${resolved.replayGain?.peak}"
                         )
                     }
                     PlaybackGainLookup.NotReady -> {
                         nextGain = NextGainTarget(item.mediaId, null, false)
+                        app.requestTrackLoudness(item.mediaId)
                         app.platform.logCrossfade(
                             "next gain not ready id=${item.mediaId}; overlap will be skipped"
                         )
@@ -626,8 +648,30 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         else exo.setNextTrackReplayGain(null, null)
     }
 
+    /**
+     * Starts the audible item at the policy's defined fallback level instead of 0 dB boost.
+     * The fallback is the measured path's concern; legacy/desktop keeps its tag-driven state.
+     */
+    private fun applyFallbackTrackGain() {
+        val gain = fallbackGainTarget(app.loudnessSettings()).gainDb
+        if (measuredGainPlayback) exo.setTrackGain(gain)
+        else exo.setTrackReplayGain(null, null) // legacy path stays neutral on the current target
+    }
+
+    /** True while a composite owns the engines' level (pre-roll, overlap or handoff). */
+    private fun crossfadeActive(): Boolean =
+        app.crossfadeState.value != CrossfadeUiState.IDLE
+
     /** Re-resolves the audible item after a loudness settings change without blocking. */
     private fun reapplyCurrentGain() {
+        // Mid-fade the incoming engine's target must not be overwritten; the next
+        // transition/handoff re-resolves from the freshly invalidated record.
+        if (crossfadeActive()) {
+            gainResolver.invalidate()
+            deferredGainRefresh = true
+            app.platform.logCrossfade("reapply gain deferred (crossfade active)")
+            return
+        }
         replayGainJob?.cancel()
         replayGainJob = null
         val id = exo.currentMediaItem?.mediaId
@@ -644,6 +688,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         // A newer settings change or track must win over this late result.
                         if (version != gainSettingsVersion) return@launch
                         if (exo.currentMediaItem?.mediaId != id) return@launch
+                        if (lookup.pending) app.requestTrackLoudness(id)
                         applyReadyTrackGain(lookup)
                         app.platform.logCrossfade(
                             "reapply gain resolved id=$id gain=${lookup.target.gainDb} " +
@@ -653,11 +698,53 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     PlaybackGainLookup.NotReady -> {
                         if (version != gainSettingsVersion) return@launch
                         if (exo.currentMediaItem?.mediaId != id) return@launch
-                        clearTrackGain()
-                        app.platform.logCrossfade("reapply gain neutral id=$id (not ready)")
+                        app.requestTrackLoudness(id)
+                        applyFallbackTrackGain()
+                        app.platform.logCrossfade("reapply gain fallback id=$id (not ready)")
                     }
                 }
             }
+    }
+
+    /**
+     * A Telegram file finished downloading: re-resolve the current and next gains.
+     *
+     * The library has already reloaded with the track's new [Track.path]/fileKey, so the
+     * resolver can now find a real target. The current level may change mid-track; this is the
+     * P0 tradeoff (a later pass can ramp it).
+     */
+    fun onFileReady(fileId: Int) {
+        gainResolver.invalidate()
+        // The active composite owns the incoming engine's level; let the next
+        // transition/handoff re-resolve from the fresh record instead of clearing it.
+        if (crossfadeActive()) {
+            deferredGainRefresh = true
+            app.platform.logCrossfade("file ready id=$fileId; gain refresh deferred (crossfade)")
+            return
+        }
+        val currentId = exo.currentMediaItem?.mediaId
+        if (currentId != null && app.track(currentId)?.fileId == fileId) {
+            app.platform.logCrossfade(
+                "file ready id=$fileId; re-resolving current gain id=$currentId"
+            )
+            reapplyCurrentGain()
+        }
+        preloadNextReplayGain(nextQueueItem())
+    }
+
+    /**
+     * A background measurement changed the cached record: drop the memoized target and
+     * re-resolve the audible and preloaded items without touching the queue.
+     */
+    fun onGainDataChanged() {
+        gainResolver.invalidate()
+        if (crossfadeActive()) {
+            deferredGainRefresh = true
+            app.platform.logCrossfade("gain data changed; refresh deferred (crossfade)")
+            return
+        }
+        reapplyCurrentGain()
+        preloadNextReplayGain(nextQueueItem())
     }
 
     private fun normalizedRepeat(order: PlaybackOrder, repeat: Int) =
@@ -669,10 +756,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
      * Reads and applies the resolved gain for the newly selected item without blocking playback.
      *
      * On a true-crossfade handoff the incoming engine already holds the target, so the
-     * transition listener must not re-apply anything. A cached next target (including a
-     * known "no gain") is applied synchronously so the audible engine never changes later.
-     * Automatic transitions without a resolved target apply neutral and do not re-read;
-     * manual selections may still resolve asynchronously.
+     * transition listener normally re-applies nothing. When a refresh was deferred during the
+     * fade, the handoff applies the current mode and resolves the now-current item instead.
+     * A cached next target (including a known "no gain") is applied synchronously so the
+     * audible engine never changes later. Automatic transitions without a resolved target
+     * apply neutral and do not re-read; manual selections may still resolve asynchronously.
      */
     private fun applyReplayGain(id: String?, handoff: Boolean, reason: Int) {
         replayGainJob?.cancel()
@@ -681,11 +769,21 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             clearTrackGain()
             return
         }
-        if (handoff) {
-            app.platform.logCrossfade("apply gain skipped id=$id (handoff)")
-            return
+        val forceRefresh = deferredGainRefresh
+        if (handoff || forceRefresh) {
+            // A settings/file/measurement refresh was deferred while the composite owned the
+            // engines. Drop the stale preloaded target so the item resolves with the new one.
+            deferredGainRefresh = false
+            nextReplayGainJob?.cancel()
+            nextReplayGainJob = null
+            nextGain = NextGainTarget.NONE
+            exo.setGainEnabled(app.loudnessSettings().mode != LoudnessMode.OFF)
+            if (handoff && !forceRefresh) {
+                app.platform.logCrossfade("apply gain skipped id=$id (handoff)")
+                return
+            }
         }
-        if (nextGain.matches(id)) {
+        if (!forceRefresh && nextGain.matches(id)) {
             val target = nextGain.target
             applyCachedTrackGain()
             app.platform.logCrossfade(
@@ -696,14 +794,13 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             return
         }
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-            // The target was not resolved before the normal advance. Applying neutral now is
-            // deterministic; reading later would change the level after the track is audible.
-            clearTrackGain()
+            // No target was resolved before the normal advance. Start at the defined fallback
+            // instead of 0 dB; the async lookup below may still upgrade it while current.
+            applyFallbackTrackGain()
             app.platform.logCrossfade(
-                "apply gain neutral id=$id (auto transition without resolved target)"
+                "apply gain fallback id=$id (auto transition without resolved target)"
             )
             nextGain = NextGainTarget.NONE
-            return
         }
         app.platform.logCrossfade("apply gain async id=$id reason=$reason")
         val version = gainSettingsVersion
@@ -713,6 +810,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     is PlaybackGainLookup.Ready -> {
                         if (version != gainSettingsVersion) return@launch
                         if (exo.currentMediaItem?.mediaId != id) return@launch
+                        if (lookup.pending) app.requestTrackLoudness(id)
                         applyReadyTrackGain(lookup)
                         app.platform.logCrossfade(
                             "apply gain resolved id=$id gain=${lookup.target.gainDb} " +
@@ -722,8 +820,9 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     PlaybackGainLookup.NotReady -> {
                         if (version != gainSettingsVersion) return@launch
                         if (exo.currentMediaItem?.mediaId != id) return@launch
-                        clearTrackGain()
-                        app.platform.logCrossfade("apply gain neutral id=$id (not ready)")
+                        app.requestTrackLoudness(id)
+                        applyFallbackTrackGain()
+                        app.platform.logCrossfade("apply gain fallback id=$id (not ready)")
                     }
                 }
             }
@@ -738,6 +837,12 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         // A cancelled transition must not reuse a target resolved for an older decision.
         gainResolver.invalidate()
         app.crossfadeState.value = CrossfadeUiState.IDLE
+        // The engines are ours again; apply any refresh that was deferred during the fade.
+        // onGainDataChanged never calls back into this method, so this cannot recurse.
+        if (deferredGainRefresh) {
+            deferredGainRefresh = false
+            onGainDataChanged()
+        }
     }
 
     private fun nextQueueItem(): MediaItem? =
@@ -1292,6 +1397,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         replayGainJob?.cancel()
         nextReplayGainJob?.cancel()
         crossfadeJob?.cancel()
+        // Teardown must not launch a fresh gain resolve from the cancel path.
+        deferredGainRefresh = false
         cancelCrossfadeTransition()
         gainResolver.invalidate()
         cancelPendingStart()

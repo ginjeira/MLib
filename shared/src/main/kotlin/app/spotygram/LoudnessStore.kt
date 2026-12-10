@@ -49,6 +49,17 @@ data class LoudnessAlbumRecord(
 fun loudnessContentKey(fileKey: String, contentHash: String): String =
     if (fileKey.isNotEmpty()) "fk:$fileKey" else "sha256:$contentHash"
 
+/**
+ * True when [LoudnessTrackRecord] is keyed by payload identity (`fk:`/`sha256:`) rather
+ * than only a path. Those records survive a file move/re-download with a new mtime, so
+ * freshness only needs the size to match; path-only records still compare mtime.
+ */
+internal fun LoudnessTrackRecord.isPayloadKeyed(): Boolean =
+    fileKey.isNotEmpty() ||
+        contentHash.isNotEmpty() ||
+        contentKey.startsWith("fk:") ||
+        contentKey.startsWith("sha256:")
+
 /** Streams [file] through SHA-256. Returns null when the file cannot be read. */
 fun sha256File(file: File): String? {
     return try {

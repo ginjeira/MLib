@@ -7,7 +7,7 @@ import kotlin.math.min
 enum class LoudnessMode { OFF, REPLAYGAIN, MEASURED }
 
 /** Where a resolved gain value came from. */
-enum class GainSource { MEASURED, REPLAYGAIN, NEUTRAL }
+enum class GainSource { MEASURED, REPLAYGAIN, NEUTRAL, FALLBACK }
 
 /**
  * Loudness policy settings. [albumMode] is carried for future album-gain support;
@@ -119,6 +119,21 @@ fun replayGainTarget(info: ReplayGainInfo?, settings: LoudnessSettings): GainTar
 /** A resolved no-op target used by [LoudnessMode.OFF]. */
 fun neutralGainTarget(settings: LoudnessSettings): GainTarget =
     GainTarget(0f, sanitizedCeiling(settings), GainSource.NEUTRAL, true)
+
+/**
+ * Resolved fallback for tracks with no measured/tag data: applies only a non-positive
+ * preamp, never a boost, so playback has a defined level and crossfade can proceed.
+ */
+fun fallbackGainTarget(settings: LoudnessSettings): GainTarget {
+    if (settings.mode == LoudnessMode.OFF) return neutralGainTarget(settings)
+    val preamp = if (settings.preampDb.isFinite()) settings.preampDb.toDouble() else 0.0
+    return GainTarget(
+        preamp.coerceIn(LOUDNESS_MIN_GAIN_DB, 0.0).toFloat(),
+        sanitizedCeiling(settings),
+        GainSource.FALLBACK,
+        true,
+    )
+}
 
 /**
  * Chooses a target for [settings.mode]. In measured mode the supplied analysis is

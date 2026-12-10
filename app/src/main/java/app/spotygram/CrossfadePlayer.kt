@@ -732,6 +732,7 @@ class CrossfadePlayer(
         val playlist = listOfNotNull(previous, item)
         val targetIndex = if (previous == null) 0 else 1
         val start = if (positionMs == C.TIME_UNSET) 0L else positionMs.coerceAtLeast(0L)
+        if (target.currentMediaItem?.mediaId != item.mediaId) clearEngineGain(target)
         runCatching {
             target.setMediaItems(playlist, targetIndex, start)
             target.prepare()
@@ -792,6 +793,7 @@ class CrossfadePlayer(
         }
         val already = target.currentMediaItem?.mediaId == next.mediaId && target.mediaItemCount == 1
         if (!already) {
+            clearEngineGain(target)
             runCatching {
                 target.setMediaItems(listOf(next), 0, 0)
                 target.prepare()
@@ -962,6 +964,11 @@ class CrossfadePlayer(
             "focus/noisy target=${labelOf(target)} other=${labelOf(other(target))} " +
                 "${engineSessions()}"
         )
+    }
+
+    private fun clearEngineGain(engine: ExoPlayer) {
+        if (engine === engineA) effectsA.setTrackGain(null)
+        else if (engine === engineB) effectsB.setTrackGain(null)
     }
 
     private fun other(engine: ExoPlayer): ExoPlayer = if (engine === engineA) engineB else engineA

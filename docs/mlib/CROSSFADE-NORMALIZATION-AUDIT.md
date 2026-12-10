@@ -14,6 +14,12 @@
 > segundo plano e cache schema 16). Continuam **pendentes**: ganho de **álbum**, **limiter
 > dinâmico** além do teto estático de true peak, **ganho medido no desktop**, análise
 > **remota/streaming** e **validação em dispositivo/Android Auto**. Ver a secção 10.
+>
+> **Estado na 0.1.64 (10-12-2026):** a resolução de ganho passa a ser **path-independent** e
+> resolve streams com um alvo **fallback/pending**, pelo que o crossfade já pode avançar numa
+> faixa sem ficheiro local; a análise **on-demand** de cache TDLib completa melhora o alvo mais
+> tarde. O refresh de ganho diferido durante um fade é aplicado **após o handoff/cancelamento**.
+> O degrau de ganho a meio da faixa (**sem rampa**) continua residual. Ver a secção 11.
 
 ---
 
@@ -265,7 +271,7 @@ O ponto 1 do `LMGL.md` está correto, mas **são dois problemas separados**:
 |---|---|
 | NR-01 "não é normalização, é ReplayGain" | **Endereçado ao nível da faixa** no Android (0.1.60); a afirmação continua histórica para a 0.1.57. |
 | NR-02 cobertura de tags estreita | Parcialmente mitigado pelo modo medido; o parser de tags em si continua limitado a ID3v2/FLAC. |
-| NR-03 streaming/cache sem normalização | **Continua**: medição cobre apenas ficheiros locais/offline; sem análise remota/streaming. |
+| NR-03 streaming/cache sem normalização | **Mitigado na 0.1.64**: um stream resolve com fallback `pending` (crossfade avança) e a análise on-demand mede cache TDLib **completa**, reutilizando `fk:`/`sha256:`. Continua sem análise **remota no servidor**; ficheiros parciais nunca são medidos. |
 | NR-04 `LoudnessEnhancer`/ganho negativo | **Mitigado no código**: negativo usa volume do motor; validação OEM continua pendente. |
 | NR-05 sem true peak/limiter | true peak e teto estático **implementados**; **limiter dinâmico continua ausente**. |
 | NR-06 sem instrumentation Android | **Continua pendente**. |
@@ -276,6 +282,38 @@ O ponto 1 do `LMGL.md` está correto, mas **são dois problemas separados**:
 
 - **Ganho de álbum** (a tabela `loudness_albums` existe, mas não há cálculo/UI por álbum).
 - **Limiter dinâmico / true-peak** para além do teto estático.
-- **Ganho medido no desktop** e análise **remota/streaming**.
+- **Ganho medido no desktop** e análise **remota no servidor** (a cache TDLib completa passa a
+  ser analisada on-demand na 0.1.64; ver secção 11).
 - **Validação em dispositivo/Android Auto** (LUFS/true peak medidos, ganho aplicado, Bluetooth,
   DHU/head-unit) e encerramento de NR-06.
+
+---
+
+## 11. Estado após a 0.1.64 (10-12-2026)
+
+**Streams e cache: a resolução de ganho deixa de bloquear o crossfade.**
+
+- **Path-independent:** `PlaybackGainResolver.load/resolve` procura a medição pela ligação da
+  faixa e depois por `fk:<fileKey>` (`Library.loudnessForFileKey`), sem exigir `Track.path`.
+- **Fallback/pending:** uma faixa conhecida sem medição/tags devolve
+  `PlaybackGainLookup.Ready` com `fallbackGainTarget` (só pré-amplificação ≤ 0 dB) e
+  `pending = true`. Isto substitui o antigo `NotReady` que **saltava a sobreposição** para
+  todos os streams; o crossfade pode avançar e a análise on-demand melhora o alvo depois.
+- **Análise on-demand:** `LoudnessSource.loudnessSourceFile` só mede `Track.path` ou um
+  `FileState` TDLib **completo**; partial nunca é lido. Em `MEASURED` e com
+  `supportsLoudnessAnalysis`, playback/preload/conclusão de ficheiro pedem a medição;
+  `SpotygramApp.requestTrackLoudness`/`ensureTrackLoudness` deduplicam por `Mutex` e reutilizam
+  registos `READY` (`fk:`/`sha256:`). O bulk local continua opcional.
+- **Sem ganho estale:** `CrossfadePlayer.clearEngineGain` limpa o alvo quando um motor recebe
+  outro item.
+- **Refresh diferido:** uma mudança de definições/dados/ficheiro durante um fade marca
+  `deferredGainRefresh`; `PlaybackQueue.applyReplayGain` aplica-o depois do handoff e
+  `cancelCrossfadeTransition` depois do cancelamento — nunca a meio do fade.
+- **Residual (mantém-se):** sem **rampa de ganho**, o upgrade do fallback para a medição (ou um
+  ganho que chega depois do handoff) produz um **degrau** a meio da faixa. Ganho de álbum,
+  parser de tags alargado, limiter dinâmico/true-peak e validação em dispositivo/Android Auto
+  continuam pendentes.
+
+**Evidência:** `PlaybackGainResolverTest` (16), `LoudnessOnDemandTest` (7),
+`LoudnessJobSelectionTest` (7), `LoudnessPolicyTest` (13), `LoudnessStoreTest` (8),
+`LoudnessSourceTest` (4); 533 testes de desktop, 0 falhas.

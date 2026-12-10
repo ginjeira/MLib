@@ -218,6 +218,8 @@ class AndroidPlatform(val context: AndroidApplication) : Platform {
     override fun analyzeLoudness(file: java.io.File): LoudnessAnalysis? =
         AndroidLoudnessAnalyzer.analyze(file)
 
+    override val supportsLoudnessAnalysis = true
+
     override fun personalMessageLink(user: Long, message: Long, account: Long): String =
         "tg://openmessage?user_id=$user&message_id=$message" +
             if (account > 0) "&account_user_id=$account" else ""

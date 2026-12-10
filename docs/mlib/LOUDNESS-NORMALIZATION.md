@@ -1,14 +1,16 @@
 # MLib — Normalização de loudness medida (P1)
 
-**Data:** 09-12-2026
-**Versão:** 0.1.60 (implementação ao nível da faixa no Android)
-**Âmbito:** normalização de loudness medida por faixa para ficheiros locais/offline no
-Android, com tags ReplayGain como fallback. Não cobre álbum, limiter dinâmico, desktop,
-análise remota/streaming nem validação em dispositivo.
+**Data:** 10-12-2026
+**Versão:** 0.1.64 (streams e cache TDLib analisados on-demand)
+**Âmbito:** normalização de loudness medida por faixa no Android, para ficheiros locais e
+para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. Não cobre
+álbum, limiter dinâmico, ganho medido no desktop, análise remota no servidor nem validação
+em dispositivo.
 
-> **Natureza:** este documento descreve o que a 0.1.60 **realmente** faz. O que não está
-> implementado está listado explicitamente em [Limitações](#9-limitações-e-follow-ups). O
-> histórico da auditoria e os achados NR-01..NR-08 permanecem em
+> **Natureza:** este documento descreve o que a 0.1.64 **realmente** faz, mantendo o
+> histórico da 0.1.60. O que não está implementado está listado explicitamente em
+> [Limitações](#9-limitações-e-follow-ups) e na secção [10](#10-normalização-de-streams-e-cache-0164).
+> O histórico da auditoria e os achados NR-01..NR-08 permanecem em
 > [`CROSSFADE-NORMALIZATION-AUDIT.md`](CROSSFADE-NORMALIZATION-AUDIT.md).
 
 ---
@@ -40,12 +42,12 @@ estiver ligado e não houver `loudness_mode`, o modo é `REPLAYGAIN`.
 ## 2. Pipeline
 
 ```
-ficheiro local/offline
+ficheiro local ou cache TDLib COMPLETA (nunca parcial)
   └─ Android: MediaExtractor + MediaCodec (ou raw PCM para WAV)
        └─ LoudnessMeter (BS.1770 LUFS + true peak 4x)
-            └─ LoudnessStore (cache SQLite, schema 16)
-                 └─ PlaybackGainResolver (medido → ReplayGain → neutro)
-                      └─ PlaybackQueue (pré-carga/ganho por motor)
+            └─ LoudnessStore (cache SQLite, schema 16, chave fk:/sha256:)
+                 └─ PlaybackGainResolver (medido → ReplayGain → fallback → neutro)
+                      └─ PlaybackQueue (pré-carga/ganho por motor, on-demand)
                            └─ AudioEffects / motores (LoudnessEnhancer + volume)
 ```
 
@@ -75,16 +77,23 @@ ficheiro Telegram, senão `sha256:<hash>` do conteúdo.
 
 ### 2.3 Resolução do ganho na reprodução
 
-`PlaybackGainResolver.load(trackId)` é **read-only**. Só usa uma medição quando:
+`PlaybackGainResolver.load(trackId)` é **read-only** e **independente do caminho**. Procura o
+registo medido pela ligação da faixa e, em seguida, diretamente por `fk:<fileKey>`
+(`Library.loudnessForFileKey`), pelo que uma faixa em streaming sem `Track.path` também
+resolve. Só usa uma medição quando:
 
 - o estado é `READY`;
 - `analysisVersion` é a versão atual do contrato (`LOUDNESS_ANALYSIS_VERSION = 1`);
-- o tamanho e o mtime do ficheiro coincidem com os guardados.
+- com ficheiro local, o tamanho coincide e o mtime coincide **ou** o registo é keyed por
+  payload (`fk:`/`sha256:`, que sobrevive a um re-download com novo mtime);
+- sem ficheiro, o tamanho do catálogo é desconhecido ou coincide com o `sourceSize`.
 
-Qualquer outro caso recua para as tags ReplayGain e, por fim, para um alvo neutro resolvido
-(para uma faixa conhecida sem dados não bloquear o crossfade). O `PlaybackQueue` usa este
-resolver para o ganho da faixa ativa e para a pré-carga da faixa seguinte (contrato de
-ganho/timing da 0.1.58, mantido).
+Caso contrário recua para as tags ReplayGain e, por fim, para `fallbackGainTarget` — um alvo
+resolvido, **não positivo** (só pré-amplificação ≤ 0 dB), com `pending = true` quando a
+medição ainda pode chegar. Assim uma faixa conhecida nunca fica `NotReady` nem bloqueia o
+crossfade; só uma faixa sem identidade utilizável (nem ficheiro, nem `fileKey`, nem
+disponibilidade) devolve `NotReady`. O `PlaybackQueue` usa este resolver para o ganho da
+faixa ativa e da pré-carga seguinte (contrato de ganho/timing da 0.1.58, mantido).
 
 ---
 
@@ -187,8 +196,10 @@ podem mostrar o impulso habitual do filtro.
 | `PlaybackGainResolverTest` | Medido → ReplayGain → neutro, validação de tamanho/mtime/versão. |
 | `ReplayGainReadinessTest` | Contrato de prontidão de ganho no crossfade com o novo resolver. |
 
-Contagem local no branch: **52 testes de servidor + 397 de desktop**. O baseline Android
-(assemble/lint) corre em CI; a validação de áudio em dispositivo não é feita por estes testes.
+Contagem local no branch da 0.1.64: **52 testes de servidor + 533 de desktop, 0 falhas**. O
+baseline Android (assemble/lint) corre em CI; a validação de áudio em dispositivo não é feita
+por estes testes. A lista de suites da normalização está na secção
+[10.4](#104-testes).
 
 ---
 
@@ -216,11 +227,92 @@ Contagem local no branch: **52 testes de servidor + 397 de desktop**. O baseline
    limiter dinâmico nem processamento sample-accurate de limitação.
 3. **Ganho medido no desktop** — o desktop continua a depender das tags via mpv; não há
    medição nem aplicação de ganho medido no desktop.
-4. **Análise remota/streaming** — só ficheiros locais/offline; faixas em streaming ou cache
-   temporária não são medidas.
+4. **Análise remota no servidor** — não há análise no servidor. Desde a 0.1.64 a análise
+   on-demand mede ficheiros locais **e** ficheiros em cache TDLib **completos**; uma faixa em
+   streaming sem bytes locais/cache completos usa o fallback `pending` até o ficheiro
+   terminar. Ficheiros parciais nunca são medidos.
 5. **Validação em dispositivo/Android Auto** — falta validar LUFS/true peak medidos, ganho
    aplicado por OEM, Bluetooth e Android Auto/DHU. Checklist: [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md).
 6. **Instrumentation Android** (NR-06) continua pendente.
 
 Estas limitações devem ser refletidas no changelog e na documentação de estado até serem
 fechadas.
+
+---
+
+## 10. Normalização de streams e cache (0.1.64)
+
+A 0.1.60 só media ficheiros locais/offline e o resolver exigia `Track.path`; faixas em
+streaming ficavam `NotReady` e o crossfade era saltado. A 0.1.64 separa a **resolução do
+ganho** (path-independent) da **medição** (on-demand, só ficheiros completos).
+
+### 10.1 P0 — resolução path-independent e timing
+
+- **Resolução por fileKey:** `PlaybackGainResolver.load/resolve` deixa de exigir ficheiro
+  local. Procura a medição pela ligação da faixa e por `fk:<fileKey>`
+  (`Library.loudnessForFileKey`); sem ficheiro usa o tamanho do catálogo quando conhecido.
+- **Fallback resolvido, não `NotReady`:** uma faixa conhecida (disponível, ficheiro ou
+  `fileKey`) com dados em falta devolve `Ready(fallbackGainTarget, pending = true)` em vez de
+  `NotReady`. `fallbackGainTarget` (`LoudnessPolicy.kt`) só aplica pré-amplificação ≤ 0 dB,
+  nunca boost. Só faixas sem identidade utilizável ficam `NotReady`.
+- **Fallback antes do primeiro play:** `PlaybackQueue.start` aplica
+  `applyFallbackTrackGain()` e pede a análise on-demand antes de `exo.play()`.
+- **AUTO não trava em neutro:** `applyReplayGain` numa transição `AUTO` sem alvo resolvido
+  aplica o fallback e continua a lookup assíncrono, em vez de `clearTrackGain()` e retorno.
+- **Conclusão de ficheiro re-resolve:** na conclusão de download TDLib, `SpotygramApp` chama
+  `playback.onFileReady(id)` e `requestTrackLoudness`; `PlaybackQueue.onFileReady` invalida o
+  resolver e re-resolve a faixa atual e a seguinte.
+- **Ganho de motor estale limpo:** `CrossfadePlayer.setMediaItems`/`setNextMediaItem` chamam
+  `clearEngineGain(target)` quando o engine recebe outro item, evitando reutilizar o alvo
+  anterior.
+- **Crossfade não desativado para todos os streams:** com um alvo fallback resolvido, a
+  sobreposição já pode avançar; deixa de haver `NotReady` para toda a faixa em streaming.
+- **Refresh diferido durante fade:** `PlaybackQueue` marca `deferredGainRefresh` quando uma
+  mudança de definições/dados/ficheiro chega com `crossfadeActive()`; o refresh é aplicado
+  **após o handoff** (`applyReplayGain`) ou no cancelamento (`cancelCrossfadeTransition`),
+  nunca a meio do fade.
+
+### 10.2 P1 — análise on-demand de ficheiros completos
+
+- **Fonte completa:** `LoudnessSource.kt` (`loudnessSourceFile`) escolhe o `Track.path` local
+  válido ou um `FileState` TDLib **completo**; um ficheiro parcial/crescente nunca é medido.
+- **Chave por payload:** a medição é keyed por `fk:<fileKey>` ou `sha256:<hash>`
+  (`loudnessContentKey`, `LoudnessTrackRecord.isPayloadKeyed`); um registo `READY` por payload
+  é reutilizado e apenas a ligação da faixa é atualizada (`store.linkTrack`).
+- **Gatilhos:** `SpotygramApp.requestTrackLoudness`/`ensureTrackLoudness` correm apenas em
+  `LoudnessMode.MEASURED`, com `supportsLoudnessAnalysis`, em playback/preload e na conclusão
+  de ficheiro. `ConcurrentHashMap` + `Mutex` (`loudnessInFlight`, `loudnessAnalysis`)
+  colapsam pedidos repetidos e impedem duas descodificações concorrentes; o job em massa
+  partilha o mesmo `Mutex` (`measureLoudness`).
+- **Bulk continua opcional:** `LoudnessJob.selectLoudnessCandidates` continua a escolher só
+  ficheiros locais; o bulk é manutenção opcional e não bloqueia a medição de streams.
+- **Capacidade por plataforma:** `Platform.supportsLoudnessAnalysis` (default `false`);
+  `AndroidPlatform` devolve `true`. Desktop/servidor não criam linhas on-demand.
+
+### 10.3 Residual
+
+- **Sem rampa de ganho:** quando o fallback `pending` é substituído pela medição, ou quando o
+  ganho chega depois do handoff, o nível muda em degrau a meio da faixa; não há rampa.
+- **Ganho de álbum por usar:** `loudness_albums` continua sem cálculo/UI.
+- **ReplayGain limitado:** o parser de tags continua limitado a ID3v2 TXXX (MP3) e Vorbis
+  comment (FLAC); MP4/M4A/OGG/Opus/WAV dependem da medição.
+- **Sem limiter true-peak:** só há teto estático; não há limiter dinâmico.
+- **Validação em dispositivo pendente:** Android e Android Auto/DHU por validar.
+
+### 10.4 Testes
+
+533 testes de desktop, **0 falhas**. Suites relevantes:
+
+| Suite | Testes |
+|---|---|
+| `PlaybackGainResolverTest` | 16 |
+| `LoudnessOnDemandTest` | 7 |
+| `LoudnessJobSelectionTest` | 7 |
+| `LoudnessPolicyTest` | 13 |
+| `LoudnessStoreTest` | 8 |
+| `LoudnessSourceTest` | 4 |
+
+`LoudnessOnDemandTest` cobre cache completa analisada/ligada/deduplicada, cache parcial
+rejeitada, reutilização de `READY`, `fk:` sem mtime, modo ReplayGain sem análise, bulk sem
+starvation de stream e plataforma sem capacidade. `LoudnessSourceTest` cobre a escolha local vs
+cache completa vs parcial.

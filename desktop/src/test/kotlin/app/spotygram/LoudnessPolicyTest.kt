@@ -107,6 +107,33 @@ class LoudnessPolicyTest {
     }
 
     @Test
+    fun fallbackGainTargetIsResolvedAndNeverBoosts() {
+        val negative = fallbackGainTarget(settings.copy(preampDb = -4f))
+        assertEquals(-4f, negative.gainDb!!, 0.001f)
+        assertEquals(GainSource.FALLBACK, negative.source)
+        assertEquals(-1f, negative.ceilingDb, 0.001f)
+        assertTrue(negative.resolved)
+
+        val positive = fallbackGainTarget(settings.copy(preampDb = 6f))
+        assertEquals(0f, positive.gainDb!!, 0.001f)
+        assertEquals(GainSource.FALLBACK, positive.source)
+        assertTrue(positive.resolved)
+
+        val nonFinite = fallbackGainTarget(settings.copy(preampDb = Float.NaN))
+        assertEquals(0f, nonFinite.gainDb!!, 0.001f)
+        assertEquals(GainSource.FALLBACK, nonFinite.source)
+    }
+
+    @Test
+    fun fallbackGainTargetOffModeIsNeutral() {
+        val off = settings.copy(mode = LoudnessMode.OFF, preampDb = -6f)
+        val target = fallbackGainTarget(off)
+        assertEquals(0f, target.gainDb!!, 0.001f)
+        assertEquals(GainSource.NEUTRAL, target.source)
+        assertTrue(target.resolved)
+    }
+
+    @Test
     fun resolvePrefersMeasuredThenFallsBackToReplayGain() {
         val analysis = LoudnessAnalysis(-20.0, -2.0, -3.0, 10, 48_000, 2)
         assertEquals(

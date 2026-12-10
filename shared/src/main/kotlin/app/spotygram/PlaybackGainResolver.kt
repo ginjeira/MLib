@@ -5,12 +5,17 @@ import java.io.File
 /**
  * Result of resolving the gain for one playback item.
  *
- * [Ready] means the item has a usable local file and a target was chosen, even when the
- * target is a neutral no-op. [NotReady] means the item or its local file is not available,
- * so an overlap must not start against it yet.
+ * [Ready(pending = true)] still carries a real, resolved fallback target, so playback and
+ * crossfade can proceed; a later analysis may upgrade it to a measured/tag target.
+ * [NotReady] means the track has no usable bytes or metadata identity at all, so an overlap
+ * must not start against it yet.
  */
 sealed interface PlaybackGainLookup {
-    data class Ready(val target: GainTarget, val replayGain: ReplayGainInfo?) : PlaybackGainLookup
+    data class Ready(
+        val target: GainTarget,
+        val replayGain: ReplayGainInfo?,
+        val pending: Boolean = false,
+    ) : PlaybackGainLookup
 
     data object NotReady : PlaybackGainLookup
 }
@@ -20,14 +25,21 @@ sealed interface PlaybackGainLookup {
  *
  * The resolver is read-only: it never writes files, changes settings or touches UI state.
  * A measured record is only used while it is READY, was produced by the current
- * [LOUDNESS_ANALYSIS_VERSION] and still matches the file's size and modification time.
- * Every other case falls back to ReplayGain tags, and finally to a resolved neutral target
- * so a known-no-data track does not block crossfade.
+ * [LOUDNESS_ANALYSIS_VERSION] and still matches the source. When a local file is present the
+ * record must match its size and modification time; for a stream (no usable file) the record
+ * is accepted when the catalog size is unknown or matches the recorded source size.
+ *
+ * The record is looked up by the track link first and then by `fk:<fileKey>`, so a stream
+ * without [Track.path] still resolves. Every known track always yields a [PlaybackGainLookup.Ready]
+ * result: [fallbackGainTarget] provides a real non-boosting level when no measured or tag data
+ * exists. Only a track with no usable identity at all yields [PlaybackGainLookup.NotReady].
  */
 class PlaybackGainResolver(private val app: SpotygramApp) {
     private data class CacheKey(
         val trackId: String,
         val path: String,
+        val fileKey: String,
+        val hasFile: Boolean,
         val size: Long,
         val mtime: Long,
         val settings: LoudnessSettings,
@@ -39,21 +51,20 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
     @Synchronized
     fun load(trackId: String): PlaybackGainLookup {
         val track = app.track(trackId) ?: return PlaybackGainLookup.NotReady
-        if (track.path.isEmpty()) return PlaybackGainLookup.NotReady
-        val file = File(track.path)
-        if (!file.isFile) return PlaybackGainLookup.NotReady
+        val file = track.path.takeIf { it.isNotEmpty() }?.let(::File)?.takeIf { it.isFile }
+        val size = file?.length() ?: track.size.toLong().takeIf { it > 0 } ?: 0L
+        val mtime = file?.lastModified() ?: 0L
 
         val settings = app.loudnessSettings()
         return try {
-            val size = file.length()
-            val mtime = file.lastModified()
-            val key = CacheKey(trackId, file.path, size, mtime, settings)
+            val key = CacheKey(trackId, track.path, track.fileKey, file != null, size, mtime, settings)
             if (key == cacheKey) cacheValue?.let { return it }
 
-            val lookup = resolve(file, trackId, size, mtime, settings)
-            // An unresolved pick can become usable once analysis finishes, so it is not cached.
+            val lookup = resolve(track, file, size, mtime, settings)
+            // A pending fallback can become usable once analysis finishes, so it is not cached.
             val cacheable =
                 lookup is PlaybackGainLookup.Ready &&
+                    !lookup.pending &&
                     (lookup.target.source != GainSource.NEUTRAL || settings.mode == LoudnessMode.OFF)
             if (cacheable) {
                 cacheKey = key
@@ -63,7 +74,10 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
             }
             lookup
         } catch (_: Exception) {
-            PlaybackGainLookup.Ready(neutralGainTarget(settings), null)
+            val known = track.available || file != null || track.fileKey.isNotEmpty()
+            if (!known) return PlaybackGainLookup.NotReady
+            // A persistent failure must not re-request analysis forever.
+            PlaybackGainLookup.Ready(fallbackGainTarget(settings), null, pending = false)
         }
     }
 
@@ -75,26 +89,41 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
     }
 
     private fun resolve(
-        file: File,
-        trackId: String,
+        track: Track,
+        file: File?,
         size: Long,
         mtime: Long,
         settings: LoudnessSettings,
     ): PlaybackGainLookup {
-        val record = runCatching { app.library.loudnessForTrack(trackId) }.getOrNull()
+        val record =
+            runCatching { app.library.loudnessForTrack(track.id) }.getOrNull()
+                ?: runCatching { app.library.loudnessForFileKey(track.fileKey) }.getOrNull()
         val analysis =
             record
                 ?.takeIf {
                     it.status == LoudnessStatus.READY &&
                         it.analysisVersion == LOUDNESS_ANALYSIS_VERSION &&
-                        it.sourceSize == size &&
-                        it.sourceMtime == mtime
+                        if (file != null) {
+                            it.sourceSize == file.length() &&
+                                (it.isPayloadKeyed() || it.sourceMtime == file.lastModified())
+                        } else {
+                            track.size <= 0 || it.sourceSize == track.size.toLong()
+                        }
                 }
                 ?.toAnalysis()
-        val replayInfo = ReplayGain.read(file)
+        val replayInfo = file?.let { ReplayGain.read(it) }
         val target = resolveGainTarget(analysis, replayInfo, settings)
-        val resolved = if (target.resolved) target else neutralGainTarget(settings)
-        return PlaybackGainLookup.Ready(resolved, replayInfo)
+        if (target.resolved) {
+            return PlaybackGainLookup.Ready(target, replayInfo, pending = false)
+        }
+
+        val known = track.available || file != null || track.fileKey.isNotEmpty()
+        if (!known) return PlaybackGainLookup.NotReady
+        // A valid READY record is final even when it cannot produce a gain (silent/short
+        // input maps to a non-finite LUFS). Only a missing/stale record is worth analyzing.
+        val pending =
+            settings.mode == LoudnessMode.MEASURED && target.gainDb == null && analysis == null
+        return PlaybackGainLookup.Ready(fallbackGainTarget(settings), replayInfo, pending)
     }
 }
 

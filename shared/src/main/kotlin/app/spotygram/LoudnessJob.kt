@@ -32,8 +32,9 @@ sealed interface LoudnessJobState {
  * payload is only selected once: the identity is `fk:<fileKey>` when the track is bound to a
  * Telegram file, otherwise the canonical path. A cached record is skipped only when it is
  * [LoudnessStatus.READY], was produced by the current [LOUDNESS_ANALYSIS_VERSION] and still
- * matches the file size and modification time. Missing, stale, pending and error records are
- * all included again.
+ * matches the file. A payload-identity record (`fk:`/`sha256:`) only needs the size to match;
+ * a path-only record also requires the modification time. Missing, stale, pending and error
+ * records are all included again.
  *
  * Album-level analysis (the `loudness_albums` table) is still pending; this helper and the
  * job that uses it only produce per-track records.
@@ -60,7 +61,7 @@ internal fun selectLoudnessCandidates(
                 record.status == LoudnessStatus.READY &&
                 record.analysisVersion == LOUDNESS_ANALYSIS_VERSION &&
                 record.sourceSize == file.length() &&
-                record.sourceMtime == file.lastModified()
+                (record.isPayloadKeyed() || record.sourceMtime == file.lastModified())
         if (ready) continue
         selected += track
     }

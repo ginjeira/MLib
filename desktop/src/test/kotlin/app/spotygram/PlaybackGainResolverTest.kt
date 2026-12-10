@@ -4,24 +4,144 @@ import java.io.File
 import java.nio.file.Files
 import java.util.Locale
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlaybackGainResolverTest {
     @Test
-    fun missingTrackPathAndMissingFileAreNotReady() {
-        withApp { app, root ->
+    fun emptyPathAvailableTrackWithoutRecordResolvesFallback() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            app.changeNormalizePreampDb(-3f)
+            val track = track("stream", path = "")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+
+            val lookup = PlaybackGainResolver(app).load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.FALLBACK, lookup.target.source)
+            assertTrue(lookup.target.resolved)
+            assertTrue(lookup.pending)
+            assertEquals(-3f, lookup.target.gainDb!!, 0.001f)
+            assertNull(lookup.replayGain)
+        }
+    }
+
+    @Test
+    fun unknownOrUnavailableTrackIsNotReady() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
             val resolver = PlaybackGainResolver(app)
             assertEquals(PlaybackGainLookup.NotReady, resolver.load("absent"))
 
             app.library.state.value =
-                LibraryState(tracks = listOf(track("no-path", path = "")))
-            assertEquals(PlaybackGainLookup.NotReady, resolver.load("no-path"))
+                LibraryState(tracks = listOf(track("unavailable", path = "", available = false)))
+            assertEquals(PlaybackGainLookup.NotReady, resolver.load("unavailable"))
+        }
+    }
 
-            app.library.state.value =
-                LibraryState(tracks = listOf(track("missing", File(root, "missing.mp3").path)))
-            assertEquals(PlaybackGainLookup.NotReady, resolver.load("missing"))
+    @Test
+    fun emptyPathUsesMeasurementLinkedByTrackId() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("linked", path = "")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:linked",
+                    fileKey = "linked",
+                    sourceSize = track.size,
+                    sourceMtime = 123,
+                    lufs = -20.0,
+                    truePeakDbtp = -2.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+            app.library.loudnessStore().linkTrack(track.id, "fk:linked")
+
+            val lookup = PlaybackGainResolver(app).load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.MEASURED, lookup.target.source)
+            assertEquals(1f, lookup.target.gainDb!!, 0.001f)
+            assertFalse(lookup.pending)
+            assertNull(lookup.replayGain)
+        }
+    }
+
+    @Test
+    fun emptyPathUsesMeasurementByFileKeyWithoutLink() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("fk-only", path = "", fileKey = "fk-only")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:fk-only",
+                    fileKey = "fk-only",
+                    sourceSize = track.size,
+                    lufs = -20.0,
+                    truePeakDbtp = -2.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+
+            val lookup = PlaybackGainResolver(app).load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.MEASURED, lookup.target.source)
+            assertEquals(1f, lookup.target.gainDb!!, 0.001f)
+            assertFalse(lookup.pending)
+        }
+    }
+
+    @Test
+    fun emptyPathWithSizeMismatchResolvesPendingFallback() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("mismatch", path = "", fileKey = "mismatch", size = 100)
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:mismatch",
+                    fileKey = "mismatch",
+                    sourceSize = 50,
+                    lufs = -20.0,
+                    truePeakDbtp = -2.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+
+            val lookup = PlaybackGainResolver(app).load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.FALLBACK, lookup.target.source)
+            assertTrue(lookup.target.resolved)
+            assertTrue(lookup.pending)
+            assertEquals(0f, lookup.target.gainDb!!, 0.001f)
+        }
+    }
+
+    @Test
+    fun readyRecordWithNonFiniteLufsIsFinalFallbackWithoutPending() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("silent", path = "", fileKey = "silent-key")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:silent-key",
+                    fileKey = "silent-key",
+                    sourceSize = track.size,
+                    lufs = null,
+                    truePeakDbtp = null,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+            app.library.loudnessStore().linkTrack(track.id, "fk:silent-key")
+
+            val lookup = PlaybackGainResolver(app).load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.FALLBACK, lookup.target.source)
+            assertTrue(lookup.target.resolved)
+            assertFalse(lookup.pending)
         }
     }
 
@@ -58,14 +178,15 @@ class PlaybackGainResolverTest {
             file.appendBytes(byteArrayOf(9, 9))
 
             val lookup = resolver.load(track.id) as PlaybackGainLookup.Ready
-            assertEquals(GainSource.NEUTRAL, lookup.target.source)
+            assertEquals(GainSource.FALLBACK, lookup.target.source)
             assertEquals(0f, lookup.target.gainDb!!, 0.001f)
             assertTrue(lookup.target.resolved)
+            assertTrue(lookup.pending)
         }
     }
 
     @Test
-    fun missingLinkFallsBackToResolvedNeutral() {
+    fun missingLinkFallsBackToResolvedFallback() {
         withApp { app, root ->
             val file = File(root, "unlinked.mp3").apply { writeBytes(byteArrayOf(1)) }
             app.changeLoudnessMode(LoudnessMode.MEASURED)
@@ -85,8 +206,55 @@ class PlaybackGainResolverTest {
             )
 
             val lookup = PlaybackGainResolver(app).load(track.id) as PlaybackGainLookup.Ready
-            assertEquals(GainSource.NEUTRAL, lookup.target.source)
+            assertEquals(GainSource.FALLBACK, lookup.target.source)
             assertTrue(lookup.target.resolved)
+            assertTrue(lookup.pending)
+        }
+    }
+
+    @Test
+    fun offModeReturnsNeutralReadyWithoutPending() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.OFF)
+            val track = track("off", path = "")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+
+            val lookup = PlaybackGainResolver(app).load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.NEUTRAL, lookup.target.source)
+            assertEquals(0f, lookup.target.gainDb!!, 0.001f)
+            assertTrue(lookup.target.resolved)
+            assertFalse(lookup.pending)
+        }
+    }
+
+    @Test
+    fun pendingFallbackIsNotMemoized() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("upgradable", path = "", fileKey = "upgradable")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            val resolver = PlaybackGainResolver(app)
+
+            val pending = resolver.load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.FALLBACK, pending.target.source)
+            assertTrue(pending.pending)
+
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:upgradable",
+                    fileKey = "upgradable",
+                    sourceSize = track.size,
+                    lufs = -20.0,
+                    truePeakDbtp = -2.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+
+            val measured = resolver.load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.MEASURED, measured.target.source)
+            assertTrue(measured.target.resolved)
+            assertFalse(measured.pending)
         }
     }
 
@@ -111,6 +279,75 @@ class PlaybackGainResolverTest {
             assertTrue(lookup.target.resolved)
             assertEquals(-7f, lookup.target.gainDb!!, 0.001f)
             assertEquals(-7f, lookup.replayGain!!.gainDb, 0.001f)
+        }
+    }
+
+    @Test
+    fun replayGainModeWithNoTagsIsFallbackWithoutPending() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.REPLAYGAIN)
+            val track = track("replay-missing", path = "")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+
+            val lookup = PlaybackGainResolver(app).load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.FALLBACK, lookup.target.source)
+            assertTrue(lookup.target.resolved)
+            assertFalse(lookup.pending)
+        }
+    }
+
+    @Test
+    fun payloadKeyedMeasurementIgnoresMtimeButRequiresSize() {
+        withApp { app, root ->
+            val file = File(root, "payload.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("payload", file.path, fileKey = "payload-key")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:payload-key",
+                    fileKey = "payload-key",
+                    sourceSize = file.length(),
+                    sourceMtime = file.lastModified() - 10_000,
+                    lufs = -20.0,
+                    truePeakDbtp = -2.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+            app.library.loudnessStore().linkTrack(track.id, "fk:payload-key")
+
+            val lookup = PlaybackGainResolver(app).load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.MEASURED, lookup.target.source)
+            assertEquals(1f, lookup.target.gainDb!!, 0.001f)
+            assertFalse(lookup.pending)
+        }
+    }
+
+    @Test
+    fun pathOnlyMeasurementWithDifferentMtimeIsStale() {
+        withApp { app, root ->
+            val file = File(root, "path-only.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("path-only", file.path)
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "path:${file.absolutePath}",
+                    sourceSize = file.length(),
+                    sourceMtime = file.lastModified() - 10_000,
+                    lufs = -20.0,
+                    truePeakDbtp = -2.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+            app.library.loudnessStore().linkTrack(track.id, "path:${file.absolutePath}")
+
+            val lookup = PlaybackGainResolver(app).load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.FALLBACK, lookup.target.source)
+            assertTrue(lookup.target.resolved)
+            assertTrue(lookup.pending)
         }
     }
 
@@ -186,7 +423,13 @@ class PlaybackGainResolverTest {
         }
     }
 
-    private fun track(id: String, path: String, fileKey: String = "") =
+    private fun track(
+        id: String,
+        path: String,
+        fileKey: String = "",
+        size: Long = 1,
+        available: Boolean = true,
+    ) =
         Track(
             id = id,
             chatId = 0,
@@ -195,10 +438,11 @@ class PlaybackGainResolverTest {
             title = "Track $id",
             artist = "Artist",
             duration = 180,
-            size = 1,
+            size = size,
             source = "Local",
             date = 0,
             path = path,
+            available = available,
             fileKey = fileKey,
         )
 

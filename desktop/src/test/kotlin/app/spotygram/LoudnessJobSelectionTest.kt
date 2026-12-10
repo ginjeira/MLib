@@ -92,6 +92,72 @@ class LoudnessJobSelectionTest {
     }
 
     @Test
+    fun payloadKeyedRecordSkipsMtimeWhenSizeMatches() {
+        val root = Files.createTempDirectory("mlib-loudness-select-fk-mtime").toFile()
+        try {
+            val file = File(root, "fk.mp3").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            val track = track("fk", file.path, fileKey = "fk-key")
+
+            val byFileKey =
+                LoudnessTrackRecord(
+                    contentKey = "fk:fk-key",
+                    fileKey = "fk-key",
+                    sourceSize = file.length(),
+                    sourceMtime = file.lastModified() - 10_000,
+                    lufs = -14.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                )
+            assertEquals(
+                emptyList<String>(),
+                selectLoudnessCandidates(listOf(track), recordFor = { byFileKey }).map { it.id },
+            )
+
+            val byHash =
+                LoudnessTrackRecord(
+                    contentKey = "sha256:abc",
+                    contentHash = "abc",
+                    sourceSize = file.length(),
+                    sourceMtime = file.lastModified() - 10_000,
+                    lufs = -14.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                )
+            assertEquals(
+                emptyList<String>(),
+                selectLoudnessCandidates(listOf(track), recordFor = { byHash }).map { it.id },
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pathOnlyRecordStillRequiresMatchingMtime() {
+        val root = Files.createTempDirectory("mlib-loudness-select-path-mtime").toFile()
+        try {
+            val file = File(root, "path.mp3").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            val record =
+                LoudnessTrackRecord(
+                    contentKey = "path:${file.absolutePath}",
+                    sourceSize = file.length(),
+                    sourceMtime = file.lastModified() - 10_000,
+                    lufs = -14.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                )
+            val track = track("path", file.path)
+
+            assertEquals(
+                listOf("path"),
+                selectLoudnessCandidates(listOf(track), recordFor = { record }).map { it.id },
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun stalePendingErrorAndMissingRecordsAreIncluded() {
         val root = Files.createTempDirectory("mlib-loudness-select-stale").toFile()
         try {

@@ -349,6 +349,13 @@ class Library(private val platform: Platform) : AutoCloseable {
     fun loudnessForTrack(trackId: String): LoudnessTrackRecord? =
         loudnessStore().analysisForTrack(trackId)
 
+    /**
+     * Measured record keyed directly by [fileKey] (`fk:<fileKey>`), independent of any track
+     * link. Read-only; returns null for a blank key. Synchronous like the other accessors.
+     */
+    fun loudnessForFileKey(fileKey: String): LoudnessTrackRecord? =
+        if (fileKey.isBlank()) null else loudnessStore().track("fk:$fileKey")
+
     fun saveLoudness(record: LoudnessTrackRecord) =
         loudnessStore().upsertTrack(record)
 

@@ -64,6 +64,10 @@ class SpotygramApp(val platform: Platform) {
     /** Explicit per-track loudness analysis. It only caches measurements; no gain is applied. */
     val loudnessJob = MutableStateFlow<LoudnessJobState>(LoudnessJobState.Idle)
     private var loudnessJobJob: Job? = null
+    /** Tracks requested for on-demand analysis so concurrent triggers collapse into one run. */
+    private val loudnessInFlight = ConcurrentHashMap.newKeySet<String>()
+    /** Serializes on-demand measurements so the same payload is not analyzed twice concurrently. */
+    private val loudnessAnalysis = Mutex()
     private val metadataPendingStore by lazy {
         MetadataPendingStore(File(filesDir, METADATA_PENDING_FILE))
     }
@@ -997,8 +1001,15 @@ class SpotygramApp(val platform: Platform) {
                             )
                         }
                     }
-                    library.reload()
                 }
+                // The resolver must observe the completed download even when no metadata
+                // update was needed.
+                library.reload()
+            }
+            withContext(Dispatchers.Main.immediate) { playback?.onFileReady(id) }
+            // Main stream->complete trigger: measure while the cache still holds the file.
+            library.state.value.tracks.filter { it.fileId == id }.forEach {
+                requestTrackLoudness(it.id)
             }
         }
     }
@@ -1524,48 +1535,11 @@ class SpotygramApp(val platform: Platform) {
                         store.linkTrack(track.id, contentKey)
                         store.upsertTrack(base.copy(status = LoudnessStatus.PENDING))
                     }
-                    var analysis: LoudnessAnalysis? = null
-                    var exception: Exception? = null
-                    try {
-                        analysis = withContext(Dispatchers.IO) { platform.analyzeLoudness(file) }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        exception = e
-                    }
-                    val error = exception
-                    val result = analysis
-                    when {
-                        error != null ->
-                            withContext(Dispatchers.IO) {
-                                store.upsertTrack(
-                                    base.copy(
-                                        status = LoudnessStatus.ERROR,
-                                        error = shortLoudnessError(error),
-                                    )
-                                )
-                                failed++
-                            }
-                        result != null ->
-                            withContext(Dispatchers.IO) {
-                                store.upsertTrack(
-                                    base.copy(
-                                        lufs = result.lufs.takeIf { it.isFinite() },
-                                        truePeakDbtp = result.truePeakDbtp.takeIf { it.isFinite() },
-                                        samplePeakDbfs =
-                                            result.samplePeakDbfs.takeIf { it.isFinite() },
-                                        analysisVersion = result.analysisVersion,
-                                        analyzedAt = System.currentTimeMillis(),
-                                        status = LoudnessStatus.READY,
-                                    )
-                                )
-                                analyzed++
-                            }
-                        else ->
-                            withContext(Dispatchers.IO) {
-                                store.upsertTrack(base.copy(status = LoudnessStatus.UNSUPPORTED))
-                                failed++
-                            }
+                    // Serialize the decode with on-demand analysis so two runs never read
+                    // audio at the same time.
+                    when (loudnessAnalysis.withLock { measureLoudness(store, base, file) }) {
+                        LoudnessStatus.READY -> analyzed++
+                        else -> failed++
                     }
                 }
                 done++
@@ -1573,6 +1547,11 @@ class SpotygramApp(val platform: Platform) {
                 onProgress(done, total, track.title)
             }
             loudnessJob.value = LoudnessJobState.Done(analyzed, failed)
+            // A bulk run that wrote new measurements must invalidate the memoized target and
+            // refresh the audible/next gain (the queue defers while a crossfade is active).
+            if (analyzed > 0) {
+                withContext(Dispatchers.Main.immediate) { playback?.onGainDataChanged() }
+            }
         } catch (e: CancellationException) {
             loudnessJob.value = LoudnessJobState.Idle
             throw e
@@ -1589,6 +1568,139 @@ class SpotygramApp(val platform: Platform) {
         loudnessJobJob = null
         loudnessJob.value = LoudnessJobState.Idle
         platform.cancelLoudnessJob(this)
+    }
+
+    /**
+     * Measures [file] and persists the outcome for [base], mirroring the bulk job semantics:
+     * READY on success, UNSUPPORTED when the platform cannot decode and ERROR on a thrown
+     * failure. The caller must have written the PENDING row first.
+     */
+    private suspend fun measureLoudness(
+        store: LoudnessStore,
+        base: LoudnessTrackRecord,
+        file: File,
+    ): LoudnessStatus {
+        var analysis: LoudnessAnalysis? = null
+        var exception: Exception? = null
+        try {
+            analysis = withContext(Dispatchers.IO) { platform.analyzeLoudness(file) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            exception = e
+        }
+        val failure = exception
+        val result = analysis
+        return when {
+            failure != null -> {
+                withContext(Dispatchers.IO) {
+                    store.upsertTrack(
+                        base.copy(
+                            status = LoudnessStatus.ERROR,
+                            error = shortLoudnessError(failure),
+                        )
+                    )
+                }
+                LoudnessStatus.ERROR
+            }
+            result != null -> {
+                withContext(Dispatchers.IO) {
+                    store.upsertTrack(
+                        base.copy(
+                            lufs = result.lufs.takeIf { it.isFinite() },
+                            truePeakDbtp = result.truePeakDbtp.takeIf { it.isFinite() },
+                            samplePeakDbfs = result.samplePeakDbfs.takeIf { it.isFinite() },
+                            analysisVersion = result.analysisVersion,
+                            analyzedAt = System.currentTimeMillis(),
+                            status = LoudnessStatus.READY,
+                        )
+                    )
+                }
+                LoudnessStatus.READY
+            }
+            else -> {
+                withContext(Dispatchers.IO) {
+                    store.upsertTrack(base.copy(status = LoudnessStatus.UNSUPPORTED))
+                }
+                LoudnessStatus.UNSUPPORTED
+            }
+        }
+    }
+
+    /**
+     * Requests a background measurement for one track when the host can decode audio.
+     *
+     * Only [LoudnessMode.MEASURED] needs a measured analysis; ReplayGain uses tags. The bulk
+     * job excludes streams, so on-demand requests are never starved by a running bulk job;
+     * the shared analysis mutex still prevents concurrent decodes. A duplicate request for
+     * the same track in flight collapses into the first one. Playback never waits on it.
+     */
+    fun requestTrackLoudness(trackId: String) {
+        if (!platform.supportsLoudnessAnalysis) return
+        if (loudnessSettings().mode != LoudnessMode.MEASURED) return
+        if (!loudnessInFlight.add(trackId)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                ensureTrackLoudness(trackId)
+            } finally {
+                loudnessInFlight.remove(trackId)
+            }
+        }
+    }
+
+    /**
+     * Measures one track from its complete local/TDLib file unless a current READY record
+     * already matches the source. Partial downloads are skipped. A reuse or a successful
+     * measurement links the record and asks playback to re-resolve the current and next gain.
+     */
+    suspend fun ensureTrackLoudness(trackId: String) {
+        if (!platform.supportsLoudnessAnalysis) return
+        if (loudnessSettings().mode != LoudnessMode.MEASURED) return
+        val track = track(trackId) ?: return
+        val changed =
+            withContext(Dispatchers.IO) {
+                val file = loudnessSourceFile(track, telegram.files) ?: return@withContext false
+                val store = library.loudnessStore()
+                val fileKey = track.fileKey
+                val contentHash =
+                    if (fileKey.isEmpty()) sha256File(file) ?: return@withContext false else ""
+                val contentKey = loudnessContentKey(fileKey, contentHash)
+                val size = file.length()
+                val mtime = file.lastModified()
+                fun current(record: LoudnessTrackRecord?): Boolean =
+                    record != null &&
+                        record.status == LoudnessStatus.READY &&
+                        record.analysisVersion == LOUDNESS_ANALYSIS_VERSION &&
+                        record.sourceSize == size &&
+                        (record.isPayloadKeyed() || record.sourceMtime == mtime)
+                if (current(store.track(contentKey))) {
+                    store.linkTrack(trackId, contentKey)
+                    return@withContext true
+                }
+                loudnessAnalysis.withLock {
+                    // Another request may have finished this payload while waiting for the
+                    // lock; never measure the same file twice. A running bulk job cannot
+                    // cover a stream, so it must not block this path.
+                    if (current(store.track(contentKey))) {
+                        store.linkTrack(trackId, contentKey)
+                        return@withLock true
+                    }
+                    val base =
+                        LoudnessTrackRecord(
+                            contentKey = contentKey,
+                            fileKey = fileKey,
+                            contentHash = contentHash,
+                            sourceSize = size,
+                            sourceMtime = mtime,
+                        )
+                    store.linkTrack(trackId, contentKey)
+                    store.upsertTrack(base.copy(status = LoudnessStatus.PENDING))
+                    measureLoudness(store, base, file) == LoudnessStatus.READY
+                }
+            }
+        if (changed && playback != null) {
+            withContext(Dispatchers.Main.immediate) { playback?.onGainDataChanged() }
+        }
     }
 
     /** Previews external (iTunes/Deezer/MusicBrainz) fills without writing anything. */
