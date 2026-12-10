@@ -1,7 +1,7 @@
 # MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.63)
 
 **Data:** 10-12-2026
-**Versão:** 0.1.63 (versionCode 1063); preparada localmente, ainda não publicada. A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade e a 0.1.63 acrescenta a de Lote 1+2 (duplicados e EQ personalizado).
+**Versão:** 0.1.63 (versionCode 1063); publicada em 10-12-2026 (run 48566849774). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade e a 0.1.63 acrescenta a de Lote 1+2 (duplicados e EQ personalizado).
 **Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade, os duplicados e o equalizador personalizado, e as regressões de metadata/serviço.
 **Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 496 de desktop = 548), mas não substitui saída de áudio física nem uma head-unit.
 

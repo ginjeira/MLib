@@ -25,7 +25,7 @@
 | **5a** | Visibilidade do crossfade | **IMPLEMENTADO** (compacta, 0.1.49); validação Android Auto/DHU pendente |
 | **6** | Normalização de volume | **IMPLEMENTADO**: medido no Android (0.1.60) ao nível da faixa, com ReplayGain como fallback; desktop usa ReplayGain |
 | **7** | Equalizador com presets e reset | **IMPLEMENTADO** |
-| **3** | Equalizador gráfico personalizado | **IMPLEMENTADO (MVP, não publicado)** (validação pendente; §5) |
+| **3** | Equalizador gráfico personalizado | **IMPLEMENTADO (MVP, publicado na 0.1.63)** (validação pendente; §5) |
 | **4** | Perfil de EQ por superfície (telemóvel/tablet vs Android Auto) | **BACKLOG** (§5.6; depende do ponto 3) |
 
 Limites registados nesta entrega: o parser de tags cobre ID3v2 (MP3) e Vorbis comment (FLAC) e
@@ -348,10 +348,10 @@ a fila mantêm apenas indicadores XF/entrada/saída.
 
 ## 5. Implementado — EQ gráfico personalizado (LMGL ponto 3)
 
-> **Estado:** **IMPLEMENTADO (MVP, não publicado; validação em dispositivo pendente).** O
+> **Estado:** **IMPLEMENTADO (MVP, publicado na 0.1.63; validação em dispositivo pendente).** O
 > equalizador atual (secção 2) mantém os presets fixos e o reset; o modo **Personalizado** com
-> curva do utilizador foi implementado em 10-12-2026 (código local, não publicado nem
-> versionado). A validação em dispositivo/Android Auto continua pendente.
+> curva do utilizador foi implementado em 10-12-2026 e publicado na 0.1.63. A validação em
+> dispositivo/Android Auto continua pendente.
 
 ### 5.1 Âmbito
 
@@ -457,7 +457,7 @@ fun resolveEqualizerCurve(preset: EqualizerPreset, custom: CustomEqualizer?): Eq
 
 ### 5.7 Fases e esforço
 
-- **Fase 1 — MVP (M):** **implementada** (não publicada): modelo/persistência/pipeline +
+- **Fase 1 — MVP (M):** **implementada** (publicada na 0.1.63): modelo/persistência/pipeline +
   Android e mpv + UI de sliders horizontais + testes.
 - **Fase 2 — polish (S–M):** **pendente**: barras verticais e acabamento de acessibilidade.
 - **Fase 3 — perfis por superfície (M–L):** **pendente**: deteção de superfície e curvas por
