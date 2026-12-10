@@ -304,6 +304,7 @@ fun SpotygramUI(
         profileId = null
         profileHint = null
         playlistId = null
+        offline = false
     }
     fun openSection(index: Int) {
         when (index) {

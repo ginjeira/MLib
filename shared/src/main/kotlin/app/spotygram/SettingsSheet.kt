@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -528,7 +529,14 @@ fun SettingsSheet(
                 ListItem(
                     headlineContent = { Text(tr(R.string.resume_threshold)) },
                     supportingContent = {
-                        Text(tr(R.string.resume_threshold_minutes, resumeMinutes))
+                        Column {
+                            Text(tr(R.string.resume_threshold_minutes, resumeMinutes))
+                            Text(
+                                tr(R.string.resume_threshold_help),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     },
                     leadingContent = { Icon(Icons.Rounded.History, null) },
                     trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
@@ -805,54 +813,366 @@ fun SettingsSheet(
         }
     }
     if (duplicateDialog) {
-        val groups = library.duplicates.duplicateGroups()
+        val groups by
+            produceState<List<DuplicateGroupInfo>?>(initialValue = null, library, duplicateDialog) {
+                value =
+                    if (duplicateDialog)
+                        withContext(Dispatchers.Default) {
+                            DuplicateMergeSelection.groups(library.duplicates)
+                        }
+                    else emptyList()
+            }
+        var selected by remember { mutableStateOf(emptySet<String>()) }
+        var keepers by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+        var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
+        var confirming by remember { mutableStateOf(false) }
+        var merging by remember { mutableStateOf(false) }
+        var initialized by remember { mutableStateOf(false) }
+        LaunchedEffect(groups) {
+            val loaded = groups ?: return@LaunchedEffect
+            if (!initialized) {
+                selected = loaded.filter { it.strong }.map { it.key }.toSet()
+                initialized = true
+            }
+        }
+        val loadedGroups = groups
+        val plans = DuplicateMergeSelection.plan(loadedGroups.orEmpty(), selected, keepers)
+        fun previewKeeper(group: DuplicateGroupInfo): Track {
+            plans.firstOrNull { it.key == group.key }?.keeperId?.let { id ->
+                group.tracks.firstOrNull { it.id == id }?.let { return it }
+            }
+            keepers[group.key]?.let { id ->
+                group.tracks.firstOrNull { it.id == id }?.let { return it }
+            }
+            return DuplicateMergeSelection.keeper(group.tracks)
+        }
         AlertDialog(
-            onDismissRequest = { duplicateDialog = false },
+            onDismissRequest = { if (!merging) duplicateDialog = false },
             title = { Text(tr(R.string.review_duplicates)) },
             text = {
-                Column(
-                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (groups.isEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (loadedGroups == null) {
+                        Box(
+                            Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) { CircularProgressIndicator() }
+                    } else if (loadedGroups.isEmpty()) {
                         Text(tr(R.string.no_duplicates))
-                    }
-                    groups.forEach { group ->
-                        val best =
-                            group.sortedWith(
-                                compareByDescending<Track> { it.local }
-                                    .thenByDescending { it.available }
-                                    .thenByDescending { it.size }
-                            ).first()
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                "${best.title} — ${best.artist}",
-                                style = MaterialTheme.typography.titleSmall,
-                            )
-                            Text(
-                                tr(R.string.duplicate_group_count, group.size),
+                                tr(
+                                    R.string.merge_duplicates_summary,
+                                    loadedGroups.count { it.strong },
+                                    loadedGroups.count { !it.strong },
+                                ),
+                                modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            TextButton(onClick = {
-                                app.action {
-                                    val merged =
-                                        app.library.mergeTracks(
-                                            best.id,
-                                            group.map { it.id },
-                                        )
-                                    app.notices.emit(tr(R.string.duplicates_merged, merged))
+                            TextButton(
+                                onClick = { selected = loadedGroups.map { it.key }.toSet() },
+                                enabled = !merging,
+                            ) { Text(tr(R.string.merge_duplicates_select_all)) }
+                            TextButton(
+                                onClick = { selected = emptySet() },
+                                enabled = !merging,
+                            ) { Text(tr(R.string.merge_duplicates_clear)) }
+                        }
+                        Column(
+                            Modifier.heightIn(max = 420.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            loadedGroups.forEach { group ->
+                                val checked = group.key in selected
+                                val covered = checked && plans.none { it.key == group.key }
+                                val keeper = previewKeeper(group)
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth().toggleable(
+                                            value = checked,
+                                            enabled = !merging,
+                                            role = Role.Checkbox,
+                                            onValueChange = { on ->
+                                                selected =
+                                                    if (on) selected + group.key
+                                                    else selected - group.key
+                                            },
+                                        ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Checkbox(checked = checked, onCheckedChange = null)
+                                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                                            Text(
+                                                "${keeper.title} — ${keeper.artist}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                            )
+                                            Text(
+                                                tr(
+                                                    R.string.duplicate_group_count,
+                                                    group.tracks.size,
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            if (covered)
+                                                Text(
+                                                    tr(R.string.duplicates_covered_by_strong),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                        }
+                                    }
+                                    if (!group.strong) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                            ) {
+                                                Text(
+                                                    tr(R.string.duplicates_possible),
+                                                    Modifier.padding(
+                                                        horizontal = 8.dp,
+                                                        vertical = 2.dp,
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme
+                                                        .onTertiaryContainer,
+                                                )
+                                            }
+                                            Text(
+                                                tr(R.string.duplicates_possible_help),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    if (!covered)
+                                        TextButton(
+                                            onClick = {
+                                                expanded =
+                                                    if (group.key in expanded)
+                                                        expanded - group.key
+                                                    else expanded + group.key
+                                            },
+                                            enabled = !merging,
+                                        ) { Text(tr(R.string.merge_duplicates_details)) }
+                                    if (!covered && group.key in expanded) {
+                                        Column(
+                                            Modifier.padding(start = 8.dp).selectableGroup(),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            group.tracks.forEach { track ->
+                                                val isKeeper = track.id == keeper.id
+                                                Row(
+                                                    Modifier.fillMaxWidth().toggleable(
+                                                        value = isKeeper,
+                                                        enabled = !merging,
+                                                        role = Role.RadioButton,
+                                                        onValueChange = { on ->
+                                                            if (on)
+                                                                keepers =
+                                                                    keepers +
+                                                                        (group.key to track.id)
+                                                        },
+                                                    ),
+                                                    verticalAlignment =
+                                                        Alignment.CenterVertically,
+                                                ) {
+                                                    RadioButton(
+                                                        selected = isKeeper,
+                                                        onClick = null,
+                                                    )
+                                                    Column(
+                                                        Modifier.weight(1f)
+                                                            .padding(start = 4.dp)
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment =
+                                                                Alignment.CenterVertically,
+                                                            horizontalArrangement =
+                                                                Arrangement.spacedBy(6.dp),
+                                                        ) {
+                                                            Text(
+                                                                "${track.title} — ${track.artist}",
+                                                                style = MaterialTheme.typography
+                                                                    .bodyMedium,
+                                                                modifier = Modifier.weight(1f),
+                                                            )
+                                                            if (isKeeper)
+                                                                Text(
+                                                                    tr(R.string.merge_duplicates_keeper),
+                                                                    style = MaterialTheme.typography
+                                                                        .labelSmall,
+                                                                    color = MaterialTheme
+                                                                        .colorScheme.primary,
+                                                                )
+                                                        }
+                                                        val playlistCount =
+                                                            library.playlists.count {
+                                                                track.id in it.tracks
+                                                            }
+                                                        val albumCount =
+                                                            library.albums.count {
+                                                                track.id in it.tracks
+                                                            }
+                                                        val details =
+                                                            buildList {
+                                                                add(
+                                                                    tr(
+                                                                        R.string.metadata_source_label,
+                                                                        track.sourceTitle,
+                                                                    )
+                                                                )
+                                                                add(bytes(track.size))
+                                                                add(
+                                                                    seconds(
+                                                                        track.duration.toLong()
+                                                                    )
+                                                                )
+                                                                if (track.local)
+                                                                    add(tr(R.string.on_device))
+                                                                if (!track.available)
+                                                                    add(
+                                                                        tr(
+                                                                            R.string
+                                                                                .audio_unavailable
+                                                                        )
+                                                                    )
+                                                                if (track.liked)
+                                                                    add(
+                                                                        tr(
+                                                                            R.string.favorites
+                                                                        )
+                                                                    )
+                                                                add(
+                                                                    "${tr(R.string.playlists)} $playlistCount"
+                                                                )
+                                                                add(
+                                                                    "${tr(R.string.albums)} $albumCount"
+                                                                )
+                                                            }.joinToString(" · ")
+                                                        Text(
+                                                            details,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme
+                                                                .colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                            }) { Text(tr(R.string.merge_duplicates)) }
+                            }
                         }
                     }
                 }
             },
-            confirmButton = {},
+            confirmButton = {
+                if (loadedGroups?.isNotEmpty() == true)
+                    TextButton(
+                        onClick = { confirming = true },
+                        enabled = plans.isNotEmpty() && !merging,
+                    ) {
+                        Text(
+                            if (merging) tr(R.string.merge_duplicates_running)
+                            else
+                                "${tr(R.string.merge_selected_duplicates)} " +
+                                    "(${plans.size})"
+                        )
+                    }
+            },
             dismissButton = {
-                TextButton(onClick = { duplicateDialog = false }) { Text(tr(R.string.close)) }
+                TextButton(
+                    onClick = { duplicateDialog = false },
+                    enabled = !merging,
+                ) { Text(tr(R.string.close)) }
             },
         )
+        if (confirming) {
+            AlertDialog(
+                onDismissRequest = { if (!merging) confirming = false },
+                title = {
+                    Text(tr(R.string.merge_duplicates_confirm_title, plans.size))
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            tr(
+                                R.string.merge_duplicates_confirm_help,
+                                DuplicateMergeSelection.removedCopies(plans),
+                            )
+                        )
+                        if (plans.any { !it.strong })
+                            Text(
+                                tr(R.string.duplicates_possible_help),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary,
+                            )
+                        TextButton(
+                            onClick = {
+                                app.action {
+                                    val file = app.library.exportFile()
+                                    app.platform.shareFile(file, "application/json")
+                                    app.notices.emit(tr(R.string.export_library_done))
+                                }
+                            },
+                            enabled = !merging,
+                        ) { Text(tr(R.string.merge_duplicates_export_snapshot)) }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            merging = true
+                            confirming = false
+                            app.action {
+                                try {
+                                    var merged = 0
+                                    plans.forEach {
+                                        merged +=
+                                            app.library.mergeTracks(
+                                                it.keeperId,
+                                                it.duplicateIds,
+                                            )
+                                    }
+                                    app.notices.emit(
+                                        tr(
+                                            R.string.duplicates_bulk_merged,
+                                            merged,
+                                            plans.size,
+                                        )
+                                    )
+                                } finally {
+                                    merging = false
+                                    duplicateDialog = false
+                                }
+                            }
+                        },
+                        enabled = !merging,
+                    ) {
+                        Text(
+                            if (merging) tr(R.string.merge_duplicates_running)
+                            else tr(R.string.merge_selected_duplicates)
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { confirming = false },
+                        enabled = !merging,
+                    ) { Text(tr(R.string.cancel)) }
+                },
+            )
+        }
     }
     if (changelogOpen) {
         AlertDialog(

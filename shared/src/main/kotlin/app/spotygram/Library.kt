@@ -536,7 +536,12 @@ class Library(private val platform: Platform) : AutoCloseable {
         }
 
     private fun upsertRows(db: SqlDatabase, tracks: List<Track>) {
+        // Permanent tombstones must win over local re-indexing: a scan seeing the Telegram
+        // message again must not resurrect a merged/removed track. Profile tracks are
+        // re-materialized from profile audio and are not permanently tombstoned by a merge.
+        val deleted = sync.deletedTrackIds(db, tracks.map { it.id })
         tracks.forEach { t ->
+            if (t.profileUserId == 0L && t.id in deleted) return@forEach
             if (t.fileKey.isNotEmpty())
                 db.execSQL(
                     "UPDATE tracks SET path='' WHERE id=? AND file_key!='' AND file_key!=?",
@@ -577,7 +582,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                 db.insertOrThrow("tracks", null, v)
             }
         }
-        val imports = tracks.filter { it.imported }.map { it.id }
+        val imports = tracks.filter { it.imported && it.id !in deleted }.map { it.id }
         if (imports.isNotEmpty()) {
             val values = linkedMapOf<String, Any?>()
             sync.references(db, imports, values)

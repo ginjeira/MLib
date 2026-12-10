@@ -601,38 +601,76 @@ class SpotygramApp(val platform: Platform) {
                     notices.emit("${profile.title}: ${friendly(e)}")
                 }
             }
-            for (source in library.state.value.sources) for (document in listOf(false, true)) {
-                val cursor = if (document) source.documentCursor else source.cursor
-                val complete = if (document) source.documentsComplete else source.complete
-                var newest = if (document) source.documentNewest else source.newest
-                try {
-                    if (!complete) {
-                        // Upgrade/resume the old one-page library without resetting its cursor.
-                        if (newest == 0L && cursor != 0L) {
-                            newest =
-                                library.state.value.tracks
-                                    .asSequence()
-                                    .filter { it.chatId == source.id && it.document == document }
-                                    .maxOfOrNull { it.messageId } ?: 0L
-                            library.newest(source.id, newest, document)
-                        }
-                        val first =
-                            scanPages(source, document, fromMessage = cursor, history = true)
-                        if (cursor == 0L) newest = first
-                    }
-                    // Advance the catch-up boundary only after every intervening page is saved.
-                    val latest = scanPages(source, document, cutoff = newest)
-                    library.newest(source.id, maxOf(newest, latest), document)
-                } catch (e: Exception) {
-                    if (e is CancellationException || (e as? TelegramException)?.code == 429)
-                        throw e
-                    notices.emit("${source.title}: ${friendly(e)}")
-                }
-            }
+            refreshSources(library.state.value.sources)
         } finally {
             busy.value = false
             scanJob = null
             withContext(NonCancellable) { library.reload() }
+        }
+    }
+
+    /**
+     * Register [destination] and refresh only what acquisition dedup needs before forwarding:
+     * the destination always (full history if incomplete, catch-up otherwise), plus complete
+     * chat sources when cross-source dedup is enabled. Incomplete non-destination sources are
+     * left to their existing snapshot to avoid a surprise full-history scan.
+     */
+    suspend fun refreshForDedup(destination: ChatChoice, destinationOnly: Boolean) =
+        scanning.withLock {
+            awaitLibrary()
+            if (telegram.auth.value.type != "authorizationStateReady") return@withLock
+            scanJob = currentCoroutineContext().job
+            busy.value = true
+            try {
+                // Register first: this also reloads so the new source is visible below.
+                library.source(destination, true)
+                val sources = library.state.value.sources
+                if (sources.any { it.id == destination.id }) {
+                    val ids =
+                        AcquisitionDedup.dedupRefreshSourceIds(
+                            destinationId = destination.id,
+                            sourceIds = sources.map { it.id },
+                            completeIds = sources.filter { it.complete }.map { it.id },
+                            destinationOnly = destinationOnly,
+                        )
+                    refreshSources(sources.filter { it.id in ids }, documents = false)
+                }
+            } finally {
+                busy.value = false
+                scanJob = null
+                withContext(NonCancellable) { library.reload() }
+            }
+        }
+
+    private suspend fun refreshSources(sources: List<Source>, documents: Boolean = true) {
+        for (source in sources)
+        for (document in if (documents) listOf(false, true) else listOf(false)) {
+            val cursor = if (document) source.documentCursor else source.cursor
+            val complete = if (document) source.documentsComplete else source.complete
+            var newest = if (document) source.documentNewest else source.newest
+            try {
+                if (!complete) {
+                    // Upgrade/resume the old one-page library without resetting its cursor.
+                    if (newest == 0L && cursor != 0L) {
+                        newest =
+                            library.state.value.tracks
+                                .asSequence()
+                                .filter { it.chatId == source.id && it.document == document }
+                                .maxOfOrNull { it.messageId } ?: 0L
+                        library.newest(source.id, newest, document)
+                    }
+                    val first =
+                        scanPages(source, document, fromMessage = cursor, history = true)
+                    if (cursor == 0L) newest = first
+                }
+                // Advance the catch-up boundary only after every intervening page is saved.
+                val latest = scanPages(source, document, cutoff = newest)
+                library.newest(source.id, maxOf(newest, latest), document)
+            } catch (e: Exception) {
+                if (e is CancellationException || (e as? TelegramException)?.code == 429)
+                    throw e
+                notices.emit("${source.title}: ${friendly(e)}")
+            }
         }
     }
 

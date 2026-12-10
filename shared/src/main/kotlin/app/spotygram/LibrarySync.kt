@@ -593,6 +593,38 @@ class LibrarySync(
         changes.trySend(Unit)
     }
 
+    /**
+     * Track ids carrying a permanent deleted=true tombstone for this account. Bulk form used by
+     * local re-indexing so a scan cannot resurrect a merged/removed recording.
+     */
+    fun deletedTrackIds(db: SqlDatabase, ids: Collection<String>): Set<String> {
+        val unique = ids.distinct()
+        if (unique.isEmpty()) return emptySet()
+        val deleted = HashSet<String>()
+        for (chunk in unique.chunked(400)) {
+            val keys = chunk.map { "track/$it" }
+            db.rawQuery(
+                    "SELECT key,value FROM sync_values WHERE account=? AND key IN(${keys.joinToString(",") { "?" }})",
+                    (listOf(account.toString()) + keys).toTypedArray(),
+                )
+                .use { c ->
+                    while (c.moveToNext()) {
+                        val tombstoned =
+                            runCatching {
+                                JSONObject(c.getString(1))
+                                    .optJSONObject("v")
+                                    ?.optBoolean("deleted") == true
+                            }.getOrDefault(false)
+                        if (tombstoned) deleted += c.getString(0).removePrefix("track/")
+                    }
+                }
+        }
+        return deleted
+    }
+
+    fun isTrackDeleted(db: SqlDatabase, id: String): Boolean =
+        deletedTrackIds(db, listOf(id)).isNotEmpty()
+
     fun descriptor(db: SqlDatabase, id: String): JSONObject? =
         db.rawQuery(
                 "SELECT id,chat,message,title,artist,duration,size,source,date,document,file_key,remote_id,profile_user,COALESCE((SELECT username FROM profiles WHERE profiles.id=tracks.profile_user),''),art,year,genre,year_source,year_locked,genre_source,genre_locked FROM tracks WHERE id=?",

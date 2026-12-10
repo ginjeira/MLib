@@ -612,6 +612,37 @@ class LibrarySyncConvergenceTest {
     }
 
     @Test
+    fun mergedTrackTombstoneWinsOverLocalReindex() = runBlocking {
+        val root = tempRoot("mlib-merge-tombstone")
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val keeper = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            val duplicate = Track("1:11", 1, 11, 101, "Song", "Artist", 180, 1_000, "Source", 2)
+            val other = Track("1:12", 1, 12, 102, "Other", "Artist", 180, 1_000, "Source", 3)
+            library.upsert(listOf(keeper, duplicate, other))
+            library.reload()
+
+            assertEquals(1, library.mergeTracks(keeper.id, listOf(duplicate.id)))
+            library.reload()
+            assertFalse(duplicate.id in library.state.value.byId)
+
+            val fresh = Track("1:13", 1, 13, 103, "Fresh", "Artist", 180, 1_000, "Source", 4)
+            library.upsert(listOf(duplicate, other.copy(title = "Other Updated"), fresh))
+            library.reload()
+
+            assertFalse(duplicate.id in library.state.value.byId)
+            assertEquals("Other Updated", library.state.value.byId.getValue(other.id).title)
+            assertTrue(fresh.id in library.state.value.byId)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun pruneProfilePreviewsRetainsAlbumMembers() = runBlocking {
         val root = tempRoot("mlib-prune-album")
         val library = library(root)

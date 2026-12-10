@@ -485,13 +485,15 @@ class MusicAcquisition(private val app: SpotygramApp) {
             state.value = state.value.copy(jobs = (listOf(job) + state.value.jobs).take(30))
             persistJobs(state.value.jobs)
             val destinationChoice = app.telegram.rememberChat(destination)
-            // Index a new destination before comparing duplicates. Without this, a
-            // first acquisition into a chat that already contains the same recordings
-            // can forward them again because those messages were never scanned.
-            if (app.library.state.value.sources.none { it.id == destinationChatId }) {
-                app.library.source(destinationChoice, true)
-                app.refresh()
-            }
+            // Index what dedup will compare before forwarding. The destination is always
+            // refreshed; cross-source dedup also catches up complete chat sources. This
+            // runs once for the whole job, not per track.
+            val dedupDestinationOnly =
+                app.prefs.getBoolean(
+                    "dedup_destination_only",
+                    MusicAcquisitionRules.DEFAULT_DEDUP_DESTINATION_ONLY,
+                )
+            app.refreshForDedup(destinationChoice, dedupDestinationOnly)
 
             val completed = mutableListOf<AcquiredItem>()
             val batchTracks = mutableListOf<Track>()
@@ -505,7 +507,14 @@ class MusicAcquisition(private val app: SpotygramApp) {
                 )
                 updateJobItem(jobId, index) { it.copy(status = AcquisitionJobStatus.FORWARDING) }
                 val item = try {
-                    acquireOption(session, option, destinationChatId, destinationTitle, batchTracks)
+                    acquireOption(
+                        session,
+                        option,
+                        destinationChatId,
+                        destinationTitle,
+                        batchTracks,
+                        dedupDestinationOnly,
+                    )
                 } catch (error: Throwable) {
                     if (error is CancellationException) throw error
                     val cursor = state.value.pendingJob?.botMessageCursor
@@ -1409,6 +1418,7 @@ class MusicAcquisition(private val app: SpotygramApp) {
         destinationChatId: Long,
         destinationTitle: String,
         batchTracks: List<Track>,
+        dedupDestinationOnly: Boolean,
     ): AcquiredItem {
         val botChatId = session.botChatId
         // Do not skip an entire collection because its first track already exists.
@@ -1418,11 +1428,7 @@ class MusicAcquisition(private val app: SpotygramApp) {
         // destination as a copy. Cross-source reuse remains an explicit opt-out.
         val allowedDedupChats =
             MusicAcquisitionRules.dedupChats(
-                destinationOnly =
-                    app.prefs.getBoolean(
-                        "dedup_destination_only",
-                        MusicAcquisitionRules.DEFAULT_DEDUP_DESTINATION_ONLY,
-                    ),
+                destinationOnly = dedupDestinationOnly,
                 destinationChatId = destinationChatId,
                 sourceIds = app.library.state.value.sources.map { it.id },
             )

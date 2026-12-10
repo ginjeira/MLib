@@ -802,12 +802,19 @@ private fun MusicFilters(
                     }
                 }
         }
-        GlassIconButton(
-            onClick = { onOffline(!offline) },
-            modifier = Modifier.semantics { selected = offline },
-            tint = if (offline) spectrumAccent(0) else Color.Transparent,
-        ) {
-            Icon(Icons.Rounded.DownloadForOffline, tr(R.string.on_device))
+        if (source == null) {
+            FilterChip(
+                selected = offline,
+                onClick = { onOffline(!offline) },
+                label = { Text(tr(R.string.on_device)) },
+                leadingIcon = {
+                    Icon(
+                        Icons.Rounded.DownloadForOffline,
+                        null,
+                        Modifier.size(FilterChipDefaults.IconSize),
+                    )
+                },
+            )
         }
     }
 }

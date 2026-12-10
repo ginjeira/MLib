@@ -127,6 +127,9 @@ internal object MusicAcquisitionRules {
         return name.ifEmpty { rawName.trim() }
     }
 
+    /** Normalized title/artist text used by the duplicate matcher. */
+    fun normalizedText(value: String): String = cleanMusicString(value)
+
     private fun cleanMusicString(value: String): String {
         if (value.isEmpty()) return ""
         return java.text.Normalizer.normalize(value.lowercase(), java.text.Normalizer.Form.NFKD)
@@ -282,6 +285,9 @@ internal object MusicAcquisitionRules {
         candidates.indexOfFirst { isSameRecording(candidate, it) }
 
 }
+
+/** Normalized title/artist text used by the duplicate matcher. */
+fun normalizedText(value: String): String = MusicAcquisitionRules.normalizedText(value)
 
 internal enum class AcquisitionCompletionReason {
     EXPECTED_COUNT,
