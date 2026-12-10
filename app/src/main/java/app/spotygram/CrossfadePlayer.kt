@@ -87,9 +87,9 @@ class CrossfadePlayer(
         uiStateListener = listener
     }
 
-    fun setEqualizer(preset: String) {
-        effectsA.setEqualizer(preset)
-        effectsB.setEqualizer(preset)
+    fun setEqualizerCurve(curve: EqualizerCurve) {
+        effectsA.setEqualizerCurve(curve)
+        effectsB.setEqualizerCurve(curve)
     }
 
     fun setNormalization(enabled: Boolean, preampDb: Float) {

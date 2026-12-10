@@ -1,5 +1,8 @@
 package app.spotygram
 
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
 /** One band of a graphic equalizer. [hz] is the centre frequency, [gainDb] the boost or cut. */
 data class EqBand(val hz: Int, val gainDb: Float)
 
@@ -16,17 +19,19 @@ enum class EqualizerPreset(val key: String) {
     JAZZ("jazz"),
     BASS("bass"),
     VOCAL("vocal"),
+    CUSTOM("custom"),
 }
 
-private const val MIN_GAIN_DB = -12f
-private const val MAX_GAIN_DB = 12f
+const val EQ_MIN_GAIN_DB = -12f
+const val EQ_MAX_GAIN_DB = 12f
 
-private val EQ_FREQUENCIES = listOf(60, 120, 250, 500, 1000, 2000, 4000, 8000)
+val EQ_FREQUENCIES = listOf(60, 120, 250, 500, 1000, 2000, 4000, 8000)
 
 /** Eight octave-spaced bands covering bass through treble; gains are clamped to ±12 dB. */
 fun EqualizerPreset.bands(): List<EqBand> =
     when (this) {
         EqualizerPreset.OFF -> emptyList()
+        EqualizerPreset.CUSTOM -> emptyList()
         EqualizerPreset.FLAT -> curve(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
         EqualizerPreset.ROCK -> curve(5f, 4f, 2f, -1f, -2f, -1f, 3f, 4f)
         EqualizerPreset.POP -> curve(1f, 2f, 2f, 0f, 0f, 1f, 2f, 2f)
@@ -40,8 +45,101 @@ fun equalizerPreset(key: String): EqualizerPreset =
     EqualizerPreset.entries.firstOrNull { it.key.equals(key.trim(), ignoreCase = true) }
         ?: EqualizerPreset.OFF
 
+/**
+ * A user-defined curve over [EQ_FREQUENCIES]. Gains are clamped to ±12 dB and the preamp to
+ * -12..0 dB, matching the local-only equalizer contract.
+ */
+data class CustomEqualizer(
+    val gainsDb: List<Float> = List(EQ_FREQUENCIES.size) { 0f },
+    val preampDb: Float = 0f,
+) {
+    fun normalized(): CustomEqualizer {
+        val gains =
+            List(EQ_FREQUENCIES.size) { index ->
+                val gain = gainsDb.getOrElse(index) { 0f }.takeIf { it.isFinite() } ?: 0f
+                gain.coerceIn(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB)
+            }
+        val preamp = preampDb.takeIf { it.isFinite() } ?: 0f
+        return CustomEqualizer(gains, preamp.coerceIn(EQ_MIN_GAIN_DB, 0f))
+    }
+
+    fun encodeGains(): String = gainsDb.joinToString(",") { formatEqDecimal(it) }
+}
+
+fun decodeCustomEqualizer(gains: String?, preampDb: Float): CustomEqualizer {
+    val parsed =
+        gains
+            ?.split(',')
+            ?.map { it.trim().toFloatOrNull() }
+            ?.takeIf { values ->
+                values.size == EQ_FREQUENCIES.size && values.all { it != null && it.isFinite() }
+            }
+            ?.map { it!! }
+            ?: List(EQ_FREQUENCIES.size) { 0f }
+    return CustomEqualizer(parsed, preampDb).normalized()
+}
+
+data class EqualizerCurve(
+    val enabled: Boolean,
+    val bands: List<EqBand>,
+    val preampDb: Float = 0f,
+) {
+    companion object {
+        val OFF = EqualizerCurve(false, emptyList())
+    }
+}
+
+fun resolveEqualizerCurve(
+    preset: EqualizerPreset,
+    custom: CustomEqualizer? = null,
+): EqualizerCurve =
+    when (preset) {
+        EqualizerPreset.OFF -> EqualizerCurve.OFF
+        EqualizerPreset.CUSTOM -> {
+            val normalized = (custom ?: CustomEqualizer()).normalized()
+            EqualizerCurve(
+                enabled = true,
+                bands =
+                    EQ_FREQUENCIES.mapIndexed { index, hz ->
+                        EqBand(hz = hz, gainDb = normalized.gainsDb[index])
+                    },
+                preampDb = normalized.preampDb,
+            )
+        }
+        else -> EqualizerCurve(enabled = true, bands = preset.bands(), preampDb = 0f)
+    }
+
+fun nearestEqBand(centerHz: Int, bands: List<EqBand>): EqBand? =
+    bands.minByOrNull { abs(it.hz - centerHz) }
+
+fun equalizerLevels(
+    centerHz: List<Int>,
+    curve: EqualizerCurve,
+    minLevelMb: Int,
+    maxLevelMb: Int,
+): List<Int>? {
+    if (!curve.enabled || curve.bands.isEmpty() || centerHz.isEmpty()) return null
+    return centerHz.map { center ->
+        val band = nearestEqBand(center, curve.bands) ?: return null
+        ((band.gainDb + curve.preampDb) * 100f).roundToInt().coerceIn(minLevelMb, maxLevelMb)
+    }
+}
+
+fun mpvEqualizerFilter(curve: EqualizerCurve): String {
+    if (!curve.enabled || curve.bands.isEmpty()) return ""
+    val parts = mutableListOf<String>()
+    if (curve.preampDb != 0f) parts += "volume=${formatEqDecimal(curve.preampDb)}dB"
+    curve.bands.sortedBy { it.hz }.forEach { band ->
+        parts +=
+            "equalizer=f=${band.hz}:t=q:w=1:g=${formatEqDecimal(band.gainDb)}"
+    }
+    return "lavfi=[${parts.joinToString(",")}]"
+}
+
+private fun formatEqDecimal(value: Float): String = value.toString()
+
 private fun curve(vararg gains: Float): List<EqBand> =
     EQ_FREQUENCIES.mapIndexed { index, hz ->
-            EqBand(hz = hz, gainDb = (gains.getOrElse(index) { 0f }).coerceIn(MIN_GAIN_DB, MAX_GAIN_DB))
+            EqBand(hz = hz, gainDb = (gains.getOrElse(index) { 0f }).coerceIn(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB))
         }
         .sortedBy { it.hz }

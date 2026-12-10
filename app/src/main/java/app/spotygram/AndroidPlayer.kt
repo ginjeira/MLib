@@ -76,8 +76,8 @@ class AndroidPlayer(
     override fun seekToPreviousMediaItem() = native.seekToPreviousMediaItem()
     override fun seekToNextMediaItem() = native.seekToNextMediaItem()
     override fun setPlaybackSpeed(speed: Float) = native.setPlaybackSpeed(speed)
-    override fun setEqualizer(preset: String) {
-        crossfadePlayer?.setEqualizer(preset) ?: effects?.setEqualizer(preset)
+    override fun setEqualizerCurve(curve: EqualizerCurve) {
+        crossfadePlayer?.setEqualizerCurve(curve) ?: effects?.setEqualizerCurve(curve)
     }
     override fun setNormalization(enabled: Boolean, preampDb: Float) {
         crossfadePlayer?.setNormalization(enabled, preampDb)

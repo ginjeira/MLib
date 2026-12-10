@@ -27,6 +27,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -101,6 +104,7 @@ fun SettingsSheet(
     val resumeLongAudio by app.resumeLongAudio.collectAsStateWithLifecycle()
     val resumeMinutes by app.resumeMinutes.collectAsStateWithLifecycle()
     val currentEqualizer by app.equalizerPreset.collectAsStateWithLifecycle()
+    val currentCustom by app.customEqualizer.collectAsStateWithLifecycle()
     val normalizePreampDb by app.normalizePreampDb.collectAsStateWithLifecycle()
     val loudnessMode by app.loudnessMode.collectAsStateWithLifecycle()
     val loudnessTargetLufs by app.loudnessTargetLufs.collectAsStateWithLifecycle()
@@ -115,6 +119,7 @@ fun SettingsSheet(
     var confirmArchive by remember { mutableStateOf(false) }
     var sleepDialog by remember { mutableStateOf(false) }
     var equalizerDialog by remember { mutableStateOf(false) }
+    var equalizerCustomDialog by rememberSaveable { mutableStateOf(false) }
     var preampDialog by remember { mutableStateOf(false) }
     var loudnessModeDialog by remember { mutableStateOf(false) }
     var loudnessTargetDialog by remember { mutableStateOf(false) }
@@ -1234,7 +1239,7 @@ fun SettingsSheet(
             onDismissRequest = { equalizerDialog = false },
             title = { Text(tr(R.string.equalizer)) },
             text = {
-                Column {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     Text(
                         tr(R.string.equalizer_help),
                         Modifier.padding(bottom = 8.dp),
@@ -1245,8 +1250,14 @@ fun SettingsSheet(
                         val selected = preset.key == currentEqualizer
                         TextButton(
                             onClick = {
-                                app.changeEqualizerPreset(preset.key)
-                                equalizerDialog = false
+                                if (preset == EqualizerPreset.CUSTOM) {
+                                    equalizerDialog = false
+                                    app.changeEqualizerPreset(preset.key)
+                                    equalizerCustomDialog = true
+                                } else {
+                                    app.changeEqualizerPreset(preset.key)
+                                    equalizerDialog = false
+                                }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -1264,6 +1275,111 @@ fun SettingsSheet(
             },
             dismissButton = {
                 TextButton(onClick = { equalizerDialog = false }) { Text(tr(R.string.cancel)) }
+            },
+        )
+    }
+    if (equalizerCustomDialog) {
+        val gains =
+            remember {
+                mutableStateListOf<Float>().apply {
+                    addAll(currentCustom.normalized().gainsDb)
+                }
+            }
+        var preamp by remember { mutableStateOf(currentCustom.normalized().preampDb) }
+        GlassDialog(
+            onDismissRequest = { equalizerCustomDialog = false },
+            title = { Text(tr(R.string.equalizer_custom)) },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        tr(R.string.equalizer_custom_help),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    EQ_FREQUENCIES.forEachIndexed { index, hz ->
+                        val label = bandLabel(hz)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, Modifier.width(64.dp))
+                            Slider(
+                                value = gains[index],
+                                onValueChange = { gains[index] = it },
+                                onValueChangeFinished = {
+                                    app.changeCustomEqualizer(gains.toList(), preamp)
+                                },
+                                valueRange = -12f..12f,
+                                steps = 47,
+                                modifier =
+                                    Modifier.weight(1f)
+                                        .padding(horizontal = 8.dp)
+                                        .semantics {
+                                            contentDescription =
+                                                tr(
+                                                    R.string.equalizer_band_content_description,
+                                                    label,
+                                                    formatPreamp(gains[index]),
+                                                )
+                                        },
+                            )
+                            Text(tr(R.string.volume_preamp_value, formatPreamp(gains[index])))
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr(R.string.volume_preamp_label), Modifier.width(64.dp))
+                        Slider(
+                            value = preamp,
+                            onValueChange = { preamp = it },
+                            onValueChangeFinished = {
+                                app.changeCustomEqualizer(gains.toList(), preamp)
+                            },
+                            valueRange = -12f..0f,
+                            steps = 23,
+                            modifier =
+                                Modifier.weight(1f)
+                                    .padding(horizontal = 8.dp)
+                                    .semantics {
+                                        contentDescription = tr(R.string.volume_preamp_label)
+                                        stateDescription =
+                                            tr(
+                                                R.string.volume_preamp_value,
+                                                formatPreamp(preamp),
+                                            )
+                                    },
+                        )
+                        Text(tr(R.string.volume_preamp_value, formatPreamp(preamp)))
+                    }
+                    Text(
+                        tr(R.string.equalizer_preamp_help),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = {
+                            for (i in gains.indices) gains[i] = 0f
+                            preamp = 0f
+                            app.changeCustomEqualizer(gains.toList(), preamp)
+                        }
+                    ) {
+                        Text(tr(R.string.equalizer_reset))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        app.changeCustomEqualizer(gains.toList(), preamp)
+                        equalizerCustomDialog = false
+                    }
+                ) {
+                    Text(tr(R.string.equalizer_apply))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { equalizerCustomDialog = false }) {
+                    Text(tr(R.string.close))
+                }
             },
         )
     }
@@ -1684,7 +1800,12 @@ private fun equalizerLabel(key: String): String =
         EqualizerPreset.JAZZ -> tr(R.string.equalizer_jazz)
         EqualizerPreset.BASS -> tr(R.string.equalizer_bass)
         EqualizerPreset.VOCAL -> tr(R.string.equalizer_vocal)
+        EqualizerPreset.CUSTOM -> tr(R.string.equalizer_custom)
     }
+
+private fun bandLabel(hz: Int): String =
+    if (hz >= 1000) tr(R.string.equalizer_band_khz, hz / 1000)
+    else tr(R.string.equalizer_band_hz, hz)
 
 private fun formatPreamp(value: Float): String {
     val snapped = (value.coerceIn(-12f, 12f) * 2f).roundToInt() / 2f

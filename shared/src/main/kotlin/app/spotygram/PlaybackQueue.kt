@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import org.json.JSONArray
 
 private val playbackRandom = SecureRandom()
@@ -128,9 +129,14 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         )
         app.player = exo
         app.playback = this
-        exo.setEqualizer(app.equalizerPreset.value)
         equalizerJob =
-            scope.launch { app.equalizerPreset.collect { exo.setEqualizer(it) } }
+            scope.launch {
+                combine(app.equalizerPreset, app.customEqualizer) { key, custom ->
+                        resolveEqualizerCurve(equalizerPreset(key), custom)
+                    }
+                    .distinctUntilChanged()
+                    .collect { exo.setEqualizerCurve(it) }
+            }
         if (measuredGainPlayback) {
             exo.setGainEnabled(app.loudnessSettings().mode != LoudnessMode.OFF)
             normalizationJob =

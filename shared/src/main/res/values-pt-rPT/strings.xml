@@ -645,6 +645,13 @@
     <string name="equalizer_jazz">Jazz</string>
     <string name="equalizer_bass">Reforço de graves</string>
     <string name="equalizer_vocal">Voz</string>
+    <string name="equalizer_custom">Personalizado</string>
+    <string name="equalizer_custom_help">Ajusta cada banda entre -12 e +12 dB. As alterações aplicam-se quando largas o cursor.</string>
+    <string name="equalizer_band_hz">%1$d Hz</string>
+    <string name="equalizer_band_khz">%1$d kHz</string>
+    <string name="equalizer_band_content_description">Banda %1$s, %2$s dB</string>
+    <string name="equalizer_preamp_help">Baixa a curva inteira de 0 a -12 dB para deixar margem e evitar clipping.</string>
+    <string name="equalizer_apply">Aplicar</string>
     <string name="equalizer_reset">Reiniciar</string>
     <string name="volume_normalization">Normalização de volume</string>
     <string name="volume_normalization_help">Usa análise de loudness local medida ou etiquetas ReplayGain neste dispositivo. Não é sincronizado.</string>

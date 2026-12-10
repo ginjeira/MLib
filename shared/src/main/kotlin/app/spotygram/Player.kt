@@ -45,7 +45,7 @@ interface Player {
     fun seekToPreviousMediaItem()
     fun seekToNextMediaItem()
     fun setPlaybackSpeed(speed: Float)
-    fun setEqualizer(preset: String) {}
+    fun setEqualizerCurve(curve: EqualizerCurve) {}
     fun setNormalization(enabled: Boolean, preampDb: Float) {}
     fun setTrackReplayGain(gainDb: Float?, peak: Float?) {}
     /**

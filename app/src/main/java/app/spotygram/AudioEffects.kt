@@ -4,7 +4,6 @@ import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.util.Log
 import androidx.media3.exoplayer.ExoPlayer
-import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import androidx.media3.common.Player as NativePlayer
@@ -19,7 +18,7 @@ import androidx.media3.common.Player as NativePlayer
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class AudioEffects(private val exo: ExoPlayer, private val label: String = "single") {
     private var equalizer: Equalizer? = null
-    private var presetKey = EqualizerPreset.OFF.key
+    private var curve = EqualizerCurve.OFF
     private var loudness: LoudnessEnhancer? = null
     private var appliedLoudness: LoudnessSetting? = null
     private var normalizationEnabled = false
@@ -51,12 +50,11 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
         Log.d(TAG, "[$label] effects init session=${sessionOf()}")
     }
 
-    fun setEqualizer(preset: String) {
+    fun setEqualizerCurve(curve: EqualizerCurve) {
         if (released) return
-        val key = equalizerPreset(preset).key
-        presetKey = key
+        this.curve = curve
         val current = equalizer
-        if (key == EqualizerPreset.OFF.key) {
+        if (!curve.enabled || curve.bands.isEmpty()) {
             if (current != null) {
                 runCatching { current.setEnabled(false) }
                 releaseEqualizer()
@@ -66,7 +64,7 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
         if (current == null) {
             attachEqualizer()
         } else {
-            applyPreset(current, key)
+            applyCurve(current, curve)
         }
     }
 
@@ -146,7 +144,7 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
 
     private fun attachEqualizer() {
         releaseEqualizer()
-        if (equalizerPreset(presetKey) == EqualizerPreset.OFF) return
+        if (!curve.enabled || curve.bands.isEmpty()) return
         val session = runCatching { exo.audioSessionId }.getOrNull() ?: return
         if (session <= 0) return
         val created =
@@ -154,30 +152,38 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
                 .onFailure { Log.w(TAG, "[$label] equalizer attach failed session=$session", it) }
                 .getOrNull() ?: return
         equalizer = created
-        applyPreset(created, presetKey)
-        Log.d(TAG, "[$label] equalizer attached session=$session preset=$presetKey")
+        applyCurve(created, curve)
+        if (equalizer === created) Log.d(TAG, "[$label] equalizer attached session=$session")
     }
 
-    private fun applyPreset(eq: Equalizer, key: String) {
-        val preset = equalizerPreset(key)
-        if (preset == EqualizerPreset.OFF) {
-            runCatching { eq.setEnabled(false) }
+    private fun applyCurve(eq: Equalizer, curve: EqualizerCurve) {
+        val range = runCatching { eq.bandLevelRange }.getOrNull()
+        val count = runCatching { eq.numberOfBands.toInt() }.getOrDefault(0)
+        if (range == null || count <= 0) {
+            disableEqualizer(eq)
             return
         }
-        val bands = preset.bands()
-        if (bands.isEmpty()) return
-        val range = runCatching { eq.bandLevelRange }.getOrNull() ?: return
         val min = range[0].toInt()
         val max = range[1].toInt()
-        val count = runCatching { eq.numberOfBands.toInt() }.getOrNull() ?: return
-        for (band in 0 until count) {
-            val centerHz =
-                runCatching { eq.getCenterFreq(band.toShort()) / 1000 }.getOrNull() ?: continue
-            val nearest = bands.minByOrNull { abs(it.hz - centerHz) } ?: bands.first()
-            val level = (nearest.gainDb * 100f).roundToInt().coerceIn(min, max)
-            runCatching { eq.setBandLevel(band.toShort(), level.toShort()) }
+        val centers =
+            (0 until count).map { band ->
+                runCatching { eq.getCenterFreq(band.toShort()) / 1000 }.getOrDefault(0)
+            }
+        val levels =
+            equalizerLevels(centers, curve, min, max)
+                ?: run {
+                    disableEqualizer(eq)
+                    return
+                }
+        for (band in levels.indices) {
+            runCatching { eq.setBandLevel(band.toShort(), levels[band].toShort()) }
         }
         runCatching { eq.setEnabled(true) }
+    }
+
+    private fun disableEqualizer(eq: Equalizer) {
+        runCatching { eq.setEnabled(false) }
+        if (equalizer === eq) releaseEqualizer()
     }
 
     private fun releaseEqualizer() {

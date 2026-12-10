@@ -640,6 +640,13 @@
     <string name="equalizer_jazz">Jazz</string>
     <string name="equalizer_bass">Bass boost</string>
     <string name="equalizer_vocal">Vocal</string>
+    <string name="equalizer_custom">Custom</string>
+    <string name="equalizer_custom_help">Adjust each band from -12 to +12 dB. Changes apply when you release a slider.</string>
+    <string name="equalizer_band_hz">%1$d Hz</string>
+    <string name="equalizer_band_khz">%1$d kHz</string>
+    <string name="equalizer_band_content_description">Band %1$s, %2$s dB</string>
+    <string name="equalizer_preamp_help">Lowers the whole curve from 0 to -12 dB to leave headroom and avoid clipping.</string>
+    <string name="equalizer_apply">Apply</string>
     <string name="equalizer_reset">Reset</string>
     <string name="volume_normalization">Volume normalization</string>
     <string name="volume_normalization_help">Uses local measured loudness analysis or ReplayGain tags on this device. Not synced.</string>

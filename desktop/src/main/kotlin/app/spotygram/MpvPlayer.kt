@@ -410,15 +410,11 @@ class MpvPlayer(private val app: SpotygramApp) : Player {
      * Best-effort equalizer through mpv's libavfilter chain. Whether the bundled libmpv/FFmpeg
      * exposes the `equalizer` filter depends on the packaged binaries, so failures are ignored.
      */
-    override fun setEqualizer(preset: String) {
+    override fun setEqualizerCurve(curve: EqualizerCurve) {
         if (released) return
-        val bands = equalizerPreset(preset).bands()
-        val graph =
-            bands.joinToString(",") { band ->
-                "equalizer=f=${band.hz}:t=q:w=1:g=${band.gainDb}"
-            }
-        val value = if (graph.isEmpty()) "" else "lavfi=[$graph]"
-        runCatching { check(Mpv.api.mpv_set_property_string(handle, "af", value) >= 0) }
+        runCatching {
+            check(Mpv.api.mpv_set_property_string(handle, "af", mpvEqualizerFilter(curve)) >= 0)
+        }
     }
     /**
      * mpv applies ReplayGain itself from the file tags. Only the local toggle, preamp and

@@ -86,6 +86,14 @@ class SpotygramApp(val platform: Platform) {
     val equalizerPreset by lazy {
         MutableStateFlow(equalizerPreset(prefs.getString("equalizer_preset", "off") ?: "off").key)
     }
+    val customEqualizer by lazy {
+        MutableStateFlow(
+            decodeCustomEqualizer(
+                prefs.getString("equalizer_custom_gains", null),
+                prefs.getFloat("equalizer_preamp_db", 0f),
+            )
+        )
+    }
     val normalizeVolume by lazy {
         MutableStateFlow(prefs.getBoolean("normalize_volume", false))
     }
@@ -190,6 +198,11 @@ class SpotygramApp(val platform: Platform) {
         theme.value = prefs.getString("theme", "system") ?: "system"
         equalizerPreset.value =
             equalizerPreset(prefs.getString("equalizer_preset", "off") ?: "off").key
+        customEqualizer.value =
+            decodeCustomEqualizer(
+                prefs.getString("equalizer_custom_gains", null),
+                prefs.getFloat("equalizer_preamp_db", 0f),
+            )
         normalizeVolume.value = prefs.getBoolean("normalize_volume", false)
         normalizePreampDb.value =
             prefs.getFloat("normalize_preamp_db", 0f).coerceIn(-12f, 12f)
@@ -329,11 +342,25 @@ class SpotygramApp(val platform: Platform) {
         changeSetting("resume_minutes", value)
     }
 
+    fun equalizerCurve(): EqualizerCurve =
+        resolveEqualizerCurve(equalizerPreset(equalizerPreset.value), customEqualizer.value)
+
     fun changeEqualizerPreset(value: String) {
         val preset = equalizerPreset(value)
         prefs.edit().putString("equalizer_preset", preset.key).apply()
         equalizerPreset.value = preset.key
-        player?.setEqualizer(preset.key)
+    }
+
+    fun changeCustomEqualizer(gains: List<Float>, preampDb: Float) {
+        val normalized = CustomEqualizer(gains, preampDb).normalized()
+        prefs
+            .edit()
+            .putString("equalizer_custom_gains", normalized.encodeGains())
+            .putFloat("equalizer_preamp_db", normalized.preampDb)
+            .apply()
+        customEqualizer.value = normalized
+        equalizerPreset.value = EqualizerPreset.CUSTOM.key
+        prefs.edit().putString("equalizer_preset", EqualizerPreset.CUSTOM.key).apply()
     }
 
     fun changeNormalizeVolume(value: Boolean) {
