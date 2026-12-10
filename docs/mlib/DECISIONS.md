@@ -167,7 +167,8 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 
 ## D-026 — Custom graphic equalizer requirement
 
-**Status:** Accepted requirement; implementation pending\
+**Status:** Accepted requirement; implementation pending; implementation proposal registered 10-12-2026\
 **Decision:** A custom graphic equalizer is an accepted requirement (LMGL point 3): per-band sliders with a saved custom curve/preamp, reset, applied to both crossfade engines and Android Auto. A separate equalizer profile for phone/tablet versus Android Auto is a companion requirement (LMGL point 4).\
 **Rationale:** The current equalizer only offers fixed presets; the owner asked for user-defined curves and per-surface profiles.\
+**Proposal:** Implementation detail is registered in [`AUDIO-QUALITY-PLAN.md`](AUDIO-QUALITY-PLAN.md) §5. Fase 1 MVP (M): 8 fixed bands ±12 dB (60, 120, 250, 500, 1k, 2k, 4k, 8k Hz) plus preamp `-12..0 dB`, curve object (`CUSTOM`/`CustomEqualizer`/`EqualizerCurve`, `resolveEqualizerCurve`), versioned local JSON persistence, Android/mpv pipeline and slider UI. Fase 2 (S–M): vertical bars and accessibility polish. Fase 3 (M–L): per-surface profiles (LMGL point 4) with surface detection. Not scheduled; no code, version, tests or sync format is changed by this record.\
 **Implementation constraints:** **Not implemented.** The Android `Equalizer` exposes a device-dependent band count, centre frequencies and gain range, so the implementation must normalize band mapping, prevent clipping (headroom/preamp), persist the curve and detect the surface for the right profile. Desktop mpv could follow but is deferred. Estimated effort M (custom curve) / M–L (with per-surface profiles); not scheduled. Do not describe a custom EQ or per-surface EQ as existing.

@@ -1,6 +1,6 @@
 # MLib — Qualidade de reprodução: plano de áudio
 
-**Data:** 07-12-2026 (atualizado com a 0.1.50, durações até 60 s na 0.1.59 e normalização de loudness medida P1 ao nível da faixa na 0.1.60)
+**Data:** 07-12-2026 (atualizado com a 0.1.50, durações até 60 s na 0.1.59 e normalização de loudness medida P1 ao nível da faixa na 0.1.60); proposta de EQ personalizado registada em 10-12-2026
 **Âmbito:** definições partilhadas, equalizador local (Android e desktop), normalização
 (medida no Android e ReplayGain por tags) e crossfade. Sem alterações ao formato de sync.
 
@@ -25,6 +25,8 @@
 | **5a** | Visibilidade do crossfade | **IMPLEMENTADO** (compacta, 0.1.49); validação Android Auto/DHU pendente |
 | **6** | Normalização de volume | **IMPLEMENTADO**: medido no Android (0.1.60) ao nível da faixa, com ReplayGain como fallback; desktop usa ReplayGain |
 | **7** | Equalizador com presets e reset | **IMPLEMENTADO** |
+| **3** | Equalizador gráfico personalizado | **PROPOSTO** (não implementado; §5) |
+| **4** | Perfil de EQ por superfície (telemóvel/tablet vs Android Auto) | **BACKLOG** (§5.6; depende do ponto 3) |
 
 Limites registados nesta entrega: o parser de tags cobre ID3v2 (MP3) e Vorbis comment (FLAC) e
 **não suporta MP4/OGG**; essa limitação aplica-se ao **fallback ReplayGain**, não ao modo medido,
@@ -344,20 +346,128 @@ a fila mantêm apenas indicadores XF/entrada/saída.
 
 ---
 
-## 5. Backlog: EQ gráfico personalizado (LMGL ponto 3)
+## 5. Proposta: EQ gráfico personalizado (LMGL ponto 3)
 
 > **Estado:** **não implementado.** O equalizador atual (secção 2) só tem presets fixos e
-> reset. Este backlog regista o requisito; não é uma promessa de implementação.
+> reset. Este documento regista uma **proposta de implementação** em 10-12-2026; não é uma
+> promessa de implementação nem altera código, versão, testes ou o formato de sync.
 
-- **Âmbito:** sliders por banda (ganho por centro de frequência), curva personalizada guardada
-  com pré-amplificação/headroom, reset, aplicação no motor único e no `CrossfadePlayer` (A/B) e
-  no Android Auto.
-- **Perfil por superfície (LMGL ponto 4):** perfil distinto para telemóvel/tablet vs Android
-  Auto, como requisito companheiro.
-- **Riscos:** o `Equalizer` do Android expõe bandas/centros/intervalo dependentes do
-  dispositivo; é preciso normalizar o mapeamento, evitar clipping, persistir a curva e detetar a
-  superfície. O desktop mpv pode seguir, mas fica adiado.
-- **Esforço:** M (curva) / M–L (com perfis por superfície); não agendado.
+### 5.1 Âmbito
+
+- **Hoje:** o equalizador só oferece presets fixos (`OFF/FLAT/ROCK/POP/JAZZ/BASS/VOCAL`) e
+  reset (secção 2). Não há sliders nem curva do utilizador.
+- **Objetivo:** equalizador **personalizado por banda** com curva guardada, ±12 dB em **8 bandas
+  fixas** (60, 120, 250, 500, 1k, 2k, 4k, 8k Hz), **preamp** `-12..0 dB`, reset, aplicado ao
+  **motor único**, aos **dois motores do crossfade** (A/B) e ao **Android Auto**.
+- **Companheiro (LMGL ponto 4):** perfis de EQ por superfície (telemóvel/tablet vs Android Auto)
+  ficam para uma fase posterior (§5.6); dependem do ponto 3.
+
+### 5.2 UX
+
+- Acrescentar **“Personalizado”** à lista de equalizadores, ao lado dos presets.
+- Editor com **8 barras/sliders** (uma por banda fixa), **valor dB numérico** por banda,
+  **preamp** `-12..0 dB`, **reset** e **pré-visualização ao vivo no fim do arrasto**
+  (`onValueChangeFinished`), não a cada frame.
+- O editor **arranca do preset atual**: ao abrir “Personalizado”, as 8 bandas começam nos
+  ganhos do preset selecionado e o preamp em `0`.
+- Diálogo **scrollable** (`GlassDialog`) para caber em ecrãs pequenos.
+- Strings **EN/PT** com as mesmas chaves/placeholders e suporte de **acessibilidade**
+  (etiquetas por banda, valor anunciado).
+- **MVP:** sliders horizontais. **Fase 2:** barras verticais e acabamento de a11y.
+
+### 5.3 Modelo e persistência
+
+`shared/.../AudioQuality.kt` (esboço, a implementar):
+
+```kotlin
+data class CustomEqualizer(val gainsDb: List<Float>, val preampDb: Float)
+
+data class EqBand(val hz: Int, val gainDb: Float) // já existente
+
+data class EqualizerCurve(
+    val enabled: Boolean,
+    val bands: List<EqBand>,
+    val preampDb: Float,
+)
+
+enum class EqualizerPreset(val key: String) { /* ... */ CUSTOM("custom") }
+
+fun resolveEqualizerCurve(preset: EqualizerPreset, custom: CustomEqualizer?): EqualizerCurve
+```
+
+- `resolveEqualizerCurve` devolve a curva efetiva: presets fixos usam `bands()`, `OFF` desliga,
+  `CUSTOM` usa `CustomEqualizer` normalizado (8 bandas, ganhos e preamp limitados).
+- Persistir nas preferências `settings`: `equalizer_preset=custom` **mais** um JSON versionado
+  `equalizer_custom`, por exemplo `{"v":1,"gains":[...],"preamp":...}`.
+- **Fallback plano:** JSON em falta ou malformado → curva plana (ou `OFF`) sem rebentar; nunca
+  bloquear a reprodução.
+- **Local, não sincronizado:** fora de `LibrarySync.settings`, tal como o equalizador atual.
+- **Compatibilidade:** o formato JSON é versionado (`v`) para migração futura; a chave
+  `equalizer_preset` mantém os valores existentes e acrescenta `custom`.
+
+### 5.4 Pipeline de áudio
+
+- Substituir a chamada do player baseada na chave de preset por
+  `Player.setEqualizerCurve(curve: EqualizerCurve)`, com implementação por omissão para não
+  quebrar motores/fakes.
+- `PlaybackQueue` resolve a curva (`resolveEqualizerCurve`) a partir das flows de preset/curva
+  personalizada (`combine`) e aplica-a/coleta alterações no seu scope, tal como hoje com
+  `setEqualizer`; o job é cancelado em `close()`.
+- `AudioEffects` (Android) mapeia **cada banda real do dispositivo** para a **banda-alvo mais
+  próxima** (`getCenterFreq`, milliHz) e soma o **preamp como offset uniforme** ao nível de cada
+  banda, com clamp a `bandLevelRange`. `OFF` desativa e liberta o efeito; tudo em `runCatching`.
+- `CrossfadePlayer` aplica a curva aos motores **A e B** (efeitos por motor via `AudioEffects`).
+- `MpvPlayer` constrói o grafo lavfi a partir da curva + preamp (mesmo filtro `equalizer` já
+  usado), best-effort.
+- **8 alvos fixos vs bandas do dispositivo:** o número de bandas físicas varia; o mapeamento
+  “mais próximo” cobre 5/8/10 bandas e mantém a curva previsível entre aparelhos.
+
+### 5.5 UI
+
+- `SettingsSheet.kt`: a linha “Equalizador” passa a listar também **“Personalizado”**; abre um
+  diálogo dedicado com 8 sliders, valor dB, preamp, reset e aplicar.
+- **Aplicação no fim do arrasto** (`onValueChangeFinished`) para pré-visualização sem spam de
+  writes; grava o JSON e chama `setEqualizerCurve`.
+- Strings EN/PT novas para título, bandas (Hz), preamp, reset e descrições de a11y.
+- `GlassDialog` scrollable; manter `ListItem`/`TextButton` existentes.
+
+### 5.6 Ponto 4 / Android Auto
+
+- **Hoje:** o Android Auto ouve a **mesma curva** do motor ativo (não há perfil separado).
+- **Ponto 4 (fase posterior):** perfil distinto por superfície exige **deteção de superfície**
+  (telemóvel/tablet vs Android Auto) e **chaves de curva por superfície**; fica na **Fase 3**,
+  dependente do ponto 3.
+- Não descrever os perfis por superfície como existentes até estarem implementados e validados.
+
+### 5.7 Fases e esforço
+
+- **Fase 1 — MVP (M):** modelo/persistência/pipeline + Android e mpv + UI de sliders + testes.
+- **Fase 2 — polish (S–M):** barras verticais e acabamento de acessibilidade.
+- **Fase 3 — perfis por superfície (M–L):** deteção de superfície e curvas por superfície
+  (`§5.6`).
+- **Não agendado.** Nenhuma fase está atribuída a uma versão.
+
+### 5.8 Testes e aceitação
+
+- **Testes puros:** normalização/clamp de ganhos e preamp; `resolveEqualizerCurve` (presets,
+  `CUSTOM`, `OFF`); round-trip JSON e **JSON malformado** (fallback plano); mapeamento
+  “banda mais próxima” para dispositivos de **5/8/10 bandas**; construção do grafo mpv.
+- **Validação em dispositivo:** continua **necessária** para o `android.media.audiofx.Equalizer`
+  (bandas/intervalos dependentes do OEM) e para o Android Auto.
+- **Aceitação:** curva guardada e reposta após reinício; editor arranca do preset atual; reset
+  repõe neutro; áudio sem clipping com preamp; aplica nos motores A/B e no AA; comportamento
+  consistente entre 5/8/10 bandas.
+
+### 5.9 Riscos e mitigação
+
+| Risco | Mitigação |
+|---|---|
+| Bandas do Android dependentes do dispositivo | Mapear para a banda-alvo mais próxima; testar 5/8/10 bandas. |
+| Clipping | Preamp `-12..0 dB` como offset uniforme; clamp a `bandLevelRange`. |
+| Continuidade no crossfade | Aplicar a mesma curva a A e B via `AudioEffects`. |
+| Complexidade das barras verticais | MVP com sliders horizontais; barras na Fase 2. |
+| Deteção de superfície (AA/perfil) | Adiar para a Fase 3 (ponto 4); hoje AA ouve a curva única. |
+
 - **Detalhe e evidência:** [`AUDIO-GAPS.md`](AUDIO-GAPS.md) secção 3.I. Decisão `D-026` em
   [`DECISIONS.md`](DECISIONS.md).
 

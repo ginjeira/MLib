@@ -434,8 +434,8 @@ Estes itens deixam de bloquear a Wave 1 e passam para a próxima fase de robuste
 - [x] Equalizador com presets e reset (0.1.46).
 - [x] Crossfade verdadeiro com duração até 60 s (Android; 0.1.47–0.1.59).
 - [ ] Gapless.
-- [ ] Equalizador gráfico personalizado (barras por banda, curva guardada) — backlog.
-- [ ] Perfis de equalizador separados para telemóvel/tablet vs Android Auto — backlog.
+- [ ] Equalizador gráfico personalizado (barras por banda, curva guardada) — backlog — proposta em [`docs/mlib/AUDIO-QUALITY-PLAN.md`](docs/mlib/AUDIO-QUALITY-PLAN.md) §5 (Fase 1 MVP: 8 bandas + preamp).
+- [ ] Perfis de equalizador separados para telemóvel/tablet vs Android Auto — backlog — depende do EQ personalizado e de deteção de superfície (§5.6).
 
 **Aceitação**
 
@@ -663,15 +663,15 @@ Ideias registadas, por amadurecer; não estão comprometidas em nenhuma versão.
 
 ## 8. Próxima acção
 
-> **Estado (09-12-2026):** a 0.1.61 está publicada. O passo bloqueante é a **validação em dispositivo e Android Auto/DHU** (checklist em [`docs/mlib/DEVICE-VALIDATION.md`](docs/mlib/DEVICE-VALIDATION.md)); não há release agendada.
+> **Estado (09-12-2026):** a 0.1.62 está publicada. O passo bloqueante é a **validação em dispositivo e Android Auto/DHU** (checklist em [`docs/mlib/DEVICE-VALIDATION.md`](docs/mlib/DEVICE-VALIDATION.md)); não há release agendada.
 
 Backlog de áudio por fechar (não atribuído a versão):
 
 1. ganho de álbum;
 2. limiter dinâmico;
 3. gapless;
-4. equalizador gráfico personalizado;
-5. perfis de equalizador por superfície (telemóvel/tablet vs Android Auto);
+4. equalizador gráfico personalizado (ver AUDIO-QUALITY-PLAN.md §5; Fase 1 MVP);
+5. perfis de equalizador por superfície (telemóvel/tablet vs Android Auto) (§5.6; fase posterior);
 6. ganho medido no desktop.
 
 > As instruções de execução abaixo são **históricas** e mantêm-se apenas para rastreabilidade.

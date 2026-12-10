@@ -1,6 +1,6 @@
 # MLib — Áudio: estado atual e pontos por fechar
 
-**Data:** 07-12-2026 (atualizado com a 0.1.50 e normalização de loudness medida P1 ao nível da faixa na 0.1.60)
+**Data:** 07-12-2026 (atualizado com a 0.1.50 e normalização de loudness medida P1 ao nível da faixa na 0.1.60); proposta de EQ personalizado registada em 10-12-2026
 **Âmbito:** reprodução Android/shared, downloads/streaming, player desktop e servidor.
 **Método:** revisão estática do código + roadmap/verificação; sem dispositivo, sem saída de áudio física.
 
@@ -121,6 +121,13 @@ Faltam, por ordem de valor:
   complexidade. No desktop o mpv (`af`/`equalizer`) **pode** seguir, mas fica adiado.
 - **Esforço:** **M** (curva personalizada) / **M–L** com perfis por superfície. **Não
   agendado.** Não descrever como existente até estar implementado e validado.
+- **Proposta (10-12-2026):** 8 bandas fixas ±12 dB (60, 120, 250, 500, 1k, 2k, 4k, 8k Hz) com
+  preamp `-12..0 dB`; modelo `EqualizerPreset.CUSTOM`/`CustomEqualizer`/`EqualizerCurve` e
+  `resolveEqualizerCurve`; `Player.setEqualizerCurve` aplicado pelo `PlaybackQueue`;
+  mapeamento para a banda física mais próxima no Android (com clamp a `bandLevelRange`) e grafo
+  lavfi no mpv; MVP com sliders e depois barras verticais; o ponto 4 (perfis por superfície)
+  fica numa fase posterior. Detalhe em [`AUDIO-QUALITY-PLAN.md`](AUDIO-QUALITY-PLAN.md) §5.
+  Continua **não implementado / não agendado**.
 
 ### P3 — ecossistema
 

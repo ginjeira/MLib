@@ -14,7 +14,7 @@ This directory contains the product specification, architecture, source-project 
 | [Crossfade and normalization audit](CROSSFADE-NORMALIZATION-AUDIT.md) | Crossfade gain/timing findings, P0 status, P1 track-level loudness status and remaining album/device validation |
 | [Loudness normalization](LOUDNESS-NORMALIZATION.md) | Measured loudness (P1) modes, pipeline, gain math, formats, cache, background job and limitations |
 | [Audio gaps](AUDIO-GAPS.md) | Current audio state, open product gaps (gapless, custom EQ, per-surface EQ) and evidence |
-| [Audio quality plan](AUDIO-QUALITY-PLAN.md) | Equalizer presets, normalization/ReplayGain, measured loudness and crossfade implementation detail |
+| [Audio quality plan](AUDIO-QUALITY-PLAN.md) | Equalizer presets, normalization/ReplayGain, measured loudness, crossfade implementation detail and the proposed custom/per-surface equalizer backlog |
 | [Crossfade visibility](CROSSFADE-VISIBILITY.md) | Crossfade UI state, per-surface presentation and configuration |
 | [Device validation](DEVICE-VALIDATION.md) | Pending 0.1.62 device/Android Auto acceptance checklist and status |
 | [Independent identity](INDEPENDENT-IDENTITY.md) | Separate installation, storage, signing and release identity |
