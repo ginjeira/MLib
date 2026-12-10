@@ -1136,14 +1136,10 @@ fun SettingsSheet(
                             confirming = false
                             app.action {
                                 try {
-                                    var merged = 0
-                                    plans.forEach {
-                                        merged +=
-                                            app.library.mergeTracks(
-                                                it.keeperId,
-                                                it.duplicateIds,
-                                            )
-                                    }
+                                    val merged =
+                                        app.library.mergeTrackGroups(
+                                            plans.map { it.keeperId to it.duplicateIds }
+                                        )
                                     app.notices.emit(
                                         tr(
                                             R.string.duplicates_bulk_merged,

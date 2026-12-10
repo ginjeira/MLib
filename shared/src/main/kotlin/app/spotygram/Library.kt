@@ -1783,143 +1783,208 @@ class Library(private val platform: Platform) : AutoCloseable {
      * removed records receive sync tombstones so every device converges.
      */
     suspend fun mergeTracks(keeperId: String, duplicateIds: List<String>): Int =
+        mergeTrackGroups(listOf(keeperId to duplicateIds))
+
+    /**
+     * Merges several keeper/duplicate groups atomically. Plans that share a keeper are
+     * coalesced before the transaction so every keeper is written once with the union of its
+     * donors; [MetadataMerge] then ranks all donors together instead of letting input order
+     * decide. Keeper ids are reserved and filtered out of donor lists, so a keeper can never
+     * become a duplicate in another group and no caller can schedule a keeper for tombstoning.
+     * An id already claimed as a duplicate is skipped. All groups share one snapshot, one
+     * transaction and one sync edit, so a failure leaves neither local rows nor sync values
+     * half-merged.
+     */
+    suspend fun mergeTrackGroups(groups: List<Pair<String, List<String>>>): Int =
         withContext(Dispatchers.IO) {
-            val ids = duplicateIds.filter { it != keeperId }.distinct()
-            if (ids.isEmpty()) return@withContext 0
-            val keeper = state.value.byId[keeperId] ?: return@withContext 0
-            var merged = 0
-            writableDatabase.transaction {
-                val duplicates = ids.mapNotNull { state.value.byId[it] }
-                if (duplicates.isEmpty()) return@transaction
-                val values = linkedMapOf<String, Any?>()
-                val liked = keeper.liked || duplicates.any { it.liked }
-                if (liked) {
-                    execSQL("UPDATE tracks SET liked=1 WHERE id=?", arrayOf<Any>(keeperId))
-                    values["favorite/$keeperId"] = true
-                }
-                if (keeper.path.isEmpty()) {
-                    duplicates.firstOrNull { it.path.isNotEmpty() && File(it.path).isFile }?.let {
-                        execSQL(
-                            "UPDATE tracks SET path=?,art=? WHERE id=?",
-                            arrayOf<Any>(it.path, it.art, keeperId),
-                        )
-                    }
-                }
-                rawQuery(
-                        "SELECT id,sync_id FROM playlists WHERE account=?",
-                        arrayOf(sync.account.toString()),
-                    ).use { playlists ->
-                        while (playlists.moveToNext()) {
-                            val playlist = playlists.getLong(0)
-                            val uid = playlists.getString(1)
-                            val members =
-                                rawQuery(
-                                        "SELECT track FROM playlist_tracks WHERE playlist=? ORDER BY position",
-                                        arrayOf(playlist.toString()),
-                                    ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
-                            if (members.none { it in ids }) continue
-                            val present = members.toMutableSet()
-                            for (id in ids) {
-                                if (id !in present) continue
-                                if (keeperId in present) {
-                                    delete(
-                                        "playlist_tracks",
-                                        "playlist=? AND track=?",
-                                        arrayOf(playlist.toString(), id),
-                                    )
-                                } else {
-                                    execSQL(
-                                        "UPDATE playlist_tracks SET track=? WHERE playlist=? AND track=?",
-                                        arrayOf<Any>(keeperId, playlist, id),
-                                    )
-                                    present.add(keeperId)
-                                }
-                                present.remove(id)
-                                values["playlist/$uid/member/$id"] = false
-                            }
-                            val order =
-                                rawQuery(
-                                        "SELECT track FROM playlist_tracks WHERE playlist=? ORDER BY position",
-                                        arrayOf(playlist.toString()),
-                                    ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
-                            values["playlist/$uid/order"] = JSONArray(order)
-                            if (keeperId in present) values["playlist/$uid/member/$keeperId"] = true
-                        }
-                    }
-                rawQuery(
-                        "SELECT id FROM albums WHERE account=?",
-                        arrayOf(sync.account.toString()),
-                    ).use { albums ->
-                        while (albums.moveToNext()) {
-                            val albumId = albums.getString(0)
-                            val members =
-                                rawQuery(
-                                        "SELECT track FROM album_tracks WHERE album_id=? ORDER BY position",
-                                        arrayOf(albumId),
-                                    ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
-                            if (members.none { it in ids }) continue
-                            val present = members.toMutableSet()
-                            for (id in ids) {
-                                if (id !in present) continue
-                                if (keeperId in present) {
-                                    delete(
-                                        "album_tracks",
-                                        "album_id=? AND track=?",
-                                        arrayOf(albumId, id),
-                                    )
-                                } else {
-                                    execSQL(
-                                        "UPDATE album_tracks SET track=? WHERE album_id=? AND track=?",
-                                        arrayOf<Any>(keeperId, albumId, id),
-                                    )
-                                    present.add(keeperId)
-                                }
-                                present.remove(id)
-                                values["album/$albumId/member/$id"] = false
-                            }
-                            val order =
-                                rawQuery(
-                                        "SELECT track FROM album_tracks WHERE album_id=? ORDER BY position",
-                                        arrayOf(albumId),
-                                    ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
-                            values["album/$albumId/order"] = JSONArray(order)
-                            if (keeperId in present) values["album/$albumId/member/$keeperId"] = true
-                        }
-                    }
-                val placeholders = ids.joinToString(",") { "?" }
-                execSQL(
-                    "INSERT OR IGNORE INTO downloads(track,position) SELECT ?,position FROM downloads WHERE track IN($placeholders) ORDER BY position LIMIT 1",
-                    (listOf<Any?>(keeperId) + ids).toTypedArray(),
-                )
-                execSQL(
-                    "DELETE FROM downloads WHERE track IN($placeholders)",
-                    ids.toTypedArray(),
-                )
-                execSQL(
-                    "INSERT OR IGNORE INTO playback_progress(track,position,duration,file_key,size) SELECT ?,position,duration,file_key,size FROM playback_progress WHERE track IN($placeholders) ORDER BY position DESC LIMIT 1",
-                    (listOf<Any?>(keeperId) + ids).toTypedArray(),
-                )
-                execSQL(
-                    "DELETE FROM playback_progress WHERE track IN($placeholders)",
-                    ids.toTypedArray(),
-                )
-                for (id in ids) {
-                    sync.descriptor(this, id)?.let { values["track/$id"] = it.put("deleted", true) }
-                    values["favorite/$id"] = false
-                }
-                for (chunk in ids.chunked(400)) {
-                    execSQL(
-                        "DELETE FROM tracks WHERE id IN(${chunk.joinToString(",") { "?" }})",
-                        chunk.toTypedArray(),
-                    )
-                }
-                sync.descriptor(this, keeperId)?.let { values["track/$keeperId"] = it }
-                sync.edit(this, values)
-                merged = duplicates.size
+            val keepers = groups.map { it.first }.toSet()
+            val claimed = mutableSetOf<String>()
+            val coalesced = LinkedHashMap<String, MutableList<String>>()
+            for ((keeperId, rawIds) in groups) {
+                if (keeperId in claimed) continue
+                val ids =
+                    rawIds
+                        .filter { it != keeperId && it !in claimed && it !in keepers }
+                        .distinct()
+                if (ids.isEmpty()) continue
+                coalesced.getOrPut(keeperId) { mutableListOf() }.addAll(ids)
+                claimed += ids
             }
+            val snapshot = state.value
+            val merged =
+                writableDatabase.transaction {
+                    val values = linkedMapOf<String, Any?>()
+                    var removed = 0
+                    for ((keeperId, ids) in coalesced) {
+                        val keeper = snapshot.byId[keeperId] ?: continue
+                        val duplicates = ids.mapNotNull { snapshot.byId[it] }
+                        if (duplicates.isEmpty()) continue
+                        removed += mergeGroup(this, keeper, duplicates, values)
+                    }
+                    if (removed > 0) sync.edit(this, values)
+                    removed
+                }
             if (merged > 0) reload()
             merged
         }
+
+    private fun mergeGroup(
+        db: SqlDatabase,
+        keeper: Track,
+        duplicates: List<Track>,
+        values: MutableMap<String, Any?>,
+    ): Int {
+        val keeperId = keeper.id
+        val ids = duplicates.map { it.id }
+        if (keeper.path.isEmpty()) {
+            duplicates
+                .filter { it.path.isNotEmpty() && File(it.path).isFile }
+                .sortedWith(
+                    compareByDescending<Track> { it.available }
+                        .thenByDescending { it.size }
+                        .thenBy { it.id }
+                )
+                .firstOrNull()
+                ?.let {
+                    db.execSQL(
+                        "UPDATE tracks SET path=? WHERE id=?",
+                        arrayOf<Any>(it.path, keeperId),
+                    )
+                }
+        }
+        val meta = MetadataMerge.plan(keeper, duplicates)
+        meta.year?.let {
+            db.execSQL(
+                "UPDATE tracks SET year=?,year_source=?,year_locked=? WHERE id=?",
+                arrayOf<Any>(it.year, it.source, if (it.locked) 1 else 0, keeperId),
+            )
+        }
+        meta.genre?.let {
+            db.execSQL(
+                "UPDATE tracks SET genre=?,genre_source=?,genre_locked=? WHERE id=?",
+                arrayOf<Any>(it.genre, it.source, if (it.locked) 1 else 0, keeperId),
+            )
+        }
+        meta.art?.let {
+            db.execSQL("UPDATE tracks SET art=? WHERE id=?", arrayOf<Any>(it, keeperId))
+        }
+        val liked = keeper.liked || duplicates.any { it.liked }
+        if (liked) {
+            db.execSQL("UPDATE tracks SET liked=1 WHERE id=?", arrayOf<Any>(keeperId))
+            values["favorite/$keeperId"] = true
+        }
+        db.rawQuery(
+                "SELECT id,sync_id FROM playlists WHERE account=?",
+                arrayOf(sync.account.toString()),
+            ).use { playlists ->
+                while (playlists.moveToNext()) {
+                    val playlist = playlists.getLong(0)
+                    val uid = playlists.getString(1)
+                    val members =
+                        db.rawQuery(
+                                "SELECT track FROM playlist_tracks WHERE playlist=? ORDER BY position",
+                                arrayOf(playlist.toString()),
+                            ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+                    if (members.none { it in ids }) continue
+                    val present = members.toMutableSet()
+                    for (id in ids) {
+                        if (id !in present) continue
+                        if (keeperId in present) {
+                            db.delete(
+                                "playlist_tracks",
+                                "playlist=? AND track=?",
+                                arrayOf(playlist.toString(), id),
+                            )
+                        } else {
+                            db.execSQL(
+                                "UPDATE playlist_tracks SET track=? WHERE playlist=? AND track=?",
+                                arrayOf<Any>(keeperId, playlist, id),
+                            )
+                            present.add(keeperId)
+                        }
+                        present.remove(id)
+                        values["playlist/$uid/member/$id"] = false
+                    }
+                    val order =
+                        db.rawQuery(
+                                "SELECT track FROM playlist_tracks WHERE playlist=? ORDER BY position",
+                                arrayOf(playlist.toString()),
+                            ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+                    values["playlist/$uid/order"] = JSONArray(order)
+                    if (keeperId in present) values["playlist/$uid/member/$keeperId"] = true
+                }
+            }
+        db.rawQuery(
+                "SELECT id FROM albums WHERE account=?",
+                arrayOf(sync.account.toString()),
+            ).use { albums ->
+                while (albums.moveToNext()) {
+                    val albumId = albums.getString(0)
+                    val members =
+                        db.rawQuery(
+                                "SELECT track FROM album_tracks WHERE album_id=? ORDER BY position",
+                                arrayOf(albumId),
+                            ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+                    if (members.none { it in ids }) continue
+                    val present = members.toMutableSet()
+                    for (id in ids) {
+                        if (id !in present) continue
+                        if (keeperId in present) {
+                            db.delete(
+                                "album_tracks",
+                                "album_id=? AND track=?",
+                                arrayOf(albumId, id),
+                            )
+                        } else {
+                            db.execSQL(
+                                "UPDATE album_tracks SET track=? WHERE album_id=? AND track=?",
+                                arrayOf<Any>(keeperId, albumId, id),
+                            )
+                            present.add(keeperId)
+                        }
+                        present.remove(id)
+                        values["album/$albumId/member/$id"] = false
+                    }
+                    val order =
+                        db.rawQuery(
+                                "SELECT track FROM album_tracks WHERE album_id=? ORDER BY position",
+                                arrayOf(albumId),
+                            ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+                    values["album/$albumId/order"] = JSONArray(order)
+                    if (keeperId in present) values["album/$albumId/member/$keeperId"] = true
+                }
+            }
+        val placeholders = ids.joinToString(",") { "?" }
+        db.execSQL(
+            "INSERT OR IGNORE INTO downloads(track,position) SELECT ?,position FROM downloads WHERE track IN($placeholders) ORDER BY position LIMIT 1",
+            (listOf<Any?>(keeperId) + ids).toTypedArray(),
+        )
+        db.execSQL(
+            "DELETE FROM downloads WHERE track IN($placeholders)",
+            ids.toTypedArray(),
+        )
+        db.execSQL(
+            "INSERT OR IGNORE INTO playback_progress(track,position,duration,file_key,size) SELECT ?,position,duration,file_key,size FROM playback_progress WHERE track IN($placeholders) ORDER BY position DESC LIMIT 1",
+            (listOf<Any?>(keeperId) + ids).toTypedArray(),
+        )
+        db.execSQL(
+            "DELETE FROM playback_progress WHERE track IN($placeholders)",
+            ids.toTypedArray(),
+        )
+        for (id in ids) {
+            sync.descriptor(db, id)?.let { values["track/$id"] = it.put("deleted", true) }
+            values["favorite/$id"] = false
+        }
+        for (chunk in ids.chunked(400)) {
+            db.execSQL(
+                "DELETE FROM tracks WHERE id IN(${chunk.joinToString(",") { "?" }})",
+                chunk.toTypedArray(),
+            )
+        }
+        sync.descriptor(db, keeperId)?.let { values["track/$keeperId"] = it }
+        return duplicates.size
+    }
+
     /**
      * Local library snapshot for backup/diagnostics. Paths, file keys and Telegram chat/message
      * references are omitted by default; [includeDiagnostics] is an explicit opt-in.

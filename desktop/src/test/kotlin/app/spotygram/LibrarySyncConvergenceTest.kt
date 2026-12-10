@@ -612,6 +612,428 @@ class LibrarySyncConvergenceTest {
     }
 
     @Test
+    fun mergeTrackGroupsMergesAllGroupsInOneCall() = runBlocking {
+        val root = tempRoot("mlib-merge-groups")
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val keeper1 = Track("1:20", 1, 20, 120, "First", "Artist", 180, 1_000, "Source", 1)
+            val duplicate1 =
+                Track(
+                    "1:21", 1, 21, 121, "First", "Artist", 180, 1_000, "Source", 2,
+                    art = "https://example.test/first.jpg",
+                    year = 1990,
+                    genre = "Rock",
+                    yearSource = "TAG",
+                    genreSource = "TAG",
+                )
+            val keeper2 = Track("1:22", 1, 22, 122, "Second", "Artist", 180, 1_000, "Source", 3)
+            val duplicate2 =
+                Track(
+                    "1:23", 1, 23, 123, "Second", "Artist", 180, 1_000, "Source", 4,
+                    art = "https://example.test/second.jpg",
+                    year = 2000,
+                    genre = "Jazz",
+                    yearSource = "USER",
+                    genreSource = "USER",
+                )
+            library.upsert(listOf(keeper1, duplicate1, keeper2, duplicate2))
+            library.reload()
+
+            val merged =
+                library.mergeTrackGroups(
+                    listOf(
+                        keeper1.id to listOf(duplicate1.id),
+                        keeper2.id to listOf(duplicate2.id),
+                    )
+                )
+
+            assertEquals(2, merged)
+            library.reload()
+            val byId = library.state.value.byId
+            assertFalse(duplicate1.id in byId)
+            assertFalse(duplicate2.id in byId)
+            val first = byId.getValue(keeper1.id)
+            assertEquals(1990, first.year)
+            assertEquals("Rock", first.genre)
+            assertEquals("https://example.test/first.jpg", first.art)
+            val second = byId.getValue(keeper2.id)
+            assertEquals(2000, second.year)
+            assertEquals("Jazz", second.genre)
+            assertEquals("https://example.test/second.jpg", second.art)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mergeTrackGroupsCoalescesPlansSharingKeeper() = runBlocking {
+        val root = tempRoot("mlib-merge-coalesce")
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val audio = File(root, "donor.mp3").apply { writeBytes(ByteArray(16) { 2 }) }
+            val keeper = Track("1:40", 1, 40, 140, "Song", "Artist", 180, 1_000, "Source", 1)
+            val tagDonor =
+                Track(
+                    "1:41", 1, 41, 141, "Song", "Artist", 180, 1_000, "Source", 2,
+                    year = 1999,
+                    yearSource = "TAG",
+                )
+            val userDonor =
+                Track(
+                    "1:42", 1, 42, 142, "Song", "Artist", 180, audio.length(), "Source", 3,
+                    art = "https://example.test/user.jpg",
+                    path = audio.absolutePath,
+                    year = 2000,
+                    yearSource = "USER",
+                )
+            library.upsert(listOf(keeper, tagDonor, userDonor))
+            library.reload()
+
+            val merged =
+                library.mergeTrackGroups(
+                    listOf(
+                        keeper.id to listOf(tagDonor.id),
+                        keeper.id to listOf(userDonor.id),
+                    )
+                )
+
+            assertEquals(2, merged)
+            library.reload()
+            val byId = library.state.value.byId
+            assertFalse(tagDonor.id in byId)
+            assertFalse(userDonor.id in byId)
+            val coalesced = byId.getValue(keeper.id)
+            assertEquals(2000, coalesced.year)
+            assertEquals("USER", coalesced.yearSource)
+            assertEquals(audio.absolutePath, coalesced.path)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mergeTrackGroupsKeepsBestDonorRegardlessOfPlanOrder() = runBlocking {
+        val root = tempRoot("mlib-merge-coalesce-order")
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val keeper = Track("1:44", 1, 44, 144, "Song", "Artist", 180, 1_000, "Source", 1)
+            val tagDonor =
+                Track(
+                    "1:45", 1, 45, 145, "Song", "Artist", 180, 1_000, "Source", 2,
+                    year = 1999,
+                    yearSource = "TAG",
+                )
+            val userDonor =
+                Track(
+                    "1:46", 1, 46, 146, "Song", "Artist", 180, 1_000, "Source", 3,
+                    year = 2000,
+                    yearSource = "USER",
+                )
+            library.upsert(listOf(keeper, tagDonor, userDonor))
+            library.reload()
+
+            // The higher-ranked USER donor is planned first; a stale per-plan snapshot would
+            // let the later TAG plan overwrite it with 1999.
+            val merged =
+                library.mergeTrackGroups(
+                    listOf(
+                        keeper.id to listOf(userDonor.id),
+                        keeper.id to listOf(tagDonor.id),
+                    )
+                )
+
+            assertEquals(2, merged)
+            library.reload()
+            val coalesced = library.state.value.byId.getValue(keeper.id)
+            assertEquals(2000, coalesced.year)
+            assertEquals("USER", coalesced.yearSource)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mergeTrackGroupsRemovesRepeatedDuplicateOnce() = runBlocking {
+        val root = tempRoot("mlib-merge-claimed")
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val keeper = Track("1:50", 1, 50, 150, "Song", "Artist", 180, 1_000, "Source", 1)
+            val first = Track("1:51", 1, 51, 151, "Song", "Artist", 180, 1_000, "Source", 2)
+            val second = Track("1:52", 1, 52, 152, "Song", "Artist", 180, 1_000, "Source", 3)
+            library.upsert(listOf(keeper, first, second))
+            library.reload()
+
+            val merged =
+                library.mergeTrackGroups(
+                    listOf(
+                        keeper.id to listOf(first.id, second.id),
+                        keeper.id to listOf(first.id),
+                    )
+                )
+
+            assertEquals(2, merged)
+            library.reload()
+            val byId = library.state.value.byId
+            assertFalse(first.id in byId)
+            assertFalse(second.id in byId)
+            assertTrue(keeper.id in byId)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mergeTrackGroupsAdoptsPathWithoutOverwritingKeeperArt() = runBlocking {
+        val root = tempRoot("mlib-merge-path-art")
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val firstAudio = File(root, "first.mp3").apply { writeBytes(ByteArray(12) { 1 }) }
+            val secondAudio = File(root, "second.mp3").apply { writeBytes(ByteArray(14) { 2 }) }
+            val keeperWithArt =
+                Track(
+                    "1:60", 1, 60, 160, "First", "Artist", 180, 1_000, "Source", 1,
+                    art = "https://example.test/keep.jpg",
+                )
+            val pathDonor =
+                Track(
+                    "1:61", 1, 61, 161, "First", "Artist", 180, firstAudio.length(), "Source", 2,
+                    art = "https://example.test/other.jpg",
+                    path = firstAudio.absolutePath,
+                )
+            val keeperWithoutArt =
+                Track("1:62", 1, 62, 162, "Second", "Artist", 180, 1_000, "Source", 3)
+            val fillingDonor =
+                Track(
+                    "1:63", 1, 63, 163, "Second", "Artist", 180, secondAudio.length(), "Source", 4,
+                    art = "https://example.test/filled.jpg",
+                    path = secondAudio.absolutePath,
+                )
+            library.upsert(listOf(keeperWithArt, pathDonor, keeperWithoutArt, fillingDonor))
+            library.reload()
+
+            assertEquals(1, library.mergeTracks(keeperWithArt.id, listOf(pathDonor.id)))
+            library.reload()
+            val keptArt = library.state.value.byId.getValue(keeperWithArt.id)
+            assertEquals(firstAudio.absolutePath, keptArt.path)
+            assertEquals("https://example.test/keep.jpg", keptArt.art)
+
+            assertEquals(1, library.mergeTracks(keeperWithoutArt.id, listOf(fillingDonor.id)))
+            library.reload()
+            val filledArt = library.state.value.byId.getValue(keeperWithoutArt.id)
+            assertEquals(secondAudio.absolutePath, filledArt.path)
+            assertEquals("https://example.test/filled.jpg", filledArt.art)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mergeTrackGroupsNeverTombstonesAReservedKeeper() = runBlocking {
+        val root = tempRoot("mlib-merge-reserved-keeper")
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val keeper = Track("1:70", 1, 70, 170, "Song", "Artist", 180, 1_000, "Source", 1)
+            val donor =
+                Track(
+                    "1:71", 1, 71, 171, "Song", "Artist", 180, 1_000, "Source", 2,
+                    year = 1999,
+                    yearSource = "TAG",
+                )
+            val otherKeeper = Track("1:72", 1, 72, 172, "Song", "Artist", 180, 1_000, "Source", 3)
+            library.upsert(listOf(keeper, donor, otherKeeper))
+            library.reload()
+
+            // The second plan tries to use the first keeper as its donor. Keeper ids are
+            // reserved, so it is filtered out and that plan has no donor.
+            val merged =
+                library.mergeTrackGroups(
+                    listOf(
+                        keeper.id to listOf(donor.id),
+                        otherKeeper.id to listOf(keeper.id),
+                    )
+                )
+
+            assertEquals(1, merged)
+            library.reload()
+            val byId = library.state.value.byId
+            assertTrue(keeper.id in byId)
+            assertFalse(donor.id in byId)
+            assertTrue(otherKeeper.id in byId)
+            val mergedKeeper = byId.getValue(keeper.id)
+            assertEquals(1999, mergedKeeper.year)
+            assertEquals("TAG", mergedKeeper.yearSource)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mergeTrackGroupsRanksPathDonorAndArtIndependently() = runBlocking {
+        val root = tempRoot("mlib-merge-ranked-path-art")
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val smallAudio = File(root, "small.mp3").apply { writeBytes(ByteArray(10) { 1 }) }
+            val largeAudio = File(root, "large.mp3").apply { writeBytes(ByteArray(20) { 2 }) }
+            val keeper = Track("1:80", 1, 80, 180, "Song", "Artist", 180, 1_000, "Source", 1)
+            // Best path donor: larger and already available. Marked temporary so its offline
+            // copy does not also make it the best art donor.
+            val pathDonor =
+                Track(
+                    "1:81", 1, 81, 181, "Song", "Artist", 180, largeAudio.length(), "Source", 2,
+                    art = "B",
+                    path = largeAudio.absolutePath,
+                    fileKey = "path-donor-key",
+                )
+            // Better art rank because it is a non-temporary offline copy, even though it is
+            // smaller and therefore not the chosen path donor.
+            val artDonor =
+                Track(
+                    "1:82", 1, 82, 182, "Song", "Artist", 180, smallAudio.length(), "Source", 3,
+                    art = "C",
+                    path = smallAudio.absolutePath,
+                )
+            library.upsert(listOf(keeper, pathDonor, artDonor))
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL(
+                    "INSERT INTO temporary_audio(file_key,remote_id,path) VALUES('path-donor-key','r',?)",
+                    arrayOf<Any>(largeAudio.absolutePath),
+                )
+            }
+            library.reload()
+
+            assertEquals(2, library.mergeTracks(keeper.id, listOf(pathDonor.id, artDonor.id)))
+            library.reload()
+            val merged = library.state.value.byId.getValue(keeper.id)
+            assertEquals(largeAudio.absolutePath, merged.path)
+            assertEquals("C", merged.art)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mergeTrackGroupsKeepsKeeperArtWhenPresent() = runBlocking {
+        val root = tempRoot("mlib-merge-keep-art")
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val audio = File(root, "donor.mp3").apply { writeBytes(ByteArray(12) { 3 }) }
+            val keeper =
+                Track(
+                    "1:90", 1, 90, 190, "Song", "Artist", 180, 1_000, "Source", 1,
+                    art = "KEEP",
+                )
+            val donor =
+                Track(
+                    "1:91", 1, 91, 191, "Song", "Artist", 180, audio.length(), "Source", 2,
+                    art = "DONOR",
+                    path = audio.absolutePath,
+                )
+            library.upsert(listOf(keeper, donor))
+            library.reload()
+
+            assertEquals(1, library.mergeTracks(keeper.id, listOf(donor.id)))
+            library.reload()
+            val merged = library.state.value.byId.getValue(keeper.id)
+            assertEquals(audio.absolutePath, merged.path)
+            assertEquals("KEEP", merged.art)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mergeTracksFillsMissingMetadataFromDonor() = runBlocking {
+        val root = tempRoot("mlib-merge-metadata")
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val keeper = Track("1:30", 1, 30, 130, "Song", "Artist", 180, 1_000, "Source", 1)
+            val duplicate =
+                Track(
+                    "1:31", 1, 31, 131, "Song", "Artist", 180, 1_000, "Source", 2,
+                    art = "https://example.test/donor.jpg",
+                    year = 1999,
+                    genre = "Rock",
+                    yearSource = "USER",
+                    genreSource = "TAG",
+                )
+            val lockedKeeper =
+                Track(
+                    "1:32", 1, 32, 132, "Locked", "Artist", 180, 1_000, "Source", 3,
+                    art = "https://example.test/keep.jpg",
+                    year = 2001,
+                    yearLocked = true,
+                    genre = "Jazz",
+                    genreLocked = true,
+                )
+            val lockedDonor =
+                Track(
+                    "1:33", 1, 33, 133, "Locked", "Artist", 180, 1_000, "Source", 4,
+                    art = "https://example.test/other.jpg",
+                    year = 1980,
+                    genre = "Pop",
+                    yearSource = "USER",
+                    genreSource = "USER",
+                )
+            library.upsert(listOf(keeper, duplicate, lockedKeeper, lockedDonor))
+            library.reload()
+
+            assertEquals(1, library.mergeTracks(keeper.id, listOf(duplicate.id)))
+            library.reload()
+            val filled = library.state.value.byId.getValue(keeper.id)
+            assertEquals(1999, filled.year)
+            assertEquals("USER", filled.yearSource)
+            assertEquals("Rock", filled.genre)
+            assertEquals("TAG", filled.genreSource)
+            assertEquals("https://example.test/donor.jpg", filled.art)
+
+            assertEquals(1, library.mergeTracks(lockedKeeper.id, listOf(lockedDonor.id)))
+            library.reload()
+            val locked = library.state.value.byId.getValue(lockedKeeper.id)
+            assertEquals(2001, locked.year)
+            assertEquals("Jazz", locked.genre)
+            assertEquals("https://example.test/keep.jpg", locked.art)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun mergedTrackTombstoneWinsOverLocalReindex() = runBlocking {
         val root = tempRoot("mlib-merge-tombstone")
         val library = library(root)

@@ -15,6 +15,7 @@ class DuplicateMergeSelectionTest {
         path: String = "",
         available: Boolean = true,
         temporary: Boolean = false,
+        profileUserId: Long = 0,
     ) = Track(
         id = id,
         chatId = 1,
@@ -29,6 +30,7 @@ class DuplicateMergeSelectionTest {
         path = path,
         available = available,
         temporary = temporary,
+        profileUserId = profileUserId,
     )
 
     private fun duplicates() =
@@ -215,5 +217,82 @@ class DuplicateMergeSelectionTest {
             plans.sumOf { it.duplicateIds.size },
             DuplicateMergeSelection.removedCopies(plans),
         )
+    }
+
+    @Test
+    fun profileOnlyGroupIsNotOfferedForMerge() {
+        val duplicates =
+            TrackDuplicates(
+                listOf(
+                    track("p1", profileUserId = 9L),
+                    track("p2", profileUserId = 9L),
+                )
+            )
+
+        assertTrue(DuplicateMergeSelection.groups(duplicates).isEmpty())
+    }
+
+    @Test
+    fun mixedGroupOffersOnlyLibraryTracksAndNeverPlansProfileTracks() {
+        val a = track("a")
+        val b = track("b")
+        val profile = track("profile", profileUserId = 9L)
+        val groups = DuplicateMergeSelection.groups(TrackDuplicates(listOf(a, b, profile)))
+
+        val group = groups.single()
+        assertTrue(group.strong)
+        assertEquals(setOf("a", "b"), group.tracks.map { it.id }.toSet())
+        assertTrue(group.tracks.none { it.profileUserId != 0L })
+
+        val plans = DuplicateMergeSelection.plan(groups, setOf(group.key))
+        assertFalse(plans.flatMap { it.duplicateIds }.contains(profile.id))
+        assertTrue(plans.flatMap { it.duplicateIds }.all { it in setOf(a.id, b.id) })
+    }
+
+    @Test
+    fun everyGroupKeyBelongsToItsTracks() {
+        val groups = DuplicateMergeSelection.groups(duplicates())
+
+        assertTrue(groups.any { it.strong })
+        assertTrue(groups.any { !it.strong })
+        for (group in groups) {
+            // Strong keys are the id itself; possible keys are namespaced so both plan kinds
+            // stay selectable independently, but still identify a member of the group.
+            val memberId =
+                if (group.strong) group.key else group.key.removePrefix("possible:")
+            assertTrue(memberId in group.tracks.map { it.id })
+        }
+    }
+
+    @Test
+    fun mixedProfileGroupKeyIsAFilteredMemberEvenWhenProfileComesFirst() {
+        // The full strong group's first track is the profile track, which is excluded from
+        // merging; the key must still belong to the filtered library members.
+        val profile = track("profile", profileUserId = 9L)
+        val a = track("a")
+        val b = track("b")
+        val groups = DuplicateMergeSelection.groups(TrackDuplicates(listOf(profile, a, b)))
+
+        val group = groups.single()
+        assertTrue(group.strong)
+        assertEquals("a", group.key)
+        assertTrue(group.key in group.tracks.map { it.id })
+        assertTrue(group.tracks.none { it.profileUserId != 0L })
+    }
+
+    @Test
+    fun planExcludesProfileTracksEvenWhenGroupIsUnfiltered() {
+        val profileFirst = track("profile-first", profileUserId = 9L)
+        val a = track("a")
+        val b = track("b", size = 500)
+        val profileLast = track("profile-last", profileUserId = 9L)
+        val group =
+            DuplicateGroupInfo("mixed", listOf(profileFirst, a, b, profileLast), true)
+
+        val plan = DuplicateMergeSelection.plan(listOf(group), setOf("mixed")).single()
+
+        assertEquals("a", plan.keeperId)
+        assertEquals(listOf("b"), plan.duplicateIds)
+        assertTrue(plan.duplicateIds.none { it in setOf(profileFirst.id, profileLast.id) })
     }
 }

@@ -17,13 +17,21 @@ object DuplicateMergeSelection {
     fun groups(duplicates: TrackDuplicates): List<DuplicateGroupInfo> {
         val result = mutableListOf<DuplicateGroupInfo>()
         val seen = mutableSetOf<Set<String>>()
+        // Profile-derived tracks re-materialize and are not permanently tombstoned, so they are
+        // excluded from the merge dialog. Hide/play still use the full strong groups.
         duplicates.duplicateGroups().forEach { tracks ->
-            seen += tracks.map { it.id }.toSet()
-            result += DuplicateGroupInfo(duplicates.key(tracks.first().id), tracks, true)
+            val candidates = tracks.filter { it.profileUserId == 0L }
+            if (candidates.size < 2) return@forEach
+            seen += candidates.map { it.id }.toSet()
+            // Key on a filtered member so the key always belongs to [candidates]; the full
+            // strong group's first track may be an excluded profile track.
+            result += DuplicateGroupInfo(candidates.first().id, candidates, true)
         }
         duplicates.possibleGroups().forEach { tracks ->
-            if (seen.add(tracks.map { it.id }.toSet())) {
-                result += DuplicateGroupInfo("possible:" + tracks.first().id, tracks, false)
+            val candidates = tracks.filter { it.profileUserId == 0L }
+            if (candidates.size < 2) return@forEach
+            if (seen.add(candidates.map { it.id }.toSet())) {
+                result += DuplicateGroupInfo("possible:" + candidates.first().id, candidates, false)
             }
         }
         return result
@@ -51,7 +59,8 @@ object DuplicateMergeSelection {
         val keepers = mutableSetOf<String>()
         val plans = mutableListOf<MergePlan>()
         for (group in ordered) {
-            val candidates = group.tracks.filter { it.id !in removed }
+            val candidates =
+                group.tracks.filter { it.id !in removed && it.profileUserId == 0L }
             if (candidates.size < 2) continue
             val override = keeperOverrides[group.key]
             val chosen =
