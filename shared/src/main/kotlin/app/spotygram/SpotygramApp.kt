@@ -873,33 +873,34 @@ class SpotygramApp(val platform: Platform) {
         }
 
     private suspend fun refreshSources(sources: List<Source>, documents: Boolean = true) {
-        for (source in sources)
-        for (document in if (documents) listOf(false, true) else listOf(false)) {
-            val cursor = if (document) source.documentCursor else source.cursor
-            val complete = if (document) source.documentsComplete else source.complete
-            var newest = if (document) source.documentNewest else source.newest
-            try {
-                if (!complete) {
-                    // Upgrade/resume the old one-page library without resetting its cursor.
-                    if (newest == 0L && cursor != 0L) {
-                        newest =
-                            library.state.value.tracks
-                                .asSequence()
-                                .filter { it.chatId == source.id && it.document == document }
-                                .maxOfOrNull { it.messageId } ?: 0L
-                        library.newest(source.id, newest, document)
+        for (source in sources) {
+            for (document in if (documents) listOf(false, true) else listOf(false)) {
+                val cursor = if (document) source.documentCursor else source.cursor
+                val complete = if (document) source.documentsComplete else source.complete
+                var newest = if (document) source.documentNewest else source.newest
+                try {
+                    if (!complete) {
+                        // Upgrade/resume the old one-page library without resetting its cursor.
+                        if (newest == 0L && cursor != 0L) {
+                            newest =
+                                library.state.value.tracks
+                                    .asSequence()
+                                    .filter { it.chatId == source.id && it.document == document }
+                                    .maxOfOrNull { it.messageId } ?: 0L
+                            library.newest(source.id, newest, document)
+                        }
+                        val first =
+                            scanPages(source, document, fromMessage = cursor, history = true)
+                        if (cursor == 0L) newest = first
                     }
-                    val first =
-                        scanPages(source, document, fromMessage = cursor, history = true)
-                    if (cursor == 0L) newest = first
+                    // Advance the catch-up boundary only after every intervening page is saved.
+                    val latest = scanPages(source, document, cutoff = newest)
+                    library.newest(source.id, maxOf(newest, latest), document)
+                } catch (e: Exception) {
+                    if (e is CancellationException || (e as? TelegramException)?.code == 429)
+                        throw e
+                    notices.emit("${source.title}: ${friendly(e)}")
                 }
-                // Advance the catch-up boundary only after every intervening page is saved.
-                val latest = scanPages(source, document, cutoff = newest)
-                library.newest(source.id, maxOf(newest, latest), document)
-            } catch (e: Exception) {
-                if (e is CancellationException || (e as? TelegramException)?.code == 429)
-                    throw e
-                notices.emit("${source.title}: ${friendly(e)}")
             }
         }
     }
