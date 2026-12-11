@@ -75,20 +75,23 @@ fun shouldPreloadNextGain(
 }
 
 /**
- * Minimal, read-only ReplayGain tag reader. It understands ID3v2 TXXX frames (MP3) and
- * FLAC Vorbis comments. Container formats without these tags (MP4/M4A, OGG, ...) return
- * `null` instead of throwing. Reads are bounded so a malformed tag cannot exhaust memory.
+ * Minimal, read-only ReplayGain tag reader. It understands ID3v2 TXXX frames (MP3),
+ * FLAC Vorbis comments, Ogg Vorbis/Opus comment headers and MP4/M4A freeform tags.
+ * Container formats without these tags return `null` instead of throwing. Reads are
+ * bounded so a malformed tag cannot exhaust memory.
  */
 object ReplayGain {
     fun read(file: File): ReplayGainInfo? =
         try {
             if (!file.isFile || file.length() <= 0L) null
             else {
-                val magic = ByteArray(4)
+                val magic = ByteArray(12)
                 val count = FileInputStream(file).use { readFully(it, magic) }
                 when {
                     count >= 3 && magic.isId3Header() -> readId3(file)
-                    count == 4 && magic.isFlacHeader() -> readFlac(file)
+                    count >= 4 && magic.isFlacHeader() -> readFlac(file)
+                    count >= 4 && magic.isOggHeader() -> ReplayGainOgg.read(file)
+                    count >= 8 && magic.isMp4Header() -> ReplayGainMp4.read(file)
                     else -> null
                 }
             }
@@ -146,6 +149,18 @@ private fun ByteArray.isFlacHeader() =
         this[1] == 'L'.code.toByte() &&
         this[2] == 'a'.code.toByte() &&
         this[3] == 'C'.code.toByte()
+
+private fun ByteArray.isOggHeader() =
+    this[0] == 'O'.code.toByte() &&
+        this[1] == 'g'.code.toByte() &&
+        this[2] == 'g'.code.toByte() &&
+        this[3] == 'S'.code.toByte()
+
+private fun ByteArray.isMp4Header() =
+    this[4] == 'f'.code.toByte() &&
+        this[5] == 't'.code.toByte() &&
+        this[6] == 'y'.code.toByte() &&
+        this[7] == 'p'.code.toByte()
 
 private fun readFully(input: InputStream, buffer: ByteArray): Int {
     var read = 0

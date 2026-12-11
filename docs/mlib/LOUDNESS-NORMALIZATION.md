@@ -448,3 +448,56 @@ reprodução. Não altera o medidor BS.1770, a fórmula de ganho medida nem a ca
 - Tags de álbum ainda só em ID3v2/FLAC; Ogg/Opus/MP4/M4A não são lidos.
 - Álbum **medido** (agregação de loudness/peak por álbum) continua por fazer.
 - Sem rampa de ganho nem limiter dinâmico; validação em dispositivo/Android Auto pendente.
+
+## 13. Fase 1b — tags Ogg/Opus e MP4 (não lançada)
+
+A Fase 1b alarga o leitor de tags ReplayGain a Ogg/Vorbis, Opus e MP4/M4A, sem alterar o
+medidor BS.1770, a fórmula de ganho medida, a cache nem a resolução de reprodução. A medição
+on-demand continua a ter prioridade sobre as tags.
+
+### 13.1 Ogg/Vorbis e Opus
+
+- Percorre páginas Ogg do mesmo stream lógico até ao comentário: `OpusTags` para Opus e o
+  `vorbis` comment header (tipo 3) para Vorbis.
+- Lê `REPLAYGAIN_TRACK_GAIN`/`REPLAYGAIN_TRACK_PEAK` e `REPLAYGAIN_ALBUM_GAIN`/
+  `REPLAYGAIN_ALBUM_PEAK` dos Vorbis comments.
+- `R128_TRACK_GAIN`/`R128_ALBUM_GAIN` (Q7.8) são convertidos como `raw/256 + 5.0 dB`.
+- ReplayGain **explícito** tem prioridade sobre R128: se existir `REPLAYGAIN_*_GAIN` para a
+  faixa ou álbum, o valor R128 correspondente é ignorado. Só o ganho de álbum presente faz cair
+  o ganho efetivo de faixa para o de álbum.
+
+### 13.2 MP4/M4A
+
+- Navega `moov/udta/meta/ilst` e lê itens freeform (`----`) cujo `mean`/`name` identificam
+  `com.apple.iTunes:replaygain_track_gain`, `replaygain_track_peak`, `replaygain_album_gain`
+  ou `replaygain_album_peak` (comparação case-insensitive e por sufixo `:chave`).
+- Tal como em Ogg/FLAC, um ficheiro **só com tags de álbum** espelha o ganho de álbum no ganho
+  efetivo de faixa (`gainDb = albumGain`).
+
+### 13.3 Limites e robustez
+
+- Ogg: pré-leitura limitada a **2 MB**; máximo de **4096** Vorbis comments; páginas/pacotes
+  truncados ou com CRC/segmentos inválidos devolvem `null`.
+- MP4: pré-leitura limitada a **8 MB**; máximo de **8192** átomos; texto freeform limitado a
+  **4096 bytes** por `mean`/`name`/`data`.
+- Qualquer estrutura malformada (tamanho de átomo inválido, header em falta, offset fora dos
+  limites) devolve **sem tags** em vez de lançar ou esgotar memória.
+
+### 13.4 iTunNORM
+
+- `iTunNORM` é **intencionalmente não aplicado**: não há conversão padrão validada por fixture,
+  pelo que não se inventa escala. A medição on-demand no Android continua autoritativa e um
+  M4A de desktop sem tags ReplayGain fica **sem normalização**.
+
+### 13.5 Testes
+
+576 testes de desktop, **0 falhas**. Suites relevantes: `ReplayGainTest` (13),
+`ReplayGainOggTest` (8), `ReplayGainMp4Test` (9).
+
+### 13.6 Residual
+
+- `iTunNORM` por converter (sem fixture/standard fiável).
+- MP4 com `moov` além dos 8 MiB não é lido.
+- `meta` QuickTime legacy não-full-box não é suportado.
+- Álbum **medido** continua por fazer.
+- Sem rampa de ganho nem limiter dinâmico; validação em dispositivo/Android 15 pendente.
