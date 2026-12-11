@@ -652,10 +652,10 @@ Combina o **Lote 1 (duplicados #5/#6 e #7/#8)** e o **Lote 2 (EQ personalizado #
 ## 29. Pós-verificação 0.1.64 — Lote 3 (EQ por superfície) + normalização P0/P1
 
 **Data:** 11-12-2026
-**Versão:** 0.1.64 (preparada localmente; ainda não publicada)
+**Versão:** 0.1.64 (publicada em 11-12-2026)
 
 1. **EQ por superfície (Lote 3).** O equalizador passa a ter perfis separados **DEVICE** e **Android Auto**, selecionados automaticamente quando um controlador de media de carro (car-host) se liga e mostrados no diálogo do EQ com um seletor Telemóvel/tablet vs Android Auto. O perfil de carro herda o perfil do dispositivo até ser personalizado e fica guardado localmente (não sincronizado).
 2. **Normalização de streaming (P0/P1).** O ganho é resolvido pelo `fileKey` do Telegram mesmo sem caminho local concluído; um fallback não positivo mantém a reprodução definida e deixa o crossfade prosseguir; o ficheiro completo em cache é analisado a pedido (não em massa) no modo MEASURED, com re-resolução na conclusão do download. A primeira reprodução/manual começa no fallback, as transições AUTO deixam de ficar neutras e um refresh de ganho diferido é aplicado após handoff/cancelamento do crossfade.
 3. **Testes.** 533 desktop + 52 servidor = 585, 0 falhas (desktop verificado por XML).
 4. **Residuais.** As mudanças de ganho são em degraus (sem rampa); não há ganho de álbum nem tags ReplayGain mais amplas; não há limiter de true peak; a deteção de carro AAOS/OEM está limitada a packages; e a validação em dispositivo/Android Auto continua pendente.
-5. **Publicação.** Preparada localmente e **não publicada**; a publicação é manual e permanece pendente.
+5. **Publicação.** Publicada em 11-12-2026 (run 48680057806).

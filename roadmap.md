@@ -13,14 +13,14 @@ Verificado em **11-12-2026**.
 
 | Item | Estado |
 |---|---|
-| Última release pública | **v0.1.63** ([release](https://github.com/ginjeira/MLib/releases/tag/v0.1.63)) |
-| Versão corrente | **v0.1.64 (local, ainda não publicada)** (Lote 3: **EQ por superfície** com perfis separados DEVICE e Android Auto selecionados automaticamente quando um controlador de media de carro se liga, herança do perfil de dispositivo até personalização e armazenamento local; e **normalização de streaming** com ganho resolvido por `fileKey` do Telegram mesmo sem caminho local, fallback não positivo que mantém a reprodução definida e deixa o crossfade prosseguir, análise do ficheiro completo em cache a pedido em modo MEASURED com re-resolução na conclusão do download, primeira reprodução/manual no fallback, transições AUTO já não neutras e refresh de ganho diferido após handoff/cancelamento. Validação em dispositivo/Android Auto pendente) |
+| Última release pública | **v0.1.64** ([release](https://github.com/ginjeira/MLib/releases/tag/v0.1.64)) |
+| Versão corrente | **v0.1.64 (publicada)** (Lote 3: **EQ por superfície** com perfis separados DEVICE e Android Auto selecionados automaticamente quando um controlador de media de carro se liga, herança do perfil de dispositivo até personalização e armazenamento local; e **normalização de streaming** com ganho resolvido por `fileKey` do Telegram mesmo sem caminho local, fallback não positivo que mantém a reprodução definida e deixa o crossfade prosseguir, análise do ficheiro completo em cache a pedido em modo MEASURED com re-resolução na conclusão do download, primeira reprodução/manual no fallback, transições AUTO já não neutras e refresh de ganho diferido após handoff/cancelamento. Validação em dispositivo/Android Auto pendente) |
 | Versão anterior | **v0.1.63** (Lote 1+2: duplicados e EQ personalizado; publicada). |
 | Baseline de consolidação RC0–RC6 (histórico) | **v0.1.43** (tag local/histórica; ver log de release). |
-| Tags `v0.1.44`–`v0.1.63` | **Publicadas** com builds e assets em GitHub Releases; a tag `v0.1.43` é local/histórica e **não foi publicada**. O SHA-256 canónico de cada versão publicada é o respetivo `SHA256SUMS.txt` (não duplicado aqui) |
+| Tags `v0.1.44`–`v0.1.64` | **Publicadas** com builds e assets em GitHub Releases; a tag `v0.1.43` é local/histórica e **não foi publicada**. O SHA-256 canónico de cada versão publicada é o respetivo `SHA256SUMS.txt` (não duplicado aqui) |
 | Tag v0.1.62 | **Publicada** (run `48365630245`); publicada em 09-12-2026 (`publishedAt` `2026-12-09T17:52:45Z`) |
 | Tag v0.1.63 | **Publicada** (commit `f4fbbaa`; run `48566849774`); publicada em 10-12-2026 (`publishedAt` `2026-12-10T14:29:26Z`) |
-| Tag v0.1.64 | **Preparada localmente**, ainda não publicada; publicação manual pendente |
+| Tag v0.1.64 | **Publicada** (commit `1e73083`; run `48680057806`); publicada em 11-12-2026 (`publishedAt` `2026-12-11T00:22:12Z`) |
 | Tag `v0.1.27` | **Criada** (`fda3eb0`); build `45039489724` |
 | Tag `v0.1.28` | **Criada** (`6ccff1b`); build `45043559683` |
 | Tag `v0.1.29` | **Criada** (`b8c5162`); build `45047965275` |
@@ -40,7 +40,7 @@ Verificado em **11-12-2026**.
 | Packages | 0.1.27 / 1027, 0.1.28 / 1028, 0.1.29 / 1029, 0.1.30 / 1030, 0.1.31 / 1031, 0.1.32 / 1032, 0.1.33 / 1033, 0.1.34 / 1034, 0.1.35 / 1035, 0.1.36 / 1036, 0.1.37 / 1037, 0.1.38 / 1038, 0.1.39 / 1039, 0.1.40 / 1040, 0.1.41 / 1041, 0.1.42 / 1042, 0.1.43 / 1043, 0.1.44 / 1044, 0.1.45 / 1045, 0.1.46 / 1046, 0.1.47 / 1047, 0.1.48 / 1048, 0.1.49 / 1049, 0.1.50 / 1050, 0.1.51 / 1051, 0.1.52 / 1052, 0.1.53 / 1053, 0.1.54 / 1054, 0.1.55 / 1055, 0.1.56 / 1056, 0.1.57 / 1057, 0.1.58 / 1058, 0.1.59 / 1059, 0.1.60 / 1060, 0.1.61 / 1061, 0.1.62 / 1062, 0.1.63 / 1063 e 0.1.64 / 1064 |
 | Assinatura | `6e8fc1d09b55e70c6183b8cbbebad96d935f01a24558af356b697a942541e200` |
 | Publicação automática | **Desativada**; cada versão é acordada com o owner |
-| Próxima versão | **0.1.64 preparada**; publicação manual pendente |
+| Próxima versão | **A acordar** |
 
 **Hashes publicados (histórico até 0.1.42):**
 
@@ -667,7 +667,7 @@ Ideias registadas, por amadurecer; não estão comprometidas em nenhuma versão.
 
 ## 8. Próxima acção
 
-> **Estado (11-12-2026):** a 0.1.63 é a última release pública (run `48566849774`), com o Lote 1+2 (duplicados + EQ personalizado). A 0.1.64 (Lote 3 — EQ por superfície — e normalização de streaming) está preparada localmente e ainda não publicada; a publicação é manual e permanece pendente. O passo bloqueante continua a ser a **validação em dispositivo e Android Auto/DHU** (checklist em [`docs/mlib/DEVICE-VALIDATION.md`](docs/mlib/DEVICE-VALIDATION.md)).
+> **Estado (11-12-2026):** a 0.1.64 é a última release pública (run `48680057806`), com o Lote 3 (EQ por superfície) e a normalização de streaming. A publicação está feita; o passo bloqueante continua a ser a **validação em dispositivo e Android Auto/DHU** (checklist em [`docs/mlib/DEVICE-VALIDATION.md`](docs/mlib/DEVICE-VALIDATION.md)).
 
 Backlog de áudio por fechar (não atribuído a versão):
 

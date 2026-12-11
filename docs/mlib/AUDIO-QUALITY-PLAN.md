@@ -1,6 +1,6 @@
 # MLib — Qualidade de reprodução: plano de áudio
 
-**Data:** 07-12-2026 (atualizado com a 0.1.50, durações até 60 s na 0.1.59 e normalização de loudness medida P1 ao nível da faixa na 0.1.60); proposta de EQ personalizado registada em 10-12-2026; EQ personalizado MVP implementado em 10-12-2026; perfis por superfície MVP implementados em 10-12-2026, incluídos na 0.1.64 preparada localmente em 11-12-2026 (não publicada)
+**Data:** 07-12-2026 (atualizado com a 0.1.50, durações até 60 s na 0.1.59 e normalização de loudness medida P1 ao nível da faixa na 0.1.60); proposta de EQ personalizado registada em 10-12-2026; EQ personalizado MVP implementado em 10-12-2026; perfis por superfície MVP implementados em 10-12-2026, incluídos na 0.1.64 (publicado na 0.1.64)
 **Âmbito:** definições partilhadas, equalizador local (Android e desktop), normalização
 (medida no Android e ReplayGain por tags) e crossfade. Sem alterações ao formato de sync.
 
@@ -26,7 +26,7 @@
 | **6** | Normalização de volume | **IMPLEMENTADO**: medido no Android (0.1.60) ao nível da faixa, com ReplayGain como fallback; desktop usa ReplayGain |
 | **7** | Equalizador com presets e reset | **IMPLEMENTADO** |
 | **3** | Equalizador gráfico personalizado | **IMPLEMENTADO (MVP, publicado na 0.1.63)** (validação pendente; §5) |
-| **4** | Perfil de EQ por superfície (telemóvel/tablet vs Android Auto) | **IMPLEMENTADO (MVP, não publicado)** (validação pendente; §5.6) |
+| **4** | Perfil de EQ por superfície (telemóvel/tablet vs Android Auto) | **IMPLEMENTADO (MVP, publicado na 0.1.64)** (validação pendente; §5.6) |
 
 Limites registados nesta entrega: o parser de tags cobre ID3v2 (MP3) e Vorbis comment (FLAC) e
 **não suporta MP4/OGG**; essa limitação aplica-se ao **fallback ReplayGain**, não ao modo medido,
@@ -448,7 +448,7 @@ fun resolveEqualizerCurve(preset: EqualizerPreset, custom: CustomEqualizer?): Eq
   acessibilidade.
 - `GlassDialog` scrollable; usa `ListItem`/`TextButton`/`Slider` existentes.
 
-### 5.6 Ponto 4 / Android Auto
+### 5.6 Ponto 4 / Android Auto (publicado na 0.1.64)
 
 - **Perfis separados:** existem perfis **DEVICE** (telemóvel/tablet) e **CAR** (Android Auto),
   guardados em preferências locais e **não sincronizadas** (`equalizer_preset_car`,
@@ -472,10 +472,10 @@ fun resolveEqualizerCurve(preset: EqualizerPreset, custom: CustomEqualizer?): Eq
 - **Fase 1 — MVP (M):** **implementada** (publicada na 0.1.63): modelo/persistência/pipeline +
   Android e mpv + UI de sliders horizontais + testes.
 - **Fase 2 — polish (S–M):** **pendente**: barras verticais e acabamento de acessibilidade.
-- **Fase 3 — perfis por superfície (M–L):** **implementada como MVP** (não publicada):
+- **Fase 3 — perfis por superfície (M–L):** **implementada como MVP** (publicado na 0.1.64):
   perfis DEVICE/CAR, herança/espelho e deteção por controlador de car-host (`§5.6`, ponto 4).
   **Pendente:** deteção AAOS/OEM mais robusta e validação em dispositivo.
-- **Não publicado/agendado.** O MVP dos perfis por superfície está incluído na **0.1.64 preparada localmente, ainda sem publicação**; as barras verticais/a11y (Fase 2) e o refinamento AAOS/OEM continuam pendentes e não estão atribuídos a uma versão.
+- **Publicado na 0.1.64.** O MVP dos perfis por superfície está incluído na **0.1.64 (publicado na 0.1.64)**; as barras verticais/a11y (Fase 2) e o refinamento AAOS/OEM continuam pendentes e não estão atribuídos a uma versão.
 
 ### 5.8 Testes e aceitação
 
