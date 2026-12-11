@@ -34,6 +34,17 @@ class RadioProbeTest {
     }
 
     @Test
+    fun acceptsAnyAudioSubtypeWithoutGet() {
+        for (type in listOf("audio/mp3", "audio/x-mp3", "audio/opus", "audio/x-wma")) {
+            val transport = FakeProbeTransport { RadioProbeResponse(200, type) }
+            val health = probe(transport).probe("https://stream.example/live")
+
+            assertEquals(type, RadioHealthStatus.HEALTHY, health.status)
+            assertEquals(listOf("HEAD"), transport.requests.map { it.method })
+        }
+    }
+
+    @Test
     fun acceptsAcceptedStatusCodesIncludingRedirects() {
         for (status in listOf(200, 204, 206, 301, 302, 307)) {
             val transport = FakeProbeTransport {

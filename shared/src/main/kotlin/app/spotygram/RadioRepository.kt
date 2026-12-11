@@ -307,9 +307,10 @@ class RadioRepository(
 
     /**
      * Resolves [station], probes its health on IO (honouring the TTL cache) and re-resolves
-     * once after a failed probe, but never starts playback. Callers that own the player
-     * (Android Auto) use the returned station to build media items; [playAndRecordResult]
-     * uses the same path before starting.
+     * once after a failed probe, but never starts playback. The probe is advisory: a failed
+     * probe never blocks playback. Callers that own the player (Android Auto) use the
+     * returned station to build media items; [playAndRecordResult] uses the same path before
+     * starting.
      */
     suspend fun resolvePlayable(
         station: RadioStation,
@@ -320,7 +321,8 @@ class RadioRepository(
     /**
      * Resolves [station], probes its health on IO (honouring the TTL cache), and starts it.
      * A failed probe first re-resolves the station by UUID once, updates the cached URL and
-     * re-probes. [forceProbe] bypasses the cache for an explicit user retry.
+     * re-probes, but the failed probe never blocks playback. [forceProbe] bypasses the cache
+     * for an explicit user retry.
      */
     suspend fun playAndRecordResult(
         station: RadioStation,
@@ -340,6 +342,11 @@ class RadioRepository(
         val failure: RadioPlayResult? = null,
     )
 
+    /**
+     * Resolves and probes a station. The probe is advisory and a failed probe never blocks
+     * playback: it only updates health and triggers one re-resolution to refresh a stale URL.
+     * Resolution itself still enforces a direct HTTPS (non-placeholder) URL.
+     */
     private fun resolvePlayback(
         station: RadioStation,
         forceProbe: Boolean,
@@ -354,16 +361,18 @@ class RadioRepository(
         if (!resolved.isHttpsPlayable) {
             return ResolvedPlayback(failure = RadioPlayResult.HTTPS_ONLY)
         }
+        // The probe is advisory: the player's ICY-aware HTTP stack may succeed where plain
+        // HttpURLConnection fails. A probe failure only updates health and triggers one
+        // re-resolution; it never blocks a valid HTTPS stream.
         var candidate = resolved
-        var health = checkHealth(candidate, forceProbe)
+        val health = checkHealth(candidate, forceProbe)
         if (!health.isHealthy) {
             val fresh = reResolve(resolved)
             if (fresh != null) {
                 candidate = fresh
-                health = checkHealth(fresh, force = true)
+                checkHealth(fresh, force = true)
             }
         }
-        if (!health.isHealthy) return ResolvedPlayback(failure = RadioPlayResult.UNAVAILABLE)
         return ResolvedPlayback(station = candidate)
     }
 

@@ -55,7 +55,8 @@ class HttpRadioProbeTransport : RadioProbeTransport {
             connection.instanceFollowRedirects = true
             connection.requestMethod = request.method
             connection.setRequestProperty("User-Agent", RADIO_USER_AGENT)
-            connection.setRequestProperty("Icy-MetaData", "1")
+            // Do not request ICY metadata here: plain HttpURLConnection cannot parse ICY
+            // status lines; Media3 handles ICY for playback.
             if (request.range != null) {
                 connection.setRequestProperty("Range", request.range)
             }
@@ -133,7 +134,7 @@ class RadioProbe(
         val finalUrl = head.finalUrl.trim().ifBlank { originalUrl }
         val path = finalUrl.substringBefore('?')
         if (path.endsWith(".m3u8", ignoreCase = true)) return false
-        return contentType(head.contentType) !in AUDIO_CONTENT_TYPES
+        return !isAcceptedStreamType(contentType(head.contentType))
     }
 
     private fun classify(
@@ -157,13 +158,16 @@ class RadioProbe(
         }
         if (
             hlsPath ||
-                type in AUDIO_CONTENT_TYPES ||
+                isAcceptedStreamType(type) ||
                 (allowOctetStream && type == APPLICATION_OCTET_STREAM)
         ) {
             return RadioHealth(RadioHealthStatus.HEALTHY, originalUrl, checkedAt)
         }
         return failure(originalUrl, checkedAt, REASON_CONTENT_TYPE)
     }
+
+    private fun isAcceptedStreamType(type: String): Boolean =
+        type.startsWith("audio/") || type in STREAM_APPLICATION_CONTENT_TYPES
 
     private fun failure(url: String, checkedAt: Long, reason: String) =
         RadioHealth(RadioHealthStatus.UNHEALTHY, url, checkedAt, reason)
@@ -178,6 +182,18 @@ class RadioProbe(
         val FALLBACK_STATUSES: Set<Int> = setOf(400, 403, 405, 501)
 
         const val APPLICATION_OCTET_STREAM = "application/octet-stream"
+
+        /**
+         * Non-audio application stream types accepted on their own. Any MIME type starting
+         * with `audio/` is accepted as well; `application/octet-stream` only after a ranged
+         * GET.
+         */
+        private val STREAM_APPLICATION_CONTENT_TYPES: Set<String> =
+            setOf(
+                "application/ogg",
+                "application/vnd.apple.mpegurl",
+                "application/x-mpegurl",
+            )
 
         val AUDIO_CONTENT_TYPES: Set<String> =
             setOf(

@@ -302,7 +302,7 @@ class RadioRepositoryTest {
     }
 
     @Test
-    fun unhealthyProbeReturnsUnavailableWithoutPlaying() = runBlocking {
+    fun unhealthyProbeStillPlaysResolvedHttpsUrl() = runBlocking {
         val transport = RoutingTransport(byUuid = { 200 to "[]" })
         val played = mutableListOf<RadioStation>()
         val repository =
@@ -313,10 +313,42 @@ class RadioRepositoryTest {
             )
 
         assertEquals(
-            RadioPlayResult.UNAVAILABLE,
+            RadioPlayResult.STARTED,
             repository.playAndRecordResult(station("u1", https)),
         )
-        assertTrue(played.isEmpty())
+        assertEquals(listOf(https), played.map { it.urlResolved })
+    }
+
+    @Test
+    fun unhealthyProbeAfterReResolveStillPlaysFreshUrl() = runBlocking {
+        val freshUrl = "https://stream.example/fresh"
+        val transport =
+            RoutingTransport(byUuid = { 200 to arrayOf(stationJson("u1", freshUrl)) })
+        val played = mutableListOf<RadioStation>()
+        val repository =
+            repository(
+                transport,
+                played,
+                probe = healthyProbe { RadioProbeResponse(503, "text/html") },
+            )
+
+        assertEquals(
+            RadioPlayResult.STARTED,
+            repository.playAndRecordResult(station("u1", "https://stale.example/live")),
+        )
+        assertEquals(listOf(freshUrl), played.map { it.urlResolved })
+        assertEquals(1, transport.urls.count { "/json/stations/byuuid/" in it })
+    }
+
+    @Test
+    fun resolvePlayableIgnoresUnhealthyProbe() = runBlocking {
+        val repository =
+            repository(
+                RoutingTransport(byUuid = { 200 to "[]" }),
+                probe = healthyProbe { RadioProbeResponse(503, "text/html") },
+            )
+
+        assertEquals(https, repository.resolvePlayable(station("u1", https))?.urlResolved)
     }
 
     @Test
