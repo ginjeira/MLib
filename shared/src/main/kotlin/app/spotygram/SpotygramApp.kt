@@ -161,8 +161,19 @@ class SpotygramApp(val platform: Platform) {
     val sharing by lazy { Sharing(this) }
     val acquisition by lazy { MusicAcquisition(this) }
     val radio by lazy { RadioRepository(this) }
+    val recommendationEngine by lazy {
+        RecommendationEngine(
+            listOf(
+                MyPlaylistsSource { library.state.value.playlists },
+                FavoriteRadiosSource { radio.favorites.value },
+            )
+        )
+    }
     val radioNowPlaying: StateFlow<RadioNowPlaying>
         get() = radio.nowPlaying
+
+    fun recommendations(limit: Int = recommendationEngine.settings.totalLimit): List<RecommendationItem> =
+        recommendationEngine.recommend(limit)
     var suppressCloudWrites = false
     val playbackMode =
         MutableStateFlow(
