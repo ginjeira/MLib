@@ -42,6 +42,19 @@ class RadioStore(private val prefs: Preferences) {
     fun isFavorite(uuid: String): Boolean =
         uuid.isNotBlank() && favorites().any { it.uuid == uuid }
 
+    /**
+     * Moves a favourite from [fromIndex] to [toIndex] while keeping every station. Out-of-range
+     * or no-op moves are ignored and report false so the UI can skip a redundant save.
+     */
+    fun reorderFavorites(fromIndex: Int, toIndex: Int): Boolean {
+        val current = favorites()
+        if (fromIndex !in current.indices || toIndex !in current.indices) return false
+        if (fromIndex == toIndex) return false
+        val updated = current.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
+        save(FAVORITES_KEY, updated, FAVORITES_CAP)
+        return true
+    }
+
     /** Moves [station] to the front, deduplicating by UUID and capping the list. */
     fun recordRecent(station: RadioStation) {
         if (station.uuid.isBlank()) return

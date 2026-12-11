@@ -103,6 +103,38 @@ class RadioStoreTest {
     }
 
     @Test
+    fun favoritesReorderMovesOneStationAndPersists() {
+        val prefs = FakeRadioPreferences()
+        val store = RadioStore(prefs)
+        listOf("a", "b", "c", "d").forEach { store.toggleFavorite(station(it)) }
+
+        assertTrue(store.reorderFavorites(0, 2))
+        assertEquals(listOf("b", "c", "a", "d"), store.favorites().map { it.uuid })
+        assertEquals(listOf("b", "c", "a", "d"), RadioStore(prefs).favorites().map { it.uuid })
+
+        assertTrue(store.reorderFavorites(3, 1))
+        assertEquals(listOf("b", "d", "c", "a"), store.favorites().map { it.uuid })
+        assertEquals(4, store.favorites().size)
+    }
+
+    @Test
+    fun favoritesReorderRejectsBoundsAndNoOps() {
+        val store = RadioStore(FakeRadioPreferences())
+        listOf("a", "b", "c").forEach { store.toggleFavorite(station(it)) }
+        val original = store.favorites().map { it.uuid }
+
+        assertFalse(store.reorderFavorites(-1, 0))
+        assertFalse(store.reorderFavorites(0, -1))
+        assertFalse(store.reorderFavorites(0, 3))
+        assertFalse(store.reorderFavorites(3, 0))
+        assertFalse(store.reorderFavorites(1, 1))
+        assertEquals(original, store.favorites().map { it.uuid })
+
+        val empty = RadioStore(FakeRadioPreferences())
+        assertFalse(empty.reorderFavorites(0, 0))
+    }
+
+    @Test
     fun recentsAreMostRecentFirstDedupedAndCapped() {
         val store = RadioStore(FakeRadioPreferences())
         repeat(35) { store.recordRecent(station(it.toString())) }
@@ -122,8 +154,7 @@ class RadioStoreTest {
     }
 
     @Test
-    fun refreshReplacesSnapshotsByUuidInBothLists() {
-        val store = RadioStore(FakeRadioPreferences())
+    fun refreshReplacesSnapshotsByUuidInBothLists() {        val store = RadioStore(FakeRadioPreferences())
         store.toggleFavorite(station("a"))
         store.toggleFavorite(station("b"))
         store.recordRecent(station("c"))

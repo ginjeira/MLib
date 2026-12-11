@@ -6,6 +6,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -80,6 +81,8 @@ data class RadioSearch(
     val tag: String = "",
     val countryCode: String = "",
     val language: String = "",
+    val codec: String = "",
+    val bitrateMin: Int = 0,
     val order: String = "clickcount",
     val reverse: Boolean = true,
     val limit: Int = 50,
@@ -124,6 +127,10 @@ class RadioBrowserClient(
                 query.language.trim().takeIf { it.isNotEmpty() }?.let {
                     add("language=${encode(it)}")
                 }
+                query.codec.trim().takeIf { it.isNotEmpty() }?.let {
+                    add("codec=${encode(it)}")
+                }
+                query.bitrateMin.takeIf { it > 0 }?.let { add("bitrateMin=$it") }
                 add("order=${encode(query.order.trim().ifBlank { "clickcount" })}")
                 add("reverse=${query.reverse}")
                 add("limit=$limit")
@@ -135,10 +142,79 @@ class RadioBrowserClient(
 
     fun search(query: RadioSearch): List<RadioStation> = searchOrNull(query).orEmpty()
 
-    fun top(limit: Int = RADIO_DEFAULT_LIMIT): List<RadioStation> {
+    private fun fetchFilterOptions(
+        path: String,
+        codeKeys: List<String>,
+    ): List<RadioFilterOption>? {
+        for (base in orderedMirrors()) {
+            val body =
+                try {
+                    requestBody(base + path)
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+            val parsed =
+                try {
+                    parseRadioFilterOptions(body, codeKeys)
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+            return parsed
+        }
+        return null
+    }
+
+    fun top(limit: Int = RADIO_DEFAULT_LIMIT): List<RadioStation> =
+        top(RadioFilters(), limit)
+
+    /**
+     * Popular stations for [filters]. The dedicated `topclick` endpoint cannot filter, so
+     * active filters switch to a click-ordered search; unfiltered top keeps the cheap
+     * endpoint. Returns null when every mirror fails.
+     */
+    fun top(filters: RadioFilters, limit: Int = RADIO_DEFAULT_LIMIT): List<RadioStation> =
+        topOrNull(filters, limit).orEmpty()
+
+    fun topOrNull(
+        filters: RadioFilters = RadioFilters(),
+        limit: Int = RADIO_DEFAULT_LIMIT,
+    ): List<RadioStation>? {
         val clamped = limit.coerceIn(RADIO_MIN_LIMIT, RADIO_MAX_LIMIT)
-        return fetchStations({ base -> "$base/json/stations/topclick/$clamped" }, httpsOnly = false)
-            ?: emptyList()
+        if (filters.isEmpty) {
+            return fetchStations({ base -> "$base/json/stations/topclick/$clamped" }, httpsOnly = false)
+        }
+        return searchOrNull(
+            RadioSearch(
+                tag = filters.tag,
+                countryCode = filters.countryCode,
+                language = filters.language,
+                codec = filters.codec,
+                bitrateMin = filters.bitrateMin,
+                order = "clickcount",
+                reverse = true,
+                limit = clamped,
+                httpsOnly = false,
+            )
+        )
+    }
+
+    /** Bounded country list. A row without an ISO 3166-1 code is skipped. */
+    fun countries(): List<RadioFilterOption>? =
+        fetchFilterOptions("/json/countries", listOf("iso_3166_1", "code"))
+
+    /** Bounded language list. The ISO 639 code is kept for display but the name is sent. */
+    fun languages(): List<RadioFilterOption>? =
+        fetchFilterOptions("/json/languages", listOf("iso_639", "code"))
+
+    /** Bounded station-tag list. */
+    fun tags(): List<RadioFilterOption>? = fetchFilterOptions("/json/tags", emptyList())
+
+    /** Loads all filter metadata, or null when any list cannot be fetched. */
+    fun filterOptionsOrNull(): RadioFilterOptions? {
+        val countries = countries() ?: return null
+        val languages = languages() ?: return null
+        val tags = tags() ?: return null
+        return RadioFilterOptions(countries = countries, tags = tags, languages = languages)
     }
 
     fun byUuid(uuid: String): RadioStation? {
@@ -250,3 +326,76 @@ private fun parseStationArray(array: JSONArray): List<RadioStation> = buildList 
 }
 
 internal fun radioStation(row: JSONObject): RadioStation? = RadioStation.fromJson(row)
+
+/**
+ * Parses a Radio Browser metadata list. Rows keep the first non-blank [codeKeys] value,
+ * duplicate names/codes collapse to the highest station count, and the result is sorted by
+ * popularity then name and capped at [cap].
+ */
+internal fun parseRadioFilterOptions(
+    body: String,
+    codeKeys: List<String> = emptyList(),
+    cap: Int = RadioFilters.MAX_OPTION_CAP,
+): List<RadioFilterOption>? {
+    if (body.isBlank()) return null
+    val root =
+        try {
+            JSONTokener(body).nextValue()
+        } catch (_: Exception) {
+            return null
+        }
+    val array =
+        when (root) {
+            is JSONArray -> root
+            is JSONObject ->
+                root.optJSONArray("data")
+                    ?: root.optJSONArray("results")
+                    ?: root.optJSONArray("options")
+                    ?: return null
+            else -> return null
+        }
+    val byKey = LinkedHashMap<String, RadioFilterOption>()
+    for (index in 0 until array.length()) {
+        val row = array.optJSONObject(index) ?: continue
+        val name = filterText(row.opt("name"))
+        if (name.isEmpty()) continue
+        val code =
+            codeKeys.firstNotNullOfOrNull { key ->
+                filterText(row.opt(key)).takeIf { it.isNotEmpty() }
+            }.orEmpty()
+        if (codeKeys.isNotEmpty() && code.isEmpty()) continue
+        val option =
+            RadioFilterOption(
+                name = name,
+                code = code,
+                stationCount = filterNumber(row.opt("stationcount")),
+            )
+        val key = option.code.ifBlank { option.name }.lowercase(Locale.ROOT)
+        val existing = byKey[key]
+        if (existing == null || option.stationCount > existing.stationCount) {
+            byKey[key] = option
+        }
+    }
+    return byKey.values
+        .sortedWith(
+            compareByDescending<RadioFilterOption> { it.stationCount }
+                .thenBy { it.name.lowercase(Locale.ROOT) }
+        )
+        .take(cap.coerceAtLeast(0))
+}
+
+private fun filterText(value: Any?): String =
+    when (value) {
+        null, JSONObject.NULL -> ""
+        else -> value.toString().trim().trim('\uFEFF').filterNot(Char::isISOControl)
+    }
+
+private fun filterNumber(value: Any?): Int {
+    val parsed =
+        when (value) {
+            is Number -> value.toDouble()
+            is String -> value.trim().toDoubleOrNull() ?: return 0
+            else -> return 0
+        }
+    return parsed.coerceIn(0.0, Int.MAX_VALUE.toDouble()).toInt()
+}

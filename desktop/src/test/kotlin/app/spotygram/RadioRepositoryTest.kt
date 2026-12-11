@@ -1,5 +1,6 @@
 package app.spotygram
 
+import java.net.URLDecoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -171,12 +172,125 @@ class RadioRepositoryTest {
         )
     }
 
+    @Test
+    fun filterOptionsAreCachedUntilTtlExpires() = runBlocking {
+        var now = 1_000L
+        val transport =
+            RoutingTransport(
+                countries = {
+                    200 to
+                        """[{"name":"Portugal","iso_3166_1":"PT","stationcount":9}]"""
+                },
+                tags = { 200 to """[{"name":"jazz","stationcount":8}]""" },
+                languages = {
+                    200 to
+                        """[{"name":"Portuguese","iso_639":"pt","stationcount":7}]"""
+                },
+            )
+        val repository = repository(transport, nowMillis = { now })
+
+        assertEquals("PT", repository.filterOptions().countries.single().code)
+        assertEquals(1, transport.urls.count { it.endsWith("/json/countries") })
+
+        repository.filterOptions()
+        assertEquals(1, transport.urls.count { it.endsWith("/json/countries") })
+
+        now += RadioFilters.OPTIONS_TTL_MILLIS
+        repository.filterOptions()
+        assertEquals(2, transport.urls.count { it.endsWith("/json/countries") })
+    }
+
+    @Test
+    fun filterOptionsFailureThrowsForRetry() = runBlocking {
+        val repository = repository(RoutingTransport(countries = { 500 to "error" }))
+        try {
+            repository.filterOptions()
+            throw AssertionError("filter options should surface a failure")
+        } catch (expected: RadioSearchException) {
+            // Expected: the picker shows its retry action.
+        }
+    }
+
+    @Test
+    fun searchMapsActiveFiltersIntoQueryParameters() = runBlocking {
+        val transport = RoutingTransport(search = { 200 to "[]" })
+        val repository = repository(transport)
+
+        repository.search(
+            "jazz",
+            RadioFilters(
+                countryCode = "PT",
+                tag = "smooth",
+                language = "portuguese",
+                codec = "MP3",
+                bitrateMin = 128,
+            ),
+        )
+
+        val decoded = URLDecoder.decode(transport.urls.last(), Charsets.UTF_8.name())
+        assertTrue("countrycode=PT" in decoded)
+        assertTrue("tag=smooth" in decoded)
+        assertTrue("language=portuguese" in decoded)
+        assertTrue("codec=MP3" in decoded)
+        assertTrue("bitrateMin=128" in decoded)
+    }
+
+    @Test
+    fun topCacheIsScopedToFilterKey() = runBlocking {
+        var searchCalls = 0
+        val transport =
+            RoutingTransport(
+                top = { 200 to arrayOf(stationJson("top", https)) },
+                search = {
+                    searchCalls += 1
+                    200 to arrayOf(stationJson("filtered-$searchCalls", https))
+                },
+            )
+        val repository = repository(transport)
+        val jazz = RadioFilters(tag = "jazz")
+        val rock = RadioFilters(tag = "rock")
+
+        assertEquals(
+            listOf("filtered-1"),
+            repository.refreshTop(jazz, 5).map { it.uuid },
+        )
+        assertEquals(
+            listOf("filtered-2"),
+            repository.refreshTop(rock, 5).map { it.uuid },
+        )
+        assertEquals(
+            listOf("filtered-1"),
+            repository.refreshTop(jazz, 5).map { it.uuid },
+        )
+        assertEquals(2, searchCalls)
+        assertTrue(transport.urls.none { "/json/stations/topclick/" in it })
+
+        assertEquals(listOf("top"), repository.refreshTop(5).map { it.uuid })
+        assertTrue(transport.urls.any { it.endsWith("/json/stations/topclick/5") })
+    }
+
+    @Test
+    fun reorderFavoritesUpdatesFlowAndPersists() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        listOf("a", "b", "c").forEach { store.toggleFavorite(station(it, https)) }
+        val repository = repository(RoutingTransport(), store = store)
+
+        assertTrue(repository.reorderFavorites(0, 2))
+        assertEquals(listOf("b", "c", "a"), repository.favorites.value.map { it.uuid })
+        assertEquals(listOf("b", "c", "a"), RadioStore(prefs).favorites().map { it.uuid })
+
+        assertFalse(repository.reorderFavorites(0, 99))
+        assertEquals(listOf("b", "c", "a"), repository.favorites.value.map { it.uuid })
+    }
+
     private fun repository(
         transport: RadioBrowserTransport,
         played: MutableList<RadioStation> = mutableListOf(),
         available: () -> Boolean = { true },
         store: RadioStore = RadioStore(RepoPreferences()),
         onLastRadio: (String) -> Unit = {},
+        nowMillis: () -> Long = System::currentTimeMillis,
     ): RadioRepository =
         RadioRepository(
             store = store,
@@ -194,6 +308,7 @@ class RadioRepositoryTest {
                 }
             },
             onLastRadio = onLastRadio,
+            nowMillis = nowMillis,
         )
 
     private fun station(uuid: String, url: String) =
@@ -228,12 +343,18 @@ private class RoutingTransport(
     private val search: () -> Pair<Int, String> = { 200 to "[]" },
     private val top: () -> Pair<Int, String> = { 200 to "[]" },
     private val byUuid: () -> Pair<Int, String> = { 200 to "[]" },
+    private val countries: () -> Pair<Int, String> = { 200 to "[]" },
+    private val tags: () -> Pair<Int, String> = { 200 to "[]" },
+    private val languages: () -> Pair<Int, String> = { 200 to "[]" },
 ) : RadioBrowserTransport {
     val urls = mutableListOf<String>()
 
     override fun get(url: String): Pair<Int, String> {
         urls += url
         return when {
+            url.endsWith("/json/countries") -> countries()
+            url.endsWith("/json/tags") -> tags()
+            url.endsWith("/json/languages") -> languages()
             "/json/stations/search?" in url -> search()
             "/json/stations/topclick/" in url -> top()
             "/json/stations/byuuid/" in url -> byUuid()

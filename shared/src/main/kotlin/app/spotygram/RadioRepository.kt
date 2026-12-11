@@ -49,28 +49,123 @@ class RadioRepository(
     private val _top = MutableStateFlow<List<RadioStation>>(emptyList())
     val top: StateFlow<List<RadioStation>> = _top.asStateFlow()
 
+    private val _activeFilters = MutableStateFlow(RadioFilters())
+    val activeFilters: StateFlow<RadioFilters> = _activeFilters.asStateFlow()
+
+    private val topCacheLock = Any()
+    private val topCache = LinkedHashMap<String, List<RadioStation>>()
+
+    private val filterOptionsLock = Any()
+    private var filterOptionsCache: RadioFilterOptions? = null
+    private var filterOptionsCachedAtMillis = 0L
+    internal var filterOptionsTtlMillis: Long = RadioFilters.OPTIONS_TTL_MILLIS
+
     private val _nowPlaying = MutableStateFlow(RadioNowPlaying())
     val nowPlaying: StateFlow<RadioNowPlaying> = _nowPlaying.asStateFlow()
     private var artworkJob: Job? = null
 
-    /** Searches the Radio Browser API; results are indexed for [station]. */
+    /** Sets the filters used by default [search] and [refreshTop] calls. */
+    fun setActiveFilters(filters: RadioFilters) {
+        if (_activeFilters.value == filters) return
+        _activeFilters.value = filters
+    }
+
+    /**
+     * Countries, tags and languages for the filter picker. Cached in memory for
+     * [filterOptionsTtlMillis]; a failed load is not cached and surfaces as
+     * [RadioSearchException] so the UI can retry.
+     */
+    suspend fun filterOptions(force: Boolean = false): RadioFilterOptions =
+        withContext(Dispatchers.IO) {
+            val now = nowMillis()
+            synchronized(filterOptionsLock) {
+                val cached = filterOptionsCache
+                if (!force &&
+                    cached != null &&
+                    now >= filterOptionsCachedAtMillis &&
+                    now - filterOptionsCachedAtMillis < filterOptionsTtlMillis
+                ) {
+                    return@withContext cached
+                }
+            }
+            val loaded = client.filterOptionsOrNull() ?: throw RadioSearchException()
+            synchronized(filterOptionsLock) {
+                filterOptionsCache = loaded
+                filterOptionsCachedAtMillis = now
+            }
+            loaded
+        }
+
+    /** Searches using the active filters; results are indexed for [station]. */
     suspend fun search(query: String, limit: Int = 50): List<RadioStation> =
+        search(query, _activeFilters.value, limit)
+
+    /** Searches with explicit [filters]; results are indexed for [station]. */
+    suspend fun search(
+        query: String,
+        filters: RadioFilters,
+        limit: Int = 50,
+    ): List<RadioStation> =
         withContext(Dispatchers.IO) {
             val stations =
-                client.searchOrNull(RadioSearch(name = query, limit = limit))
-                    ?: throw RadioSearchException()
+                client.searchOrNull(
+                    RadioSearch(
+                        name = query,
+                        tag = filters.tag,
+                        countryCode = filters.countryCode,
+                        language = filters.language,
+                        codec = filters.codec,
+                        bitrateMin = filters.bitrateMin,
+                        limit = limit,
+                    )
+                ) ?: throw RadioSearchException()
             indexStations(stations)
             stations
         }
 
-    /** Refreshes the cached top list from the Radio Browser API. */
+    /** Refreshes the cached top list using the active filters. */
     suspend fun refreshTop(limit: Int = 50): List<RadioStation> =
+        refreshTop(_activeFilters.value, limit)
+
+    /**
+     * Refreshes the top list for [filters]. Results are cached per filter key (bounded);
+     * a cache hit avoids another API request and still updates [top].
+     */
+    suspend fun refreshTop(
+        filters: RadioFilters,
+        limit: Int = 50,
+    ): List<RadioStation> =
         withContext(Dispatchers.IO) {
-            client.top(limit).also { stations ->
-                _top.value = stations
-                indexStations(stations)
+            val key = topCacheKey(filters, limit)
+            val cached = synchronized(topCacheLock) { topCache[key] }
+            if (cached != null) {
+                _top.value = cached
+                indexStations(cached)
+                return@withContext cached
             }
+            val stations = client.topOrNull(filters, limit) ?: throw RadioSearchException()
+            synchronized(topCacheLock) {
+                topCache.remove(key)
+                topCache[key] = stations
+                while (topCache.size > TOP_CACHE_LIMIT) {
+                    val oldest = topCache.keys.firstOrNull() ?: break
+                    topCache.remove(oldest)
+                }
+            }
+            _top.value = stations
+            indexStations(stations)
+            stations
         }
+
+    private fun topCacheKey(filters: RadioFilters, limit: Int): String =
+        "${filters.cacheKey}#$limit"
+
+    /** Moves a favourite by index and publishes the persisted order. */
+    fun reorderFavorites(fromIndex: Int, toIndex: Int): Boolean {
+        if (!store.reorderFavorites(fromIndex, toIndex)) return false
+        _favorites.value = store.favorites()
+        return true
+    }
 
     /** Looks up a station from favorites, recents, top or the bounded search index. */
     fun station(uuid: String): RadioStation? {
@@ -279,5 +374,6 @@ class RadioRepository(
     companion object {
         const val RADIO_PREFERENCES = "radio"
         const val MAX_INDEX = 500
+        const val TOP_CACHE_LIMIT = 8
     }
 }

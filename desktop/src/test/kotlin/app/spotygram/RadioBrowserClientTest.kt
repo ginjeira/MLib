@@ -99,6 +99,97 @@ class RadioBrowserClientTest {
     }
 
     @Test
+    fun searchEncodesCodecAndMinimumBitrate() {
+        val transport = FakeTransport { _, _ -> 200 to "[]" }
+        val radio = client(transport)
+
+        radio.search(RadioSearch(codec = "MP3", bitrateMin = 128))
+        val decoded = query(transport.urls.last())
+        assertTrue("codec=MP3" in decoded)
+        assertTrue("bitrateMin=128" in decoded)
+
+        radio.search(RadioSearch(codec = " ", bitrateMin = 0))
+        val plain = query(transport.urls.last())
+        assertFalse("codec=" in plain)
+        assertFalse("bitrateMin=" in plain)
+    }
+
+    @Test
+    fun filterEndpointsParseCodesCountsAndDedupe() {
+        val transport =
+            FakeTransport { _, url ->
+                when {
+                    url.endsWith("/json/countries") ->
+                        200 to
+                            """
+                            [
+                              {"name":"Portugal","iso_3166_1":"PT","stationcount":120},
+                              {"name":"Portugal","iso_3166_1":"PT","stationcount":130},
+                              {"name":"Spain","iso_3166_1":"ES","stationcount":90},
+                              {"name":"No code","stationcount":5}
+                            ]
+                            """
+                    url.endsWith("/json/languages") ->
+                        200 to
+                            """
+                            [
+                              {"name":"Portuguese","iso_639":"pt","stationcount":80},
+                              {"name":"English","iso_639":"en","stationcount":70}
+                            ]
+                            """
+                    url.endsWith("/json/tags") ->
+                        200 to
+                            """
+                            [
+                              {"name":"jazz","stationcount":70},
+                              {"name":"Jazz","stationcount":50}
+                            ]
+                            """
+                    else -> 404 to ""
+                }
+            }
+        val options = client(transport).filterOptionsOrNull()!!
+
+        assertEquals(listOf("PT", "ES"), options.countries.map { it.code })
+        assertEquals(listOf(130, 90), options.countries.map { it.stationCount })
+        assertEquals(listOf("pt", "en"), options.languages.map { it.code })
+        assertEquals(listOf("jazz"), options.tags.map { it.name })
+        assertEquals(70, options.tags.single().stationCount)
+    }
+
+    @Test
+    fun filterListCapsAndSortsByPopularity() {
+        val rows =
+            (0 until RadioFilters.MAX_OPTION_CAP + 25).joinToString(",", "[", "]") { index ->
+                """{"name":"tag-$index","stationcount":$index}"""
+            }
+
+        val parsed = parseRadioFilterOptions(rows, cap = RadioFilters.MAX_OPTION_CAP)!!
+
+        assertEquals(RadioFilters.MAX_OPTION_CAP, parsed.size)
+        assertEquals(RadioFilters.MAX_OPTION_CAP + 24, parsed.first().stationCount)
+        assertEquals(25, parsed.last().stationCount)
+    }
+
+    @Test
+    fun malformedFilterListsFailOverAndReturnNull() {
+        val malformed =
+            FakeTransport { call, _ ->
+                if (call == 1) 200 to "<html>not json</html>"
+                else 200 to """[{"name":"Portugal","iso_3166_1":"PT","stationcount":1}]"""
+            }
+        val countries =
+            client(malformed, listOf("https://first.test", "https://second.test")).countries()
+        assertEquals(listOf("PT"), countries!!.map { it.code })
+
+        val offline = FakeTransport { _, _ -> throw java.io.IOException("offline") }
+        assertNull(
+            client(offline, listOf("https://first.test", "https://second.test"))
+                .filterOptionsOrNull()
+        )
+    }
+
+    @Test
     fun searchFiltersHttpBrokenAndTlsErrorStations() {
         val fixture =
             """

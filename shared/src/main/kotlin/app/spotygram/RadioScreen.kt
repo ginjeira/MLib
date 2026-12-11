@@ -1,27 +1,39 @@
 package app.spotygram
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
@@ -32,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,10 +56,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
@@ -66,6 +89,7 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
     val favorites by app.radio.favorites.collectAsStateWithLifecycle()
     val recents by app.radio.recents.collectAsStateWithLifecycle()
     val top by app.radio.top.collectAsStateWithLifecycle()
+    val activeFilters by app.radio.activeFilters.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val desktop = app.platform.isDesktop
     val favoritesById = remember(favorites) { favorites.associateBy { it.uuid } }
@@ -79,14 +103,83 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
     var topAttempt by remember { mutableIntStateOf(0) }
     var playFailure by remember { mutableStateOf<RadioStation?>(null) }
     var favoriteFailure by remember { mutableStateOf<RadioStation?>(null) }
+    var showFilters by remember { mutableStateOf(false) }
     val hasQuery = query.isNotBlank()
     val focusRequester = remember { FocusRequester() }
+
+    val favoritesListState = rememberLazyListState()
+    var favoriteOrder by remember { mutableStateOf(favorites.map { it.uuid }) }
+    var draggedFavorite by remember { mutableStateOf<String?>(null) }
+    var beforeFavoriteDrag by remember { mutableStateOf(emptyList<String>()) }
+    var favoriteFingerY by remember { mutableFloatStateOf(0f) }
+    val haptic = LocalHapticFeedback.current
+    val dragEdge = with(LocalDensity.current) { 48.dp.toPx() }
+    val orderedFavorites =
+        remember(favoriteOrder, favorites, favoritesById) {
+            val seen = favoriteOrder.toSet()
+            favoriteOrder.mapNotNull { favoritesById[it] } +
+                favorites.filterNot { it.uuid in seen }
+        }
+
+    fun moveFavorite(from: Int, to: Int) {
+        if (from !in favoriteOrder.indices || to !in favoriteOrder.indices || from == to) return
+        favoriteOrder = favoriteOrder.toMutableList().apply { add(to, removeAt(from)) }
+    }
+
+    fun moveFavoriteToFinger() {
+        val dragged = draggedFavorite ?: return
+        val target =
+            favoritesListState.layoutInfo.visibleItemsInfo.firstOrNull {
+                favoriteFingerY >= it.offset && favoriteFingerY < it.offset + it.size
+            } ?: return
+        val key = target.key as? String ?: return
+        if (!key.startsWith("favorite:")) return
+        val targetUuid = key.removePrefix("favorite:")
+        if (targetUuid !in favoriteOrder) return
+        moveFavorite(favoriteOrder.indexOf(dragged), favoriteOrder.indexOf(targetUuid))
+    }
+
+    fun persistFavoriteDrag(uuid: String) {
+        val from = beforeFavoriteDrag.indexOf(uuid)
+        val to = favoriteOrder.indexOf(uuid)
+        if (from >= 0 && to >= 0 && from != to) app.radio.reorderFavorites(from, to)
+    }
+
+    fun moveFavoriteBy(uuid: String, delta: Int) {
+        val from = favorites.indexOfFirst { it.uuid == uuid }
+        val to = from + delta
+        if (from >= 0 && to in favorites.indices) app.radio.reorderFavorites(from, to)
+    }
+
+    LaunchedEffect(favorites, draggedFavorite) {
+        if (draggedFavorite == null) {
+            val ids = favorites.map { it.uuid }
+            if (favoriteOrder != ids) favoriteOrder = ids
+        }
+    }
+
+    LaunchedEffect(draggedFavorite) {
+        while (draggedFavorite != null) {
+            val layout = favoritesListState.layoutInfo
+            val delta =
+                when {
+                    favoriteFingerY < layout.viewportStartOffset + dragEdge -> -dragEdge / 5
+                    favoriteFingerY > layout.viewportEndOffset - dragEdge -> dragEdge / 5
+                    else -> 0f
+                }
+            if (delta != 0f) {
+                favoritesListState.scrollBy(delta)
+                moveFavoriteToFinger()
+            }
+            delay(16)
+        }
+    }
 
     LaunchedEffect(tab) {
         if (tab == RadioTab.SEARCH) runCatching { focusRequester.requestFocus() }
     }
 
-    LaunchedEffect(query, searchAttempt, tab) {
+    LaunchedEffect(query, searchAttempt, tab, activeFilters) {
         if (tab != RadioTab.SEARCH) return@LaunchedEffect
         val text = query.trim()
         if (text.isEmpty()) {
@@ -99,7 +192,7 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
         searchFailed = false
         delay(300)
         try {
-            results = withContext(Dispatchers.IO) { app.radio.search(text) }
+            results = withContext(Dispatchers.IO) { app.radio.search(text, activeFilters) }
         } catch (exception: CancellationException) {
             throw exception
         } catch (_: Exception) {
@@ -110,13 +203,12 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
         }
     }
 
-    LaunchedEffect(topAttempt, tab) {
+    LaunchedEffect(topAttempt, tab, activeFilters) {
         if (tab != RadioTab.DISCOVER) return@LaunchedEffect
-        if (topAttempt == 0 && app.radio.top.value.isNotEmpty()) return@LaunchedEffect
         topLoading = true
         topFailed = false
         try {
-            topFailed = app.radio.refreshTop().isEmpty()
+            app.radio.refreshTop(filters = activeFilters)
         } catch (exception: CancellationException) {
             throw exception
         } catch (_: Exception) {
@@ -148,8 +240,14 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
         favoriteFailure = if (!wasFavorite && !favorite) station else null
     }
 
+    fun applyFilters(filters: RadioFilters) {
+        showFilters = false
+        app.radio.setActiveFilters(filters)
+    }
+
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = favoritesListState,
         contentPadding = PaddingValues(bottom = LocalDockInset.current + 24.dp),
     ) {
         item(key = "header") {
@@ -158,6 +256,15 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                 Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
                 style = MaterialTheme.typography.headlineSmall,
             )
+        }
+        if (tab != RadioTab.FAVORITES) {
+            item(key = "filters") {
+                RadioFilterBar(
+                    filters = activeFilters,
+                    onOpen = { showFilters = true },
+                    onClear = { applyFilters(RadioFilters()) },
+                )
+            }
         }
         if (desktop) {
             item(key = "desktop") {
@@ -267,10 +374,87 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                     item(key = "favoritesHeader") {
                         SectionTitle(tr(R.string.radio_favorites))
                     }
-                    items(favorites, key = { "favorite:${it.uuid}" }) { station ->
-                        RadioStationRow(
+                    itemsIndexed(
+                        orderedFavorites,
+                        key = { _, station -> "favorite:${station.uuid}" },
+                    ) { index, station ->
+                        val itemKey = "favorite:${station.uuid}"
+                        val dragging = draggedFavorite == station.uuid
+                        val rowModifier =
+                            Modifier.fillMaxWidth()
+                                .zIndex(if (dragging) 1f else 0f)
+                                .graphicsLayer {
+                                    translationY =
+                                        if (dragging)
+                                            favoritesListState.layoutInfo.visibleItemsInfo
+                                                .firstOrNull { it.key == itemKey }
+                                                ?.let {
+                                                    favoriteFingerY - it.offset - it.size / 2f
+                                                } ?: 0f
+                                        else 0f
+                                }
+                                .semantics {
+                                    customActions =
+                                        listOfNotNull(
+                                            if (index > 0)
+                                                CustomAccessibilityAction(tr(R.string.move_up)) {
+                                                    moveFavoriteBy(station.uuid, -1)
+                                                    true
+                                                }
+                                            else null,
+                                            if (index < orderedFavorites.lastIndex)
+                                                CustomAccessibilityAction(tr(R.string.move_down)) {
+                                                    moveFavoriteBy(station.uuid, 1)
+                                                    true
+                                                }
+                                            else null,
+                                        )
+                                }
+                        val dragModifier =
+                            Modifier.size(48.dp)
+                                .semantics {
+                                    contentDescription =
+                                        tr(R.string.drag_track, station.name)
+                                }
+                                .pointerInput(station.uuid) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            beforeFavoriteDrag = favoriteOrder.toList()
+                                            draggedFavorite = station.uuid
+                                            favoritesListState.layoutInfo.visibleItemsInfo
+                                                .firstOrNull { it.key == itemKey }
+                                                ?.let {
+                                                    favoriteFingerY = it.offset + it.size / 2f
+                                                }
+                                            haptic.performHapticFeedback(
+                                                HapticFeedbackType.LongPress
+                                            )
+                                        },
+                                        onDrag = { change, amount ->
+                                            if (draggedFavorite == station.uuid) {
+                                                change.consume()
+                                                favoriteFingerY += amount.y
+                                                moveFavoriteToFinger()
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            if (draggedFavorite == station.uuid) {
+                                                draggedFavorite = null
+                                                persistFavoriteDrag(station.uuid)
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            if (draggedFavorite == station.uuid) {
+                                                favoriteOrder = beforeFavoriteDrag
+                                                draggedFavorite = null
+                                            }
+                                        },
+                                    )
+                                }
+                        FavoriteStationRow(
                             station = station,
-                            favorite = true,
+                            rowModifier = rowModifier,
+                            dragModifier = dragModifier,
                             playEnabled = !desktop,
                             onPlay = { play(station) },
                             onToggleFavorite = { toggleFavorite(station) },
@@ -329,11 +513,34 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                         }
                     }
                 }
-                if (recents.isEmpty() && top.isEmpty() && !topLoading && !topFailed) {
+                if (recents.isEmpty() &&
+                    top.isEmpty() &&
+                    !topLoading &&
+                    !topFailed &&
+                    activeFilters.isEmpty
+                ) {
                     item(key = "empty") { RadioEmptyState() }
+                }
+                if (!topLoading && !topFailed && top.isEmpty() && activeFilters.activeCount > 0) {
+                    item(key = "noTopMatches") {
+                        Text(
+                            tr(R.string.radio_no_results),
+                            Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
+    }
+    if (showFilters) {
+        RadioFilterDialog(
+            initial = activeFilters,
+            loadOptions = { app.radio.filterOptions() },
+            onApply = ::applyFilters,
+            onDismiss = { showFilters = false },
+        )
     }
 }
 
@@ -407,6 +614,38 @@ private fun RadioStationRow(
                 tint =
                     if (playEnabled) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FavoriteStationRow(
+    station: RadioStation,
+    rowModifier: Modifier,
+    dragModifier: Modifier,
+    playEnabled: Boolean,
+    onPlay: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onOpenHomepage: (String) -> Unit,
+) {
+    Row(rowModifier, verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) {
+            RadioStationRow(
+                station = station,
+                favorite = true,
+                playEnabled = playEnabled,
+                onPlay = onPlay,
+                onToggleFavorite = onToggleFavorite,
+                onOpenHomepage = onOpenHomepage,
+            )
+        }
+        Box(dragModifier, contentAlignment = Alignment.Center) {
+            Icon(
+                Icons.Rounded.DragHandle,
+                null,
+                Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -574,3 +813,358 @@ private fun safeArtwork(url: String): String? =
         it.startsWith("https://", ignoreCase = true) ||
             it.startsWith("data:image/", ignoreCase = true)
     }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RadioFilterBar(
+    filters: RadioFilters,
+    onOpen: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val chips =
+        buildList {
+            filters.countryCode
+                .takeIf { it.isNotBlank() }
+                ?.let { add("${tr(R.string.radio_filter_country)}: $it") }
+            filters.tag
+                .takeIf { it.isNotBlank() }
+                ?.let { add("${tr(R.string.radio_filter_genre)}: $it") }
+            filters.language
+                .takeIf { it.isNotBlank() }
+                ?.let { add("${tr(R.string.radio_filter_language)}: $it") }
+            filters.codec
+                .takeIf { it.isNotBlank() }
+                ?.let { add("${tr(R.string.radio_filter_codec)}: $it") }
+            if (filters.bitrateMin > 0) {
+                add(tr(R.string.radio_filter_bitrate_value, filters.bitrateMin))
+            }
+        }
+    FlowRow(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        FilterChip(
+            selected = filters.activeCount > 0,
+            onClick = onOpen,
+            label = {
+                Text(
+                    if (filters.activeCount > 0)
+                        tr(R.string.radio_filters_count, filters.activeCount)
+                    else tr(R.string.radio_filters)
+                )
+            },
+            leadingIcon = { Icon(Icons.Rounded.FilterList, null, Modifier.size(18.dp)) },
+        )
+        for (label in chips) {
+            FilterChip(selected = true, onClick = onOpen, label = { Text(label) })
+        }
+        if (!filters.isEmpty) {
+            TextButton(onClick = onClear) { Text(tr(R.string.clear)) }
+        }
+    }
+}
+
+private enum class RadioFilterPicker {
+    COUNTRY,
+    TAG,
+    LANGUAGE,
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RadioFilterDialog(
+    initial: RadioFilters,
+    loadOptions: suspend () -> RadioFilterOptions,
+    onApply: (RadioFilters) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember { mutableStateOf(initial) }
+    var options by remember { mutableStateOf<RadioFilterOptions?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    var picker by remember { mutableStateOf<RadioFilterPicker?>(null) }
+
+    LaunchedEffect(attempt) {
+        loading = true
+        failed = false
+        options =
+            try {
+                loadOptions()
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (_: Exception) {
+                failed = true
+                null
+            }
+        loading = false
+    }
+
+    val loaded = options
+    if (picker != null && loaded != null) {
+        val current = picker
+        val pickerOptions =
+            when (current) {
+                RadioFilterPicker.COUNTRY -> loaded.countries
+                RadioFilterPicker.TAG -> loaded.tags
+                RadioFilterPicker.LANGUAGE -> loaded.languages
+                null -> emptyList()
+            }
+        val selectedValue =
+            when (current) {
+                RadioFilterPicker.COUNTRY -> draft.countryCode
+                RadioFilterPicker.TAG -> draft.tag
+                RadioFilterPicker.LANGUAGE -> draft.language
+                null -> ""
+            }
+        RadioFilterOptionPicker(
+            title =
+                when (current) {
+                    RadioFilterPicker.COUNTRY -> tr(R.string.radio_filter_country)
+                    RadioFilterPicker.TAG -> tr(R.string.radio_filter_genre)
+                    RadioFilterPicker.LANGUAGE -> tr(R.string.radio_filter_language)
+                    null -> ""
+                },
+            options = pickerOptions,
+            selectedValue = selectedValue,
+            useCode = current == RadioFilterPicker.COUNTRY,
+            onSelect = { value ->
+                draft =
+                    when (current) {
+                        RadioFilterPicker.COUNTRY -> draft.copy(countryCode = value)
+                        RadioFilterPicker.TAG -> draft.copy(tag = value)
+                        RadioFilterPicker.LANGUAGE -> draft.copy(language = value)
+                        null -> draft
+                    }
+                picker = null
+            },
+            onDismiss = { picker = null },
+        )
+        return
+    }
+
+    val countryLabel =
+        loaded?.countries?.firstOrNull { it.code == draft.countryCode }?.name
+            ?: draft.countryCode
+    val languageLabel =
+        loaded?.languages
+            ?.firstOrNull { it.name == draft.language || it.code == draft.language }
+            ?.name
+            ?: draft.language
+
+    GlassDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr(R.string.radio_filters)) },
+        text = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                when {
+                    loading -> {
+                        Row(
+                            Modifier.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                tr(R.string.radio_filter_loading),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    failed ->
+                        RadioNotice(
+                            title = tr(R.string.radio_filter_failed),
+                            onRetry = { attempt++ },
+                        )
+                    else -> {
+                        RadioFilterValueRow(
+                            label = tr(R.string.radio_filter_country),
+                            value = countryLabel.ifBlank { tr(R.string.radio_filter_any) },
+                            onClick = { picker = RadioFilterPicker.COUNTRY },
+                        )
+                        RadioFilterValueRow(
+                            label = tr(R.string.radio_filter_genre),
+                            value = draft.tag.ifBlank { tr(R.string.radio_filter_any) },
+                            onClick = { picker = RadioFilterPicker.TAG },
+                        )
+                        RadioFilterValueRow(
+                            label = tr(R.string.radio_filter_language),
+                            value = languageLabel.ifBlank { tr(R.string.radio_filter_any) },
+                            onClick = { picker = RadioFilterPicker.LANGUAGE },
+                        )
+                    }
+                }
+                Text(
+                    tr(R.string.radio_filter_codec),
+                    Modifier.padding(top = 10.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    FilterChip(
+                        selected = draft.codec.isBlank(),
+                        onClick = { draft = draft.copy(codec = "") },
+                        label = { Text(tr(R.string.radio_filter_any)) },
+                    )
+                    for (codec in RadioFilters.CODECS) {
+                        FilterChip(
+                            selected = draft.codec.equals(codec, ignoreCase = true),
+                            onClick = {
+                                draft =
+                                    draft.copy(
+                                        codec =
+                                            if (draft.codec.equals(codec, ignoreCase = true))
+                                                ""
+                                            else codec
+                                    )
+                            },
+                            label = { Text(codec) },
+                        )
+                    }
+                }
+                Text(
+                    tr(R.string.radio_filter_bitrate),
+                    Modifier.padding(top = 10.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    FilterChip(
+                        selected = draft.bitrateMin <= 0,
+                        onClick = { draft = draft.copy(bitrateMin = 0) },
+                        label = { Text(tr(R.string.radio_filter_any)) },
+                    )
+                    for (rate in RadioFilters.BITRATES) {
+                        FilterChip(
+                            selected = draft.bitrateMin == rate,
+                            onClick = {
+                                draft =
+                                    draft.copy(
+                                        bitrateMin = if (draft.bitrateMin == rate) 0 else rate
+                                    )
+                            },
+                            label = { Text(tr(R.string.radio_filter_bitrate_value, rate)) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onApply(draft) }) {
+                Text(tr(R.string.radio_filter_apply))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { onApply(RadioFilters()) }) { Text(tr(R.string.clear)) }
+        },
+    )
+}
+
+@Composable
+private fun RadioFilterValueRow(label: String, value: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(
+            value,
+            Modifier.weight(1f, fill = false),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun RadioFilterOptionPicker(
+    title: String,
+    options: List<RadioFilterOption>,
+    selectedValue: String,
+    useCode: Boolean,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var search by remember { mutableStateOf("") }
+    val filtered =
+        remember(options, search) {
+            val needle = search.trim()
+            if (needle.isEmpty()) options
+            else
+                options.filter {
+                    it.name.contains(needle, ignoreCase = true) ||
+                        it.code.contains(needle, ignoreCase = true)
+                }
+        }
+    GlassDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                MusicSearch(
+                    value = search,
+                    onChange = { search = it },
+                    placeholder = tr(R.string.radio_filter_search),
+                )
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                    item(key = "any") {
+                        RadioFilterOptionRow(
+                            label = tr(R.string.radio_filter_any),
+                            selected = selectedValue.isBlank(),
+                            onClick = { onSelect("") },
+                        )
+                    }
+                    items(filtered, key = { "${it.code}\u0000${it.name}" }) { option ->
+                        val value = if (useCode) option.code else option.name
+                        RadioFilterOptionRow(
+                            label = option.name,
+                            selected = selectedValue == value,
+                            onClick = { onSelect(value) },
+                        )
+                    }
+                    if (filtered.isEmpty()) {
+                        item(key = "none") {
+                            Text(
+                                tr(R.string.radio_filter_no_options),
+                                Modifier.padding(16.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(tr(R.string.close)) }
+        },
+    )
+}
+
+@Composable
+private fun RadioFilterOptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        if (selected) {
+            Icon(
+                Icons.Rounded.Check,
+                null,
+                Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
