@@ -24,10 +24,15 @@ data class RadioStation(
     val sslError: Boolean,
     val clickCount: Int,
     val votes: Int,
+    /** Origin of the station: [RADIO_SOURCE_BROWSER] or [RADIO_SOURCE_CUSTOM]. */
+    val source: String = RADIO_SOURCE_BROWSER,
 ) {
     /** Android playback only accepts an HTTPS resolved stream. */
     val isHttpsPlayable: Boolean
         get() = urlResolved.trim().startsWith("https://", ignoreCase = true)
+
+    val isCustom: Boolean
+        get() = source == RADIO_SOURCE_CUSTOM || uuid.startsWith("custom:")
 
     /** Serializes with the same field names returned by the Radio Browser API. */
     fun toJson(): JSONObject =
@@ -47,6 +52,7 @@ data class RadioStation(
             .put("ssl_error", sslError)
             .put("clickcount", clickCount)
             .put("votes", votes)
+            .put("source", source)
 
     companion object {
         /** Parses an API row or a persisted snapshot; malformed rows return null. */
@@ -74,6 +80,9 @@ data class RadioStation(
                         sslError = row.flag("ssl_error"),
                         clickCount = row.number("clickcount"),
                         votes = row.number("votes"),
+                        source =
+                            row.text("source").takeIf { it.isNotEmpty() }
+                                ?: RADIO_SOURCE_BROWSER,
                     )
                 }
             } catch (_: Exception) {

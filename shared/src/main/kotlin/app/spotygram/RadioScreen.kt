@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -89,12 +90,18 @@ private data class FavoriteFailure(
     val result: RadioFavoriteResult,
 )
 
+private data class PlayFailure(
+    val station: RadioStation,
+    val result: RadioPlayResult,
+)
+
 @Composable
 fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
     val favorites by app.radio.favorites.collectAsStateWithLifecycle()
     val recents by app.radio.recents.collectAsStateWithLifecycle()
     val top by app.radio.top.collectAsStateWithLifecycle()
     val activeFilters by app.radio.activeFilters.collectAsStateWithLifecycle()
+    val health by app.radio.health.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val desktop = app.platform.isDesktop
     val favoritesById = remember(favorites) { favorites.associateBy { it.uuid } }
@@ -106,9 +113,12 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
     var topLoading by remember { mutableStateOf(false) }
     var topFailed by remember { mutableStateOf(false) }
     var topAttempt by remember { mutableIntStateOf(0) }
-    var playFailure by remember { mutableStateOf<RadioStation?>(null) }
+    var playFailure by remember { mutableStateOf<PlayFailure?>(null) }
     var favoriteFailure by remember { mutableStateOf<FavoriteFailure?>(null) }
     var showFilters by remember { mutableStateOf(false) }
+    var showAddStation by remember { mutableStateOf(false) }
+    var showImportStations by remember { mutableStateOf(false) }
+    val localFilters = remember { app.radio.localFilters() }
     val hasQuery = query.isNotBlank()
     val focusRequester = remember { FocusRequester() }
 
@@ -229,21 +239,37 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
         }
     }
 
-    fun play(station: RadioStation) {
+    fun play(station: RadioStation, forceProbe: Boolean = false) {
         if (desktop) return
         playFailure = null
         scope.launch {
-            val started =
+            val result =
                 try {
-                    app.radio.playAndRecord(station)
+                    app.radio.playAndRecordResult(
+                        station,
+                        forceProbe ||
+                            health[station.uuid]?.status == RadioHealthStatus.UNHEALTHY,
+                    )
                 } catch (exception: CancellationException) {
                     throw exception
                 } catch (_: Exception) {
-                    false
+                    RadioPlayResult.FAILED
                 }
-            if (!started) playFailure = station
+            if (result != RadioPlayResult.STARTED) playFailure = PlayFailure(station, result)
         }
     }
+
+    fun addMessage(result: RadioAddStationResult): String =
+        tr(
+            when (result.status) {
+                RadioAddStationStatus.ADDED -> R.string.radio_station_added
+                RadioAddStationStatus.EXISTS -> R.string.radio_station_exists
+                RadioAddStationStatus.INVALID -> R.string.radio_station_invalid
+                RadioAddStationStatus.HTTPS_ONLY -> R.string.radio_https_only
+                RadioAddStationStatus.LIMIT -> R.string.radio_favorite_limit
+                RadioAddStationStatus.FAILED -> R.string.radio_station_add_failed
+            }
+        )
 
     fun toggleFavorite(station: RadioStation) {
         val result = app.radio.toggleFavoriteResult(station)
@@ -267,17 +293,30 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
         contentPadding = PaddingValues(bottom = LocalDockInset.current + 24.dp),
     ) {
         item(key = "header") {
-            Text(
-                tr(R.string.radio),
-                Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
-                style = MaterialTheme.typography.headlineSmall,
-            )
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp)) {
+                Text(
+                    tr(R.string.radio),
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                if (!desktop && tab != RadioTab.SEARCH) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { showAddStation = true }) {
+                            Text(tr(R.string.radio_add_station))
+                        }
+                        TextButton(onClick = { showImportStations = true }) {
+                            Text(tr(R.string.radio_import_stations))
+                        }
+                    }
+                }
+            }
         }
         if (tab != RadioTab.FAVORITES) {
             item(key = "filters") {
                 RadioFilterBar(
                     filters = activeFilters,
+                    localFilters = localFilters.takeIf { !it.isEmpty },
                     onOpen = { showFilters = true },
+                    onLocal = { applyFilters(localFilters) },
                     onClear = { applyFilters(RadioFilters()) },
                 )
             }
@@ -287,16 +326,22 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                 RadioNotice(title = tr(R.string.radio_unsupported_desktop))
             }
         }
-        playFailure?.let { station ->
+        playFailure?.let { failure ->
             item(key = "playFailure") {
+                val (title, help) =
+                    when (failure.result) {
+                        RadioPlayResult.HTTPS_ONLY ->
+                            R.string.radio_https_only to R.string.radio_https_only_help
+                        RadioPlayResult.UNAVAILABLE ->
+                            R.string.radio_station_unavailable to
+                                R.string.radio_station_unavailable_help
+                        RadioPlayResult.STARTED,
+                        RadioPlayResult.FAILED -> R.string.radio_play_failed to null
+                    }
                 RadioNotice(
-                    title =
-                        tr(
-                            if (station.isHttpsPlayable) R.string.radio_play_failed
-                            else R.string.radio_https_only
-                        ),
-                    help = if (station.isHttpsPlayable) null else tr(R.string.radio_https_only_help),
-                    onRetry = { play(station) },
+                    title = tr(title),
+                    help = help?.let { tr(it) },
+                    onRetry = { play(failure.station, forceProbe = true) },
                     onDismiss = { playFailure = null },
                 )
             }
@@ -370,6 +415,9 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                             items(results, key = { "result:${it.uuid}" }) { station ->
                                 RadioStationRow(
                                     station = station,
+                                    health =
+                                        health[station.uuid]?.status
+                                            ?: RadioHealthStatus.UNKNOWN,
                                     favorite = favoritesById.containsKey(station.uuid),
                                     playEnabled = !desktop,
                                     onPlay = { play(station) },
@@ -471,6 +519,9 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                                 }
                         FavoriteStationRow(
                             station = station,
+                            health =
+                                health[station.uuid]?.status
+                                    ?: RadioHealthStatus.UNKNOWN,
                             rowModifier = rowModifier,
                             dragModifier = dragModifier,
                             playEnabled = !desktop,
@@ -491,6 +542,9 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                     items(recents, key = { "recent:${it.uuid}" }) { station ->
                         RadioStationRow(
                             station = station,
+                            health =
+                                health[station.uuid]?.status
+                                    ?: RadioHealthStatus.UNKNOWN,
                             favorite = favoritesById.containsKey(station.uuid),
                             playEnabled = !desktop,
                             onPlay = { play(station) },
@@ -520,6 +574,9 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                         items(top, key = { "top:${it.uuid}" }) { station ->
                             RadioStationRow(
                                 station = station,
+                                health =
+                                    health[station.uuid]?.status
+                                        ?: RadioHealthStatus.UNKNOWN,
                                 favorite = favoritesById.containsKey(station.uuid),
                                 playEnabled = !desktop,
                                 onPlay = { play(station) },
@@ -560,11 +617,206 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
             onDismiss = { showFilters = false },
         )
     }
+    if (showAddStation) {
+        RadioAddStationDialog(
+            onSubmit = { url, name, logo -> app.radio.addCustomStation(url, name, logo) },
+            onFinished = { result ->
+                showAddStation = false
+                app.notices.tryEmit(addMessage(result))
+            },
+            onDismiss = { showAddStation = false },
+        )
+    }
+    if (showImportStations) {
+        RadioImportDialog(
+            onSubmit = { text -> app.radio.importStations(text) },
+            onFinished = { result ->
+                showImportStations = false
+                app.notices.tryEmit(
+                    tr(
+                        R.string.radio_import_summary,
+                        result.added,
+                        result.skipped,
+                        result.errors,
+                    )
+                )
+            },
+            onDismiss = { showImportStations = false },
+        )
+    }
+}
+
+@Composable
+private fun RadioAddStationDialog(
+    onSubmit: suspend (url: String, name: String, logo: String) -> RadioAddStationResult,
+    onFinished: (RadioAddStationResult) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var url by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var logo by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun message(result: RadioAddStationResult): String =
+        tr(
+            when (result.status) {
+                RadioAddStationStatus.HTTPS_ONLY -> R.string.radio_https_only
+                RadioAddStationStatus.INVALID -> R.string.radio_station_invalid
+                RadioAddStationStatus.EXISTS -> R.string.radio_station_exists
+                RadioAddStationStatus.LIMIT -> R.string.radio_favorite_limit
+                RadioAddStationStatus.FAILED -> R.string.radio_station_add_failed
+                RadioAddStationStatus.ADDED -> R.string.radio_station_added
+            }
+        )
+
+    GlassDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text(tr(R.string.radio_add_station)) },
+        text = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text(tr(R.string.radio_add_station_url)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(tr(R.string.radio_add_station_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = logo,
+                    onValueChange = { logo = it },
+                    label = { Text(tr(R.string.radio_add_station_logo)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && url.isNotBlank(),
+                onClick = {
+                    busy = true
+                    error = null
+                    scope.launch {
+                        val result =
+                            try {
+                                onSubmit(url, name, logo)
+                            } catch (exception: CancellationException) {
+                                throw exception
+                            } catch (_: Exception) {
+                                RadioAddStationResult(RadioAddStationStatus.FAILED)
+                            }
+                        busy = false
+                        if (result.status == RadioAddStationStatus.ADDED) onFinished(result)
+                        else error = message(result)
+                    }
+                },
+            ) {
+                Text(
+                    tr(
+                        if (busy) R.string.radio_add_station_working
+                        else R.string.radio_add_station_confirm
+                    )
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) { Text(tr(R.string.close)) }
+        },
+    )
+}
+
+@Composable
+private fun RadioImportDialog(
+    onSubmit: suspend (text: String) -> RadioImportResult,
+    onFinished: (RadioImportResult) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    GlassDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text(tr(R.string.radio_import_stations)) },
+        text = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    tr(R.string.radio_import_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text(tr(R.string.radio_import_text)) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
+                    minLines = 6,
+                    maxLines = 10,
+                    isError = error,
+                )
+                if (error)
+                    Text(
+                        tr(R.string.radio_import_failed),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && text.isNotBlank(),
+                onClick = {
+                    busy = true
+                    error = false
+                    scope.launch {
+                        val result =
+                            try {
+                                onSubmit(text)
+                            } catch (exception: CancellationException) {
+                                throw exception
+                            } catch (_: Exception) {
+                                null
+                            }
+                        busy = false
+                        if (result == null) error = true else onFinished(result)
+                    }
+                },
+            ) {
+                Text(
+                    tr(
+                        if (busy) R.string.radio_import_working
+                        else R.string.radio_import_confirm
+                    )
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) { Text(tr(R.string.close)) }
+        },
+    )
 }
 
 @Composable
 private fun RadioStationRow(
     station: RadioStation,
+    health: RadioHealthStatus = RadioHealthStatus.UNKNOWN,
     favorite: Boolean,
     playEnabled: Boolean,
     onPlay: () -> Unit,
@@ -596,6 +848,12 @@ private fun RadioStationRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            if (health == RadioHealthStatus.UNHEALTHY)
+                Text(
+                    tr(R.string.radio_station_unavailable),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
                 )
             if (!station.isHttpsPlayable)
                 Text(
@@ -640,6 +898,7 @@ private fun RadioStationRow(
 @Composable
 private fun FavoriteStationRow(
     station: RadioStation,
+    health: RadioHealthStatus = RadioHealthStatus.UNKNOWN,
     rowModifier: Modifier,
     dragModifier: Modifier,
     playEnabled: Boolean,
@@ -651,6 +910,7 @@ private fun FavoriteStationRow(
         Box(Modifier.weight(1f)) {
             RadioStationRow(
                 station = station,
+                health = health,
                 favorite = true,
                 playEnabled = playEnabled,
                 onPlay = onPlay,
@@ -836,7 +1096,9 @@ private fun safeArtwork(url: String): String? =
 @Composable
 private fun RadioFilterBar(
     filters: RadioFilters,
+    localFilters: RadioFilters?,
     onOpen: () -> Unit,
+    onLocal: () -> Unit,
     onClear: () -> Unit,
 ) {
     val chips =
@@ -874,6 +1136,13 @@ private fun RadioFilterBar(
             },
             leadingIcon = { Icon(Icons.Rounded.FilterList, null, Modifier.size(18.dp)) },
         )
+        if (localFilters != null) {
+            FilterChip(
+                selected = filters == localFilters,
+                onClick = onLocal,
+                label = { Text(tr(R.string.radio_local)) },
+            )
+        }
         for (label in chips) {
             FilterChip(selected = true, onClick = onOpen, label = { Text(label) })
         }

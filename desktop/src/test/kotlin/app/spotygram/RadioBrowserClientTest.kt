@@ -365,6 +365,22 @@ class RadioBrowserClientTest {
     }
 
     @Test
+    fun topAndByUuidEnforceHttps() {
+        val fixture =
+            """
+            [
+              {"stationuuid":"plain","name":"Plain","url_resolved":"http://plain.example/stream",
+               "lastcheckok":1,"ssl_error":0}
+            ]
+            """
+        val top = client(FakeTransport { _, _ -> 200 to fixture }).top(10)
+        assertTrue(top.isEmpty())
+
+        val byUuid = client(FakeTransport { _, _ -> 200 to fixture }).byUuid("plain")
+        assertNull(byUuid)
+    }
+
+    @Test
     fun clickRegistrationUsesUrlEndpoint() {
         val transport = FakeTransport { _, _ -> 200 to "OK" }
         client(transport).registerClick("uuid-1")

@@ -978,4 +978,24 @@
     <string name="radio_previous_station">Estação anterior</string>
     <string name="radio_next_station">Estação seguinte</string>
     <string name="radio_open_player">Abrir leitor de rádio</string>
+    <string name="radio_local">Perto de mim</string>
+    <string name="radio_station_unavailable">Estação indisponível</string>
+    <string name="radio_station_unavailable_help">Esta estação não respondeu à verificação de estado. Tente novamente mais tarde ou escolha outra estação.</string>
+    <string name="radio_add_station">Adicionar estação</string>
+    <string name="radio_add_station_url">URL da transmissão (HTTPS)</string>
+    <string name="radio_add_station_name">Nome (opcional)</string>
+    <string name="radio_add_station_logo">URL do logótipo (opcional)</string>
+    <string name="radio_add_station_confirm">Adicionar</string>
+    <string name="radio_add_station_working">A adicionar…</string>
+    <string name="radio_station_added">Estação adicionada aos favoritos.</string>
+    <string name="radio_station_exists">Esta estação já está guardada.</string>
+    <string name="radio_station_invalid">Introduza um URL de estação HTTPS válido.</string>
+    <string name="radio_station_add_failed">Não foi possível adicionar a estação.</string>
+    <string name="radio_import_stations">Importar M3U/PLS</string>
+    <string name="radio_import_hint">Cole o texto de uma lista M3U/M3U8 ou PLS. Apenas transmissões HTTPS são adicionadas, até 200 estações.</string>
+    <string name="radio_import_text">Texto da lista</string>
+    <string name="radio_import_confirm">Importar</string>
+    <string name="radio_import_working">A importar…</string>
+    <string name="radio_import_failed">Não foi possível importar esta lista.</string>
+    <string name="radio_import_summary">%1$d adicionadas, %2$d ignoradas, %3$d erros.</string>
 </resources>

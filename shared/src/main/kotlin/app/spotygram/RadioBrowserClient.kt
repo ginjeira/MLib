@@ -181,7 +181,7 @@ class RadioBrowserClient(
     ): List<RadioStation>? {
         val clamped = limit.coerceIn(RADIO_MIN_LIMIT, RADIO_MAX_LIMIT)
         if (filters.isEmpty) {
-            return fetchStations({ base -> "$base/json/stations/topclick/$clamped" }, httpsOnly = false)
+            return fetchStations({ base -> "$base/json/stations/topclick/$clamped" }, httpsOnly = true)
         }
         return searchOrNull(
             RadioSearch(
@@ -193,7 +193,7 @@ class RadioBrowserClient(
                 order = "clickcount",
                 reverse = true,
                 limit = clamped,
-                httpsOnly = false,
+                httpsOnly = true,
             )
         )
     }
@@ -223,7 +223,7 @@ class RadioBrowserClient(
         val stations =
             fetchStations(
                 { base -> "$base/json/stations/byuuid/${encode(id)}" },
-                httpsOnly = false,
+                httpsOnly = true,
             ) ?: return null
         return stations.firstOrNull()
     }

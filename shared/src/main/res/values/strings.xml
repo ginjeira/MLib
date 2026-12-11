@@ -973,4 +973,24 @@
     <string name="radio_previous_station">Previous station</string>
     <string name="radio_next_station">Next station</string>
     <string name="radio_open_player">Open radio player</string>
+    <string name="radio_local">Near me</string>
+    <string name="radio_station_unavailable">Station unavailable</string>
+    <string name="radio_station_unavailable_help">This station did not respond to a health check. Try again later or choose another station.</string>
+    <string name="radio_add_station">Add station</string>
+    <string name="radio_add_station_url">Stream URL (HTTPS)</string>
+    <string name="radio_add_station_name">Name (optional)</string>
+    <string name="radio_add_station_logo">Logo URL (optional)</string>
+    <string name="radio_add_station_confirm">Add</string>
+    <string name="radio_add_station_working">Adding…</string>
+    <string name="radio_station_added">Station added to favourites.</string>
+    <string name="radio_station_exists">This station is already saved.</string>
+    <string name="radio_station_invalid">Enter a valid HTTPS station URL.</string>
+    <string name="radio_station_add_failed">Could not add this station.</string>
+    <string name="radio_import_stations">Import M3U/PLS</string>
+    <string name="radio_import_hint">Paste the text of an M3U/M3U8 or PLS playlist. Only HTTPS streams are added, up to 200 stations.</string>
+    <string name="radio_import_text">Playlist text</string>
+    <string name="radio_import_confirm">Import</string>
+    <string name="radio_import_working">Importing…</string>
+    <string name="radio_import_failed">Could not import this playlist.</string>
+    <string name="radio_import_summary">%1$d added, %2$d skipped, %3$d errors.</string>
 </resources>

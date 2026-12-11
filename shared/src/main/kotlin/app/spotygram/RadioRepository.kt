@@ -13,6 +13,35 @@ import kotlinx.coroutines.withContext
 /** Thrown when every Radio Browser mirror fails to answer a search. */
 class RadioSearchException : Exception("radio search failed")
 
+/** Outcome of a play request, so the UI can distinguish unavailable from HTTPS-only/failed. */
+enum class RadioPlayResult {
+    STARTED,
+    UNAVAILABLE,
+    HTTPS_ONLY,
+    FAILED,
+}
+
+enum class RadioAddStationStatus {
+    ADDED,
+    EXISTS,
+    INVALID,
+    HTTPS_ONLY,
+    LIMIT,
+    FAILED,
+}
+
+data class RadioAddStationResult(
+    val status: RadioAddStationStatus,
+    val station: RadioStation? = null,
+    val health: RadioHealth? = null,
+)
+
+data class RadioImportResult(
+    val added: Int = 0,
+    val skipped: Int = 0,
+    val errors: Int = 0,
+)
+
 /**
  * Radio favorites, recents and top stations.
  *
@@ -28,6 +57,11 @@ class RadioRepository(
     private val onLastRadio: (String) -> Unit = {},
     private val artworkLookup: RadioArtworkLookup = RadioArtworkLookup(),
     private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val probe: RadioProbe = RadioProbe(),
+    private val healthStore: RadioHealthStore = RadioHealthStore(),
+    private val customStore: RadioCustomStationStore? = null,
+    private val filterStore: RadioFilterStore? = null,
+    initialFilters: RadioFilters = RadioFilters(),
 ) {
     constructor(app: SpotygramApp) : this(
         store = RadioStore(app.getSharedPreferences(RADIO_PREFERENCES)),
@@ -35,6 +69,10 @@ class RadioRepository(
         scope = app.scope,
         playRadio = { station -> app.playRadio(station) },
         onLastRadio = { uuid -> app.recordLastRadio(uuid) },
+        healthStore = RadioHealthStore(app.getSharedPreferences(RADIO_PREFERENCES)),
+        customStore = RadioCustomStationStore(app.getSharedPreferences(RADIO_PREFERENCES)),
+        filterStore = RadioFilterStore(app.getSharedPreferences(RADIO_PREFERENCES)),
+        initialFilters = RadioFilterStore(app.getSharedPreferences(RADIO_PREFERENCES)).initialFilters(),
     )
 
     private val indexLock = Any()
@@ -46,11 +84,17 @@ class RadioRepository(
     private val _recents = MutableStateFlow(store.recents())
     val recents: StateFlow<List<RadioStation>> = _recents.asStateFlow()
 
+    private val _custom = MutableStateFlow(customStore?.stations().orEmpty())
+    val customStations: StateFlow<List<RadioStation>> = _custom.asStateFlow()
+
     private val _top = MutableStateFlow<List<RadioStation>>(emptyList())
     val top: StateFlow<List<RadioStation>> = _top.asStateFlow()
 
-    private val _activeFilters = MutableStateFlow(RadioFilters())
+    private val _activeFilters = MutableStateFlow(initialFilters)
     val activeFilters: StateFlow<RadioFilters> = _activeFilters.asStateFlow()
+
+    private val _health = MutableStateFlow(seedHealth())
+    val health: StateFlow<Map<String, RadioHealth>> = _health.asStateFlow()
 
     private val topCacheLock = Any()
     private val topCache = LinkedHashMap<String, List<RadioStation>>()
@@ -68,7 +112,15 @@ class RadioRepository(
     fun setActiveFilters(filters: RadioFilters) {
         if (_activeFilters.value == filters) return
         _activeFilters.value = filters
+        filterStore?.save(filters)
     }
+
+    /** Filters derived from the device locale for the "Near me"/"Local" shortcut. */
+    fun localFilters(): RadioFilters = RadioLocaleDefaults.from().toFilters()
+
+    fun healthStatus(station: RadioStation): RadioHealthStatus =
+        _health.value[station.uuid]?.status
+            ?: healthStore.status(station.healthKey(), station.urlResolved)
 
     /**
      * Countries, tags and languages for the filter picker. Cached in memory for
@@ -119,8 +171,10 @@ class RadioRepository(
                         limit = limit,
                     )
                 ) ?: throw RadioSearchException()
-            indexStations(stations)
-            stations
+            val ordered = orderByKnownHealth(stations)
+            indexStations(ordered)
+            publishKnownHealth(ordered)
+            ordered
         }
 
     /** Refreshes the cached top list using the active filters. */
@@ -141,20 +195,23 @@ class RadioRepository(
             if (cached != null) {
                 _top.value = cached
                 indexStations(cached)
+                publishKnownHealth(cached)
                 return@withContext cached
             }
             val stations = client.topOrNull(filters, limit) ?: throw RadioSearchException()
+            val ordered = orderByKnownHealth(stations)
             synchronized(topCacheLock) {
                 topCache.remove(key)
-                topCache[key] = stations
+                topCache[key] = ordered
                 while (topCache.size > TOP_CACHE_LIMIT) {
                     val oldest = topCache.keys.firstOrNull() ?: break
                     topCache.remove(oldest)
                 }
             }
-            _top.value = stations
-            indexStations(stations)
-            stations
+            _top.value = ordered
+            indexStations(ordered)
+            publishKnownHealth(ordered)
+            ordered
         }
 
     private fun topCacheKey(filters: RadioFilters, limit: Int): String =
@@ -173,14 +230,15 @@ class RadioRepository(
         if (id.isEmpty()) return null
         _favorites.value.firstOrNull { it.uuid == id }?.let { return it }
         _recents.value.firstOrNull { it.uuid == id }?.let { return it }
+        _custom.value.firstOrNull { it.uuid == id }?.let { return it }
         _top.value.firstOrNull { it.uuid == id }?.let { return it }
         return synchronized(indexLock) { index[id] }
     }
 
-    /** Distinct cached stations (favorites, recents, top) for the phone/AA cache. */
+    /** Distinct cached stations (favorites, recents, custom, top) for the phone/AA cache. */
     fun cachedStations(): List<RadioStation> {
         val seen = LinkedHashMap<String, RadioStation>()
-        for (station in _favorites.value + _recents.value + _top.value) {
+        for (station in _favorites.value + _recents.value + _custom.value + _top.value) {
             if (station.uuid.isNotBlank()) seen.putIfAbsent(station.uuid, station)
         }
         return seen.values.toList()
@@ -207,13 +265,66 @@ class RadioRepository(
             cachedStation(id)?.takeIf { it.isHttpsPlayable }
         }
 
-    /** Resolves and starts [station], recording it as recent only after a successful play. */
-    suspend fun playAndRecord(station: RadioStation): Boolean {
-        val resolved = resolveForPlayback(station) ?: return false
-        if (!resolved.isHttpsPlayable) return false
-        if (!playRadio(resolved)) return false
-        recordPlayed(resolved)
-        return true
+    /**
+     * Resolves [station], probes its health on IO (honouring the TTL cache), and starts it.
+     * A failed probe first re-resolves the station by UUID once, updates the cached URL and
+     * re-probes. [forceProbe] bypasses the cache for an explicit user retry.
+     */
+    suspend fun playAndRecordResult(
+        station: RadioStation,
+        forceProbe: Boolean = false,
+    ): RadioPlayResult =
+        withContext(Dispatchers.IO) {
+            val resolved =
+                resolveForPlayback(station)
+                    ?: return@withContext if (station.isHttpsPlayable) {
+                        RadioPlayResult.UNAVAILABLE
+                    } else {
+                        RadioPlayResult.HTTPS_ONLY
+                    }
+            if (!resolved.isHttpsPlayable) return@withContext RadioPlayResult.HTTPS_ONLY
+            var candidate = resolved
+            var health = checkHealth(candidate, forceProbe)
+            if (!health.isHealthy) {
+                val fresh = reResolve(resolved)
+                if (fresh != null) {
+                    candidate = fresh
+                    health = checkHealth(fresh, force = true)
+                }
+            }
+            if (!health.isHealthy) return@withContext RadioPlayResult.UNAVAILABLE
+            if (!playRadio(candidate)) return@withContext RadioPlayResult.FAILED
+            recordPlayed(candidate)
+            RadioPlayResult.STARTED
+        }
+
+    /** Boolean compatibility wrapper; see [playAndRecordResult] for the detailed outcome. */
+    suspend fun playAndRecord(station: RadioStation, forceProbe: Boolean = false): Boolean =
+        playAndRecordResult(station, forceProbe) == RadioPlayResult.STARTED
+
+    private fun checkHealth(station: RadioStation, force: Boolean): RadioHealth {
+        if (!force) {
+            healthStore.get(station.healthKey(), station.urlResolved)?.let { cached ->
+                publishHealth(station, cached)
+                return cached
+            }
+        }
+        val probed = probe.probe(station.urlResolved)
+        healthStore.record(station.healthKey(), probed)
+        publishHealth(station, probed)
+        return probed
+    }
+
+    private fun reResolve(station: RadioStation): RadioStation? {
+        if (station.isCustom) return null
+        val id = station.uuid.trim()
+        if (id.isEmpty()) return null
+        val fresh = client.byUuid(id) ?: return null
+        if (!fresh.isHttpsPlayable) return null
+        store.refresh(fresh)
+        reloadCached()
+        indexStations(listOf(fresh))
+        return fresh
     }
 
     /**
@@ -226,8 +337,10 @@ class RadioRepository(
         _recents.value = store.recents()
         indexStations(listOf(station))
         onLastRadio(station.uuid)
-        scope.launch(Dispatchers.IO) {
-            runCatching { client.registerClick(station.uuid) }
+        if (!station.isCustom) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { client.registerClick(station.uuid) }
+            }
         }
     }
 
@@ -347,13 +460,196 @@ class RadioRepository(
         if (!current && !station.isHttpsPlayable) return RadioFavoriteResult.HTTPS_ONLY
         val result = store.toggleFavoriteResult(station)
         _favorites.value = store.favorites()
-        if (result == RadioFavoriteResult.ADDED) indexStations(listOf(station))
+        if (result == RadioFavoriteResult.ADDED) {
+            indexStations(listOf(station))
+            publishKnownHealth(listOf(station))
+        }
         return result
+    }
+
+    /**
+     * Adds an HTTPS custom station, persists it, adds it to favourites and probes its health.
+     * The station is kept when the probe fails; the cached health tells the UI it is
+     * unavailable and a later play/retry re-probes it.
+     */
+    suspend fun addCustomStation(
+        url: String,
+        name: String = "",
+        logo: String = "",
+    ): RadioAddStationResult =
+        withContext(Dispatchers.IO) {
+            val raw = url.trim()
+            if (!raw.startsWith("https://", ignoreCase = true)) {
+                return@withContext RadioAddStationResult(RadioAddStationStatus.HTTPS_ONLY)
+            }
+            val station =
+                RadioCustomStationStore.build(raw, name, logo)
+                    ?: return@withContext RadioAddStationResult(RadioAddStationStatus.INVALID)
+            val custom = customStore
+                ?: return@withContext RadioAddStationResult(RadioAddStationStatus.FAILED)
+            if (_custom.value.any { it.uuid == station.uuid } ||
+                store.isFavorite(station.uuid)
+            ) {
+                return@withContext RadioAddStationResult(
+                    RadioAddStationStatus.EXISTS,
+                    station,
+                    checkHealth(station, force = false),
+                )
+            }
+            if (store.favorites().size >= RadioStore.FAVORITES_CAP) {
+                return@withContext RadioAddStationResult(RadioAddStationStatus.LIMIT)
+            }
+            if (!custom.add(station)) {
+                return@withContext RadioAddStationResult(RadioAddStationStatus.FAILED)
+            }
+            if (store.toggleFavoriteResult(station) != RadioFavoriteResult.ADDED) {
+                custom.remove(station.uuid)
+                return@withContext RadioAddStationResult(RadioAddStationStatus.FAILED)
+            }
+            _custom.value = custom.stations()
+            _favorites.value = store.favorites()
+            indexStations(listOf(station))
+            val health = checkHealth(station, force = true)
+            RadioAddStationResult(RadioAddStationStatus.ADDED, station, health)
+        }
+
+    /** Removes a custom station and its favourite entry. */
+    fun removeCustomStation(uuid: String): Boolean {
+        val id = uuid.trim()
+        if (id.isEmpty()) return false
+        val station =
+            _custom.value.firstOrNull { it.uuid == id }
+                ?: customStore?.station(id)
+                ?: store.favorites().firstOrNull { it.uuid == id }
+                ?: return false
+        val removedCustom = customStore?.remove(id) ?: false
+        val removedFavorite =
+            if (store.isFavorite(id)) {
+                store.toggleFavoriteResult(station) != RadioFavoriteResult.ADDED
+            } else {
+                false
+            }
+        if (removedCustom) _custom.value = customStore?.stations().orEmpty()
+        if (removedFavorite) _favorites.value = store.favorites()
+        synchronized(indexLock) { index.remove(id) }
+        return removedCustom || removedFavorite
+    }
+
+    /** Edits a custom station; changing the URL yields a new stable id. */
+    suspend fun updateCustomStation(
+        uuid: String,
+        url: String,
+        name: String = "",
+        logo: String = "",
+    ): RadioAddStationResult =
+        withContext(Dispatchers.IO) {
+            val id = uuid.trim()
+            val current = customStore?.station(id)
+                ?: return@withContext RadioAddStationResult(RadioAddStationStatus.INVALID)
+            val raw = url.trim()
+            if (!raw.startsWith("https://", ignoreCase = true)) {
+                return@withContext RadioAddStationResult(RadioAddStationStatus.HTTPS_ONLY)
+            }
+            val station =
+                RadioCustomStationStore.build(
+                    raw,
+                    name.trim().ifBlank { current.name },
+                    logo.trim().ifBlank { current.favicon },
+                ) ?: return@withContext RadioAddStationResult(RadioAddStationStatus.INVALID)
+            if (station.uuid == current.uuid) {
+                if (!customStore.update(station)) {
+                    return@withContext RadioAddStationResult(RadioAddStationStatus.FAILED)
+                }
+                _custom.value = customStore.stations()
+                store.refresh(station)
+                _favorites.value = store.favorites()
+                indexStations(listOf(station))
+                val health = checkHealth(station, force = true)
+                return@withContext RadioAddStationResult(
+                    RadioAddStationStatus.ADDED,
+                    station,
+                    health,
+                )
+            }
+            if (customStore.station(station.uuid) != null) {
+                return@withContext RadioAddStationResult(
+                    RadioAddStationStatus.EXISTS,
+                    station,
+                    checkHealth(station, force = false),
+                )
+            }
+            removeCustomStation(current.uuid)
+            addCustomStation(station.urlResolved, station.name, station.favicon)
+        }
+
+    /** Parses pasted M3U/PLS text and adds each HTTPS entry as a custom station. */
+    suspend fun importStations(text: String): RadioImportResult =
+        withContext(Dispatchers.IO) {
+            val parsed = parseRadioPlaylist(text)
+            var added = 0
+            var skipped = parsed.skipped
+            var failed = 0
+            for (entry in parsed.entries) {
+                when (addCustomStation(entry.url, entry.name).status) {
+                    RadioAddStationStatus.ADDED -> added += 1
+                    RadioAddStationStatus.EXISTS -> skipped += 1
+                    RadioAddStationStatus.INVALID,
+                    RadioAddStationStatus.HTTPS_ONLY -> skipped += 1
+                    RadioAddStationStatus.LIMIT -> failed += 1
+                    RadioAddStationStatus.FAILED -> failed += 1
+                }
+            }
+            RadioImportResult(added = added, skipped = skipped, errors = parsed.errors + failed)
+        }
+
+    private fun seedHealth(): Map<String, RadioHealth> {
+        val result = LinkedHashMap<String, RadioHealth>()
+        for (station in _favorites.value + _recents.value + _custom.value) {
+            val health = healthStore.get(station.healthKey(), station.urlResolved) ?: continue
+            result[station.uuid] = health
+        }
+        return result
+    }
+
+    private fun publishHealth(station: RadioStation, health: RadioHealth) {
+        _health.value = LinkedHashMap(_health.value).apply { put(station.uuid, health) }
+    }
+
+    private fun publishKnownHealth(stations: List<RadioStation>) {
+        if (stations.isEmpty()) return
+        val updated = LinkedHashMap(_health.value)
+        var changed = false
+        for (station in stations) {
+            val health = healthStore.get(station.healthKey(), station.urlResolved) ?: continue
+            if (updated[station.uuid] != health) {
+                updated[station.uuid] = health
+                changed = true
+            }
+        }
+        if (changed) _health.value = updated
+    }
+
+    /** Keeps known-unavailable stations last without probing anything at browse time. */
+    private fun orderByKnownHealth(stations: List<RadioStation>): List<RadioStation> {
+        if (stations.size <= 1) return stations
+        return stations.sortedWith(
+            compareBy<RadioStation> {
+                val status =
+                    _health.value[it.uuid]?.status
+                        ?: healthStore.status(it.healthKey(), it.urlResolved)
+                when (status) {
+                    RadioHealthStatus.HEALTHY -> 0
+                    RadioHealthStatus.UNHEALTHY -> 2
+                    else -> 1
+                }
+            }
+        )
     }
 
     private fun cachedStation(uuid: String): RadioStation? {
         _favorites.value.firstOrNull { it.uuid == uuid }?.let { return it }
         _recents.value.firstOrNull { it.uuid == uuid }?.let { return it }
+        _custom.value.firstOrNull { it.uuid == uuid }?.let { return it }
         _top.value.firstOrNull { it.uuid == uuid }?.let { return it }
         return synchronized(indexLock) { index[uuid] }
     }

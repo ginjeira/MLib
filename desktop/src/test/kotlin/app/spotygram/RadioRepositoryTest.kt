@@ -301,6 +301,148 @@ class RadioRepositoryTest {
         assertEquals(listOf("b", "c", "a"), repository.favorites.value.map { it.uuid })
     }
 
+    @Test
+    fun unhealthyProbeReturnsUnavailableWithoutPlaying() = runBlocking {
+        val transport = RoutingTransport(byUuid = { 200 to "[]" })
+        val played = mutableListOf<RadioStation>()
+        val repository =
+            repository(
+                transport,
+                played,
+                probe = healthyProbe { RadioProbeResponse(503, "text/html") },
+            )
+
+        assertEquals(
+            RadioPlayResult.UNAVAILABLE,
+            repository.playAndRecordResult(station("u1", https)),
+        )
+        assertTrue(played.isEmpty())
+    }
+
+    @Test
+    fun failedProbeReResolvesOnceAndPlaysFreshUrl() = runBlocking {
+        val freshUrl = "https://stream.example/fresh"
+        val transport =
+            RoutingTransport(byUuid = { 200 to arrayOf(stationJson("u1", freshUrl)) })
+        val played = mutableListOf<RadioStation>()
+        val urls = mutableListOf<String>()
+        val repository =
+            repository(
+                transport,
+                played,
+                probe =
+                    healthyProbe { url ->
+                        urls += url
+                        if (url.contains("stale")) RadioProbeResponse(404, "text/html")
+                        else RadioProbeResponse(200, "audio/mpeg")
+                    },
+            )
+
+        assertEquals(
+            RadioPlayResult.STARTED,
+            repository.playAndRecordResult(station("u1", "https://stale.example/live")),
+        )
+        assertEquals(listOf(freshUrl), played.map { it.urlResolved })
+        assertEquals(2, urls.size)
+        assertEquals(1, transport.urls.count { "/json/stations/byuuid/" in it })
+    }
+
+    @Test
+    fun cachedHealthAvoidsRepeatedProbe() = runBlocking {
+        var probes = 0
+        val repository =
+            repository(
+                RoutingTransport(),
+                probe =
+                    healthyProbe {
+                        probes += 1
+                        RadioProbeResponse(200, "audio/mpeg")
+                    },
+            )
+
+        assertTrue(repository.playAndRecord(station("u1", https)))
+        assertTrue(repository.playAndRecord(station("u1", https)))
+        assertEquals(1, probes)
+    }
+
+    @Test
+    fun customStationIsPersistedFavoritedAndProbed() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val custom = RadioCustomStationStore(prefs)
+        val repository =
+            repository(
+                RoutingTransport(),
+                store = store,
+                customStore = custom,
+            )
+
+        val result =
+            repository.addCustomStation(
+                "https://Example.com:443/live?x=1#fragment",
+                name = "",
+            )
+
+        assertEquals(RadioAddStationStatus.ADDED, result.status)
+        val added = result.station!!
+        assertTrue(added.uuid.startsWith("custom:"))
+        assertEquals("example.com", added.name)
+        assertEquals("custom", added.source)
+        assertEquals(1, custom.stations().size)
+        assertEquals(listOf(added.uuid), repository.favorites.value.map { it.uuid })
+        assertEquals(
+            RadioHealthStatus.HEALTHY,
+            repository.health.value[added.uuid]?.status,
+        )
+
+        assertEquals(
+            RadioAddStationStatus.EXISTS,
+            repository.addCustomStation(added.urlResolved).status,
+        )
+        assertEquals(1, repository.favorites.value.size)
+    }
+
+    @Test
+    fun importStationsAddsHttpsEntriesAndReportsSkips() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val custom = RadioCustomStationStore(prefs)
+        val repository = repository(RoutingTransport(), store = store, customStore = custom)
+
+        val result =
+            repository.importStations(
+                """
+                #EXTM3U
+                #EXTINF:-1,One
+                https://one.example/live
+                #EXTINF:-1,Plain
+                http://plain.example/live
+                #EXTINF:-1,Two
+                https://two.example/live
+                """.trimIndent()
+            )
+
+        assertEquals(2, result.added)
+        assertEquals(1, result.skipped)
+        assertEquals(0, result.errors)
+        assertEquals(2, custom.stations().size)
+        assertEquals(2, repository.favorites.value.size)
+    }
+
+    @Test
+    fun removeCustomStationRemovesFavoriteAndStoreEntry() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val custom = RadioCustomStationStore(prefs)
+        val repository = repository(RoutingTransport(), store = store, customStore = custom)
+        val added = repository.addCustomStation(https).station!!
+
+        assertTrue(repository.removeCustomStation(added.uuid))
+        assertTrue(repository.favorites.value.isEmpty())
+        assertTrue(custom.stations().isEmpty())
+        assertFalse(repository.removeCustomStation(added.uuid))
+    }
+
     private fun repository(
         transport: RadioBrowserTransport,
         played: MutableList<RadioStation> = mutableListOf(),
@@ -308,6 +450,9 @@ class RadioRepositoryTest {
         store: RadioStore = RadioStore(RepoPreferences()),
         onLastRadio: (String) -> Unit = {},
         nowMillis: () -> Long = System::currentTimeMillis,
+        probe: RadioProbe = healthyProbe(),
+        healthStore: RadioHealthStore = RadioHealthStore(nowMillis = nowMillis),
+        customStore: RadioCustomStationStore? = null,
     ): RadioRepository =
         RadioRepository(
             store = store,
@@ -326,6 +471,21 @@ class RadioRepositoryTest {
             },
             onLastRadio = onLastRadio,
             nowMillis = nowMillis,
+            probe = probe,
+            healthStore = healthStore,
+            customStore = customStore,
+        )
+
+    private fun healthyProbe(
+        response: (String) -> RadioProbeResponse = {
+            RadioProbeResponse(200, "audio/mpeg")
+        },
+    ): RadioProbe =
+        RadioProbe(
+            object : RadioProbeTransport {
+                override fun execute(request: RadioProbeRequest): RadioProbeResponse =
+                    response(request.url)
+            }
         )
 
     private fun station(uuid: String, url: String) =
