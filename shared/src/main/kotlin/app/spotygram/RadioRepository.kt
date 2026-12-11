@@ -26,6 +26,8 @@ class RadioRepository(
     private val scope: CoroutineScope,
     private val playRadio: (RadioStation) -> Boolean,
     private val onLastRadio: (String) -> Unit = {},
+    private val artworkLookup: RadioArtworkLookup = RadioArtworkLookup(),
+    private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
     constructor(app: SpotygramApp) : this(
         store = RadioStore(app.getSharedPreferences(RADIO_PREFERENCES)),
@@ -46,6 +48,10 @@ class RadioRepository(
 
     private val _top = MutableStateFlow<List<RadioStation>>(emptyList())
     val top: StateFlow<List<RadioStation>> = _top.asStateFlow()
+
+    private val _nowPlaying = MutableStateFlow(RadioNowPlaying())
+    val nowPlaying: StateFlow<RadioNowPlaying> = _nowPlaying.asStateFlow()
+    private var artworkJob: Job? = null
 
     /** Searches the Radio Browser API; results are indexed for [station]. */
     suspend fun search(query: String, limit: Int = 50): List<RadioStation> =
@@ -128,6 +134,98 @@ class RadioRepository(
         scope.launch(Dispatchers.IO) {
             runCatching { client.registerClick(station.uuid) }
         }
+    }
+
+    /**
+     * Starts a fresh now-playing session for [stationUuid]. A different station replaces the
+     * current song/artwork; the same station keeps an already received ICY title so duplicate
+     * playlist transitions do not flicker the metadata.
+     */
+    fun beginNowPlaying(
+        stationUuid: String,
+        stationName: String,
+        artworkUri: String = "",
+    ) {
+        val id = stationUuid.trim()
+        if (id.isEmpty()) return
+        val name = stationName.trim().take(200)
+        val artwork = normalizedRadioArtwork(artworkUri)
+        val current = _nowPlaying.value
+        if (current.stationUuid == id) {
+            if (current.stationName == name && current.artworkUri == artwork) return
+            _nowPlaying.value =
+                current.copy(
+                    stationName = name.ifBlank { current.stationName },
+                    artworkUri = current.artworkUri.ifBlank { artwork },
+                    updatedAt = nowMillis(),
+                )
+            return
+        }
+        artworkJob?.cancel()
+        artworkJob = null
+        _nowPlaying.value =
+            RadioNowPlaying(
+                stationUuid = id,
+                stationName = name,
+                artworkUri = artwork,
+                updatedAt = nowMillis(),
+            )
+    }
+
+    /**
+     * Applies an ICY `StreamTitle` to the active station. The station favicon is used until a
+     * provider cover arrives, and the cover lookup runs off the caller/UI thread.
+     */
+    fun updateNowPlayingTitle(rawTitle: String, stationUuid: String? = null) {
+        val current = _nowPlaying.value
+        if (current.stationUuid.isEmpty()) return
+        val expected = stationUuid?.trim().orEmpty()
+        if (expected.isNotEmpty() && expected != current.stationUuid) return
+        val parsed = parseIcyNowPlaying(rawTitle) ?: return
+        if (current.songTitle == parsed.title && current.artist == parsed.artist) return
+        val fallback = normalizedRadioArtwork(station(current.stationUuid)?.favicon)
+        _nowPlaying.value =
+            current.copy(
+                songTitle = parsed.title,
+                artist = parsed.artist,
+                artworkUri = fallback,
+                updatedAt = nowMillis(),
+            )
+        scheduleArtwork(current.stationUuid, parsed.artist, parsed.title)
+    }
+
+    /** Clears the now-playing song/artwork when external radio stops or music takes over. */
+    fun clearNowPlaying() {
+        if (_nowPlaying.value == RadioNowPlaying()) return
+        artworkJob?.cancel()
+        artworkJob = null
+        _nowPlaying.value = RadioNowPlaying()
+    }
+
+    private fun scheduleArtwork(stationUuid: String, artist: String, title: String) {
+        val key = radioArtworkKey(artist, title)
+        if (key.isEmpty()) return
+        artworkJob?.cancel()
+        artworkJob =
+            scope.launch {
+                val artwork =
+                    try {
+                        withContext(Dispatchers.IO) { artworkLookup.lookup(artist, title) }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                val resolved = normalizedRadioArtwork(artwork)
+                if (resolved.isEmpty()) return@launch
+                val current = _nowPlaying.value
+                if (current.stationUuid == stationUuid &&
+                    radioArtworkKey(current.artist, current.songTitle) == key
+                ) {
+                    _nowPlaying.value =
+                        current.copy(artworkUri = resolved, updatedAt = nowMillis())
+                }
+            }
     }
 
     /** Suspend alias for callers that already run in a coroutine. */

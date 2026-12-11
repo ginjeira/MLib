@@ -88,6 +88,7 @@ fun SpotygramUI(
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
     val radioFavorites by app.radio.favorites.collectAsStateWithLifecycle()
     val radioRecents by app.radio.recents.collectAsStateWithLifecycle()
+    val radioNowPlaying by app.radio.nowPlaying.collectAsStateWithLifecycle()
     val externalItem = player?.takeIf { it.isExternalMode() }?.currentMediaItem
     val externalStation =
         remember(externalItem, radioFavorites, radioRecents) {
@@ -674,6 +675,7 @@ fun SpotygramUI(
                             app,
                             externalItem,
                             externalStation,
+                            radioNowPlaying,
                             playing,
                             player,
                             onBack = { fullPlayer = false },
@@ -731,6 +733,7 @@ fun SpotygramUI(
                                                 RadioMiniPlayer(
                                                     item = externalItem,
                                                     station = externalStation,
+                                                    nowPlaying = radioNowPlaying,
                                                     favorites = radioFavorites,
                                                     playing = playing.playing,
                                                     loading = playing.loading,

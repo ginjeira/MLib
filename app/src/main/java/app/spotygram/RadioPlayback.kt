@@ -12,6 +12,13 @@ private const val MAX_EXTERNAL_ARTWORK_URI_CHARS = 4 * 1024
 internal fun MediaItem.isExternalStreamItem(): Boolean =
     isExternalStreamUri(localConfiguration?.uri?.toString())
 
+/** Stable Radio Browser UUID carried by a radio media item, or null for music/external items. */
+internal fun MediaItem.radioStationUuid(): String? =
+    mediaId
+        .takeIf { it.startsWith(AutoLibrary.RADIO_PREFIX) }
+        ?.removePrefix(AutoLibrary.RADIO_PREFIX)
+        ?.takeIf { it.isNotBlank() }
+
 /**
  * Builds the session MediaItem for an external radio stream. The URI is the stream URL, the
  * media id never resolves through the Track catalogue, and HLS gets an explicit MIME type so
@@ -64,7 +71,7 @@ internal fun MediaItem.asExternalStreamItem(): MediaItem {
     )
 }
 
-private fun safeExternalArtworkUri(value: String?): Uri? {
+internal fun safeExternalArtworkUri(value: String?): Uri? {
     val url = value?.trim().orEmpty()
     if (url.isEmpty() || url.length > MAX_EXTERNAL_ARTWORK_URI_CHARS) return null
     return when {

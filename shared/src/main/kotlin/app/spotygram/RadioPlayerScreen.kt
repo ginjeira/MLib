@@ -39,6 +39,7 @@ internal fun favoritePosition(favorites: List<RadioStation>, uuid: String?): Int
 internal fun RadioMiniPlayer(
     item: MediaItem,
     station: RadioStation?,
+    nowPlaying: RadioNowPlaying,
     favorites: List<RadioStation>,
     playing: Boolean,
     loading: Boolean,
@@ -47,6 +48,16 @@ internal fun RadioMiniPlayer(
     onFavorite: (RadioStation) -> Unit,
 ) {
     val narrow = LocalConfiguration.current.screenWidthDp < 360
+    val stationId = station?.uuid ?: radioStationId(item)
+    val activeNow = nowPlaying.takeIf { it.stationUuid.isBlank() || it.stationUuid == stationId }
+    val song = activeNow?.songTitle.orEmpty()
+    val artist = activeNow?.artist.orEmpty()
+    val stationName = station?.name?.takeIf { it.isNotBlank() } ?: item.title.ifBlank { tr(R.string.radio) }
+    val title = song.ifBlank { stationName }
+    val artwork =
+        activeNow?.artworkUri?.takeIf { it.isNotBlank() }
+            ?: station?.favicon
+            ?: item.artwork
     val position = favoritePosition(favorites, station?.uuid ?: radioStationId(item))
     val previous = favorites.getOrNull(position - 1).takeIf { position > 0 }
     val next = favorites.getOrNull(position + 1).takeIf { position >= 0 }
@@ -68,13 +79,12 @@ internal fun RadioMiniPlayer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             StationArtwork(
-                station?.favicon ?: item.artwork,
+                artwork,
                 if (narrow) 36.dp else 44.dp,
             )
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 Text(
-                    station?.name?.takeIf { it.isNotBlank() }
-                        ?: item.title.ifBlank { tr(R.string.radio) },
+                    title,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium,
@@ -83,6 +93,16 @@ internal fun RadioMiniPlayer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (artist.isNotBlank()) {
+                        Text(
+                            artist,
+                            Modifier.weight(1f, fill = false),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     LiveBadge()
                 }
             }
@@ -128,6 +148,7 @@ internal fun RadioPlayerScreen(
     app: SpotygramApp,
     item: MediaItem,
     station: RadioStation?,
+    nowPlaying: RadioNowPlaying,
     state: Playing,
     player: Player?,
     onBack: () -> Unit,
@@ -136,6 +157,9 @@ internal fun RadioPlayerScreen(
     val scope = rememberCoroutineScope()
     val largeText = LocalConfiguration.current.fontScale > 1.2f
     val currentUuid = station?.uuid ?: radioStationId(item)
+    val activeNow = nowPlaying.takeIf { it.stationUuid.isBlank() || it.stationUuid == currentUuid }
+    val song = activeNow?.songTitle.orEmpty()
+    val nowArtist = activeNow?.artist.orEmpty()
     val position = favoritePosition(favorites, currentUuid)
     val previous = favorites.getOrNull(position - 1).takeIf { position > 0 }
     val next = favorites.getOrNull(position + 1).takeIf { position >= 0 }
@@ -154,6 +178,14 @@ internal fun RadioPlayerScreen(
         station?.let(::stationSubtitle)?.takeIf { it.isNotBlank() }
             ?: item.artist.takeIf { it.isNotBlank() }
             ?: tr(R.string.radio_live)
+    val displayTitle = song.ifBlank { stationName }
+    val displaySubtitle =
+        if (song.isBlank()) subtitle
+        else nowArtist.ifBlank { stationName }
+    val artwork =
+        activeNow?.artworkUri?.takeIf { it.isNotBlank() }
+            ?: station?.favicon
+            ?: item.artwork
 
     fun play(target: RadioStation) {
         scope.launch {
@@ -179,7 +211,7 @@ internal fun RadioPlayerScreen(
     val details: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                stationName,
+                displayTitle,
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.headlineMedium,
                 maxLines = 2,
@@ -189,7 +221,7 @@ internal fun RadioPlayerScreen(
             LiveBadge()
         }
         Text(
-            subtitle,
+            displaySubtitle,
             Modifier.padding(top = 6.dp),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -290,7 +322,6 @@ internal fun RadioPlayerScreen(
                     ),
                 300.dp,
             )
-        val artwork = station?.favicon ?: item.artwork
         val ambientSize = (maxWidth * 1.4f).coerceAtLeast(240.dp)
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             StationArtwork(

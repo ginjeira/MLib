@@ -161,6 +161,8 @@ class SpotygramApp(val platform: Platform) {
     val sharing by lazy { Sharing(this) }
     val acquisition by lazy { MusicAcquisition(this) }
     val radio by lazy { RadioRepository(this) }
+    val radioNowPlaying: StateFlow<RadioNowPlaying>
+        get() = radio.nowPlaying
     var suppressCloudWrites = false
     val playbackMode =
         MutableStateFlow(
@@ -421,16 +423,20 @@ class SpotygramApp(val platform: Platform) {
     }
 
     /** Starts a Radio Browser station without replacing the saved Track queue. */
-    fun playRadio(station: RadioStation): Boolean =
-        playExternal(
-            uri = station.urlResolved,
-            title = station.name,
-            artist = station.tags.ifBlank { null },
-            artworkUri = station.favicon.ifBlank { null },
-            mimeType = if (station.hls) EXTERNAL_HLS_MIME_TYPE else null,
-            isLive = true,
-            mediaId = "radio:${station.uuid}",
-        )
+    fun playRadio(station: RadioStation): Boolean {
+        val started =
+            playExternal(
+                uri = station.urlResolved,
+                title = station.name,
+                artist = station.tags.ifBlank { null },
+                artworkUri = station.favicon.ifBlank { null },
+                mimeType = if (station.hls) EXTERNAL_HLS_MIME_TYPE else null,
+                isLive = true,
+                mediaId = "radio:${station.uuid}",
+            )
+        if (started) radio.beginNowPlaying(station.uuid, station.name, station.favicon)
+        return started
+    }
 
     /**
      * Entry point for external HTTP/HLS playback (future radio UI/Android Auto). The saved

@@ -6,12 +6,14 @@ import android.net.Uri
 import android.os.Process
 import androidx.media3.common.C
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Metadata
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.metadata.icy.IcyInfo
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
@@ -35,9 +37,11 @@ import kotlinx.coroutines.flow.combine
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackService : MediaLibraryService() {
     private lateinit var session: MediaLibrarySession
+    private lateinit var sessionPlayer: RadioSessionPlayer
     private lateinit var queue: PlaybackQueue
     private var libraryObserver: Job? = null
     private var radioObserver: Job? = null
+    private var nowPlayingObserver: Job? = null
     private var browseTracks: List<String> = emptyList()
     private val app get() = (application as AndroidApplication).model
 
@@ -92,6 +96,14 @@ class PlaybackService : MediaLibraryService() {
         // the audible track. If composite initialization fails, playback falls back to a normal
         // single engine with no crossfade and no fade.
         val player: Player = buildCrossfadePlayer() ?: buildEngine(handleAudioFocus = true)
+        sessionPlayer =
+            RadioSessionPlayer(
+                player = player,
+                nowPlaying = { app.radio.nowPlaying.value },
+                station = { uuid -> app.radio.station(uuid) },
+                onStopped = { app.radio.clearNowPlaying() },
+            )
+        observeRadioPlayer(player)
 
         val callback = object : MediaLibrarySession.Callback {
             override fun onConnect(
@@ -299,7 +311,7 @@ class PlaybackService : MediaLibraryService() {
                 )
         }
 
-        session = MediaLibrarySession.Builder(this, player, callback)
+        session = MediaLibrarySession.Builder(this, sessionPlayer, callback)
             .setId("MLibMediaLibrary")
             .setSessionActivity(
                 PendingIntent.getActivity(
@@ -369,6 +381,63 @@ class PlaybackService : MediaLibraryService() {
                 ).forEach { session.notifyChildrenChanged(it, Int.MAX_VALUE, null) }
             }
         }
+
+        nowPlayingObserver = app.scope.launch {
+            app.radio.nowPlaying.collect { sessionPlayer.refresh() }
+        }
+    }
+
+    /**
+     * Tracks the external radio item on the real playback engine. The stream itself is owned
+     * by CrossfadePlayer/ExoPlayer; this listener only mirrors ICY metadata and station
+     * transitions into [RadioRepository.nowPlaying] for the phone UI and the session wrapper.
+     */
+    private fun observeRadioPlayer(player: Player) {
+        player.addListener(
+            object : Player.Listener {
+                override fun onMediaItemTransition(
+                    item: androidx.media3.common.MediaItem?,
+                    reason: Int,
+                ) {
+                    beginRadioItem(item)
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isPlaying) beginRadioItem(player.currentMediaItem)
+                }
+
+                override fun onMetadata(metadata: Metadata) {
+                    val item = player.currentMediaItem ?: return
+                    val uuid = item.radioStationUuid() ?: return
+                    if (!item.isExternalStreamItem()) return
+                    for (index in 0 until metadata.length()) {
+                        val entry = metadata.get(index)
+                        if (entry is IcyInfo) {
+                            entry.title
+                                ?.takeIf(String::isNotBlank)
+                                ?.let { app.radio.updateNowPlayingTitle(it, uuid) }
+                            return
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private fun beginRadioItem(item: androidx.media3.common.MediaItem?) {
+        val uuid = item?.radioStationUuid()
+        if (uuid == null || item.isExternalStreamItem().not()) {
+            app.radio.clearNowPlaying()
+            return
+        }
+        if (app.radio.nowPlaying.value.stationUuid == uuid) return
+        val station = app.radio.station(uuid)
+        app.radio.beginNowPlaying(
+            stationUuid = uuid,
+            stationName = station?.name ?: item.mediaMetadata.title?.toString().orEmpty(),
+            artworkUri =
+                station?.favicon ?: item.mediaMetadata.artworkUri?.toString().orEmpty(),
+        )
     }
 
     /** Builds the dual-engine composite, retrying transient failures once. */
@@ -432,6 +501,9 @@ class PlaybackService : MediaLibraryService() {
                 .setConnectTimeoutMs(8_000)
                 .setReadTimeoutMs(15_000)
                 .setAllowCrossProtocolRedirects(true)
+                // ProgressiveMediaSource already requests this per DataSpec; setting it on the
+                // HTTP factory keeps the ICY handshake explicit for routed radio streams.
+                .setDefaultRequestProperties(mapOf("Icy-MetaData" to "1"))
         return ExoPlayer.Builder(this)
             .setLoadControl(DefaultLoadControl.Builder()
                 .setBufferDurationsMs(15000, 30000, 1000, 2000).build())
@@ -658,6 +730,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         libraryObserver?.cancel()
         radioObserver?.cancel()
+        nowPlayingObserver?.cancel()
         session.release()
         queue.close()
         app.crossfadeState.value = CrossfadeUiState.IDLE
