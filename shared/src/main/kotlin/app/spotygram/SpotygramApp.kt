@@ -158,6 +158,7 @@ class SpotygramApp(val platform: Platform) {
     val profiles by lazy { Profiles(this) }
     val sharing by lazy { Sharing(this) }
     val acquisition by lazy { MusicAcquisition(this) }
+    val radio by lazy { RadioRepository(this) }
     var suppressCloudWrites = false
     val playbackMode =
         MutableStateFlow(
@@ -383,6 +384,7 @@ class SpotygramApp(val platform: Platform) {
             artworkUri = station.favicon.ifBlank { null },
             mimeType = if (station.hls) EXTERNAL_HLS_MIME_TYPE else null,
             isLive = true,
+            mediaId = "radio:${station.uuid}",
         )
 
     /**
@@ -396,10 +398,12 @@ class SpotygramApp(val platform: Platform) {
         artworkUri: String? = null,
         mimeType: String? = null,
         isLive: Boolean = true,
+        mediaId: String? = null,
     ): Boolean {
         if (!isExternalStreamUri(uri)) return false
         playback?.savePosition()
-        return player?.playExternal(uri, title, artist, artworkUri, mimeType, isLive) ?: false
+        return player?.playExternal(uri, title, artist, artworkUri, mimeType, isLive, mediaId)
+            ?: false
     }
 
     fun equalizerCurve(): EqualizerCurve =

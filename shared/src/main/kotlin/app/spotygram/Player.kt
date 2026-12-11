@@ -79,6 +79,7 @@ interface Player {
         artworkUri: String?,
         mimeType: String?,
         isLive: Boolean,
+        mediaId: String? = null,
     ): Boolean = false
     /** True while an external stream owns the engine instead of the Track queue. */
     fun isExternalMode(): Boolean = false

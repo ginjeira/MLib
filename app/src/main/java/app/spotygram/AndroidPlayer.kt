@@ -63,10 +63,12 @@ class AndroidPlayer(
         artworkUri: String?,
         mimeType: String?,
         isLive: Boolean,
+        mediaId: String?,
     ): Boolean {
         if (released || !isExternalStreamUri(uri)) return false
         return runCatching {
-            val item = radioNativeMediaItem(uri, title, artist, artworkUri, mimeType, isLive)
+            val item =
+                radioNativeMediaItem(uri, title, artist, artworkUri, mimeType, isLive, mediaId)
             native.setMediaItems(listOf(item))
             native.prepare()
             native.play()

@@ -1,0 +1,230 @@
+package app.spotygram
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RadioRepositoryTest {
+    private val https = "https://stream.example/live"
+    private val otherHttps = "https://stream.example/other"
+
+    @Test
+    fun searchAndTopReturnAndIndexStations() = runBlocking {
+        val transport =
+            RoutingTransport(
+                search = { 200 to arrayOf(stationJson("u1", https)) },
+                top = { 200 to arrayOf(stationJson("u2", otherHttps)) },
+            )
+        val repository = repository(transport)
+
+        val results = repository.search("jazz", 10)
+        assertEquals(listOf("u1"), results.map { it.uuid })
+        assertEquals("Station u1", repository.station("u1")?.name)
+
+        val top = repository.refreshTop(5)
+        assertEquals(listOf("u2"), top.map { it.uuid })
+        assertEquals(listOf("u2"), repository.top.value.map { it.uuid })
+        assertEquals("Station u2", repository.station("u2")?.name)
+        assertTrue(transport.urls.any { "/json/stations/search?" in it })
+        assertTrue(transport.urls.any { it.endsWith("/json/stations/topclick/5") })
+    }
+
+    @Test
+    fun unknownUuidAndUnresolvableHttpStationFailSoftly() = runBlocking {
+        val transport = RoutingTransport(byUuid = { 200 to "[]" })
+        val played = mutableListOf<RadioStation>()
+        val repository = repository(transport, played)
+
+        assertNull(repository.station("missing"))
+        assertNull(repository.resolveForPlayback(station("missing", "http://plain.example/x")))
+        assertFalse(repository.playAndRecord(station("missing", "http://plain.example/x")))
+        assertTrue(played.isEmpty())
+        assertTrue(repository.recents.value.isEmpty())
+    }
+
+    @Test
+    fun httpStationsAreRejectedForFavoritesAndPlayback() = runBlocking {
+        val transport = RoutingTransport()
+        val played = mutableListOf<RadioStation>()
+        val repository = repository(transport, played)
+        val plain = station("u1", "http://plain.example/stream")
+
+        assertFalse(repository.toggleFavorite(plain))
+        assertTrue(repository.favorites.value.isEmpty())
+        assertFalse(plain.isHttpsPlayable)
+        assertFalse(repository.playAndRecord(plain))
+        assertTrue(played.isEmpty())
+    }
+
+    @Test
+    fun byUuidFallbackRefreshesCachedFavoritesAndRecents() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val cached = station("u1", "https://old.example/stream")
+        store.toggleFavorite(cached)
+        store.recordRecent(cached)
+        val transport =
+            RoutingTransport(byUuid = { 200 to arrayOf(stationJson("u1", https)) })
+        val repository = repository(transport, store = store)
+
+        val resolved = repository.resolveForPlayback(station("u1", "http://plain.example/stream"))
+
+        assertEquals(https, resolved?.urlResolved)
+        assertEquals(https, repository.favorites.value.single().urlResolved)
+        assertEquals(https, repository.recents.value.single().urlResolved)
+        assertTrue(repository.favorites.value.single().uuid == "u1")
+    }
+
+    @Test
+    fun cachedHttpsUrlIsUsedWhenApiResolutionFails() = runBlocking {
+        val store = RadioStore(RepoPreferences())
+        val cached = station("u1", "https://cached.example/stream")
+        store.toggleFavorite(cached)
+        val transport = RoutingTransport(byUuid = { 500 to "error" })
+        val repository = repository(transport, store = store)
+
+        val resolved = repository.resolveForPlayback(station("u1", "http://plain.example/stream"))
+
+        assertEquals("https://cached.example/stream", resolved?.urlResolved)
+        assertEquals("u1", repository.favorites.value.single().uuid)
+    }
+
+    @Test
+    fun playRecordsRecentOnlyAfterSuccessfulStart() = runBlocking {
+        val transport = RoutingTransport()
+        val played = mutableListOf<RadioStation>()
+        var engineAvailable = true
+        val repository =
+            repository(transport, played, available = { engineAvailable })
+
+        assertTrue(repository.playAndRecord(station("u1", https)))
+        assertEquals(listOf("u1"), played.map { it.uuid })
+        assertEquals(listOf("u1"), repository.recents.value.map { it.uuid })
+
+        engineAvailable = false
+        assertFalse(repository.play(station("u2", otherHttps)))
+        assertEquals(listOf("u1"), played.map { it.uuid })
+        assertEquals(listOf("u1"), repository.recents.value.map { it.uuid })
+    }
+
+    @Test
+    fun cachedStationsAreDistinctAcrossFavoritesRecentsAndTop() = runBlocking {
+        val store = RadioStore(RepoPreferences())
+        store.toggleFavorite(station("a", https))
+        store.recordRecent(station("b", otherHttps))
+        val transport =
+            RoutingTransport(
+                top = {
+                    200 to
+                        arrayOf(
+                            stationJson("a", https),
+                            stationJson("c", "https://stream.example/c"),
+                        )
+                }
+            )
+        val repository = repository(transport, store = store)
+
+        repository.refreshTop(10)
+
+        assertEquals(
+            listOf("a", "b", "c"),
+            repository.cachedStations().map { it.uuid },
+        )
+    }
+
+    private fun repository(
+        transport: RadioBrowserTransport,
+        played: MutableList<RadioStation> = mutableListOf(),
+        available: () -> Boolean = { true },
+        store: RadioStore = RadioStore(RepoPreferences()),
+    ): RadioRepository =
+        RadioRepository(
+            store = store,
+            client =
+                RadioBrowserClient(listOf("https://mirror.test"), transport).apply {
+                    requestSpacingMillis = 0L
+                },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            playRadio = { station ->
+                if (available()) {
+                    played += station
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+
+    private fun station(uuid: String, url: String) =
+        RadioStation(
+            uuid = uuid,
+            name = "Station $uuid",
+            urlResolved = url,
+            homepage = "",
+            favicon = "",
+            tags = "",
+            countryCode = "",
+            language = "",
+            codec = "",
+            bitrate = 128,
+            hls = false,
+            lastCheckOk = true,
+            sslError = false,
+            clickCount = 0,
+            votes = 0,
+        )
+
+    private fun arrayOf(vararg rows: String): String = rows.joinToString(",", "[", "]")
+
+    private fun stationJson(uuid: String, url: String): String =
+        """
+        {"stationuuid":"$uuid","name":"Station $uuid","url_resolved":"$url",
+         "lastcheckok":1,"ssl_error":0}
+        """
+}
+
+private class RoutingTransport(
+    private val search: () -> Pair<Int, String> = { 200 to "[]" },
+    private val top: () -> Pair<Int, String> = { 200 to "[]" },
+    private val byUuid: () -> Pair<Int, String> = { 200 to "[]" },
+) : RadioBrowserTransport {
+    val urls = mutableListOf<String>()
+
+    override fun get(url: String): Pair<Int, String> {
+        urls += url
+        return when {
+            "/json/stations/search?" in url -> search()
+            "/json/stations/topclick/" in url -> top()
+            "/json/stations/byuuid/" in url -> byUuid()
+            else -> 404 to ""
+        }
+    }
+}
+
+private class RepoPreferences : Preferences {
+    private val values = mutableMapOf<String, Any?>()
+
+    override fun contains(key: String) = values.containsKey(key)
+    override fun getString(key: String, default: String?) = values[key] as? String ?: default
+    override fun getBoolean(key: String, default: Boolean) = values[key] as? Boolean ?: default
+    override fun getInt(key: String, default: Int) = values[key] as? Int ?: default
+    override fun getLong(key: String, default: Long) = values[key] as? Long ?: default
+    override fun getFloat(key: String, default: Float) = values[key] as? Float ?: default
+
+    override fun edit(): Preferences.Editor = object : Preferences.Editor {
+        override fun putString(key: String, value: String?) = apply { values[key] = value }
+        override fun putBoolean(key: String, value: Boolean) = apply { values[key] = value }
+        override fun putInt(key: String, value: Int) = apply { values[key] = value }
+        override fun putLong(key: String, value: Long) = apply { values[key] = value }
+        override fun putFloat(key: String, value: Float) = apply { values[key] = value }
+        override fun remove(key: String) = apply { values.remove(key) }
+        override fun clear() = apply { values.clear() }
+        override fun commit() = true
+        override fun apply() = Unit
+    }
+}

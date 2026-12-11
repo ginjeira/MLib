@@ -1,5 +1,7 @@
 package app.spotygram
 
+import org.json.JSONObject
+
 /**
  * A Radio Browser station. This is a radio domain model, not a playable [Track].
  *
@@ -22,4 +24,87 @@ data class RadioStation(
     val sslError: Boolean,
     val clickCount: Int,
     val votes: Int,
-)
+) {
+    /** Android playback only accepts an HTTPS resolved stream. */
+    val isHttpsPlayable: Boolean
+        get() = urlResolved.trim().startsWith("https://", ignoreCase = true)
+
+    /** Serializes with the same field names returned by the Radio Browser API. */
+    fun toJson(): JSONObject =
+        JSONObject()
+            .put("stationuuid", uuid)
+            .put("name", name)
+            .put("url_resolved", urlResolved)
+            .put("homepage", homepage)
+            .put("favicon", favicon)
+            .put("tags", tags)
+            .put("countrycode", countryCode)
+            .put("language", language)
+            .put("codec", codec)
+            .put("bitrate", bitrate)
+            .put("hls", hls)
+            .put("lastcheckok", lastCheckOk)
+            .put("ssl_error", sslError)
+            .put("clickcount", clickCount)
+            .put("votes", votes)
+
+    companion object {
+        /** Parses an API row or a persisted snapshot; malformed rows return null. */
+        fun fromJson(row: JSONObject): RadioStation? =
+            try {
+                val uuid = row.text("stationuuid")
+                val name = row.text("name")
+                val url = row.text("url_resolved")
+                if (uuid.isEmpty() || name.isEmpty() || url.isEmpty()) {
+                    null
+                } else {
+                    RadioStation(
+                        uuid = uuid,
+                        name = name,
+                        urlResolved = url,
+                        homepage = row.text("homepage"),
+                        favicon = row.text("favicon"),
+                        tags = row.text("tags"),
+                        countryCode = row.text("countrycode"),
+                        language = row.text("language"),
+                        codec = row.text("codec"),
+                        bitrate = row.number("bitrate"),
+                        hls = row.flag("hls"),
+                        lastCheckOk = row.flag("lastcheckok"),
+                        sslError = row.flag("ssl_error"),
+                        clickCount = row.number("clickcount"),
+                        votes = row.number("votes"),
+                    )
+                }
+            } catch (_: Exception) {
+                null
+            }
+
+        private fun JSONObject.text(key: String): String = cleanText(opt(key))
+
+        private fun cleanText(value: Any?): String =
+            when (value) {
+                null, JSONObject.NULL -> ""
+                else ->
+                    value.toString().trim().trim('\uFEFF').filterNot(Char::isISOControl)
+            }
+
+        private fun JSONObject.flag(key: String): Boolean =
+            when (val value = opt(key)) {
+                is Boolean -> value
+                is Number -> value.toDouble() != 0.0
+                is String -> value.trim().lowercase() in setOf("1", "true", "yes", "on")
+                else -> false
+            }
+
+        private fun JSONObject.number(key: String): Int {
+            val parsed =
+                when (val value = opt(key)) {
+                    is Number -> value.toDouble()
+                    is String -> value.trim().toDoubleOrNull() ?: return 0
+                    else -> return 0
+                }
+            return parsed.coerceIn(0.0, Int.MAX_VALUE.toDouble()).toInt()
+        }
+    }
+}

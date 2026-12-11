@@ -27,7 +27,8 @@ fun externalStreamMimeType(uri: String?, mimeType: String?): String? =
     else mimeType?.takeIf { it.isNotBlank() }
 
 /** Stable media id for an external stream; never resolves through the Track catalogue. */
-fun externalMediaId(uri: String): String = "radio:$uri"
+fun externalMediaId(uri: String, mediaId: String? = null): String =
+    mediaId?.trim()?.takeIf { it.isNotEmpty() } ?: "radio:$uri"
 
 /** Pure app-level media item for an external stream (no Media3/Android dependency). */
 fun externalMediaItem(
@@ -35,9 +36,10 @@ fun externalMediaItem(
     title: String,
     artist: String?,
     artworkUri: String?,
+    mediaId: String? = null,
 ): MediaItem =
     MediaItem(
-        mediaId = externalMediaId(uri),
+        mediaId = externalMediaId(uri, mediaId),
         title = title.trim(),
         artist = artist?.trim().orEmpty(),
         artwork = artworkUri?.trim().orEmpty(),

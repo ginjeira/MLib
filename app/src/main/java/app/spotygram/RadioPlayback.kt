@@ -25,6 +25,7 @@ internal fun radioNativeMediaItem(
     artworkUri: String?,
     mimeType: String?,
     isLive: Boolean,
+    mediaId: String? = null,
 ): MediaItem {
     val metadata =
         MediaMetadata.Builder()
@@ -36,7 +37,7 @@ internal fun radioNativeMediaItem(
     val streamUri = Uri.parse(uri)
     val builder =
         MediaItem.Builder()
-            .setMediaId(externalMediaId(uri))
+            .setMediaId(externalMediaId(uri, mediaId))
             .setUri(streamUri)
             .setMediaMetadata(metadata.build())
             .setRequestMetadata(
@@ -59,6 +60,7 @@ internal fun MediaItem.asExternalStreamItem(): MediaItem {
         artworkUri = mediaMetadata.artworkUri?.toString(),
         mimeType = localConfiguration?.mimeType,
         isLive = live,
+        mediaId = mediaId.takeIf { it.isNotBlank() },
     )
 }
 

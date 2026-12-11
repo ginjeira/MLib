@@ -1,0 +1,178 @@
+package app.spotygram
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RadioStoreTest {
+    @Test
+    fun stationJsonRoundTripsApiFieldNames() {
+        val station = station("uuid-1", name = "Jazz FM").copy(tags = "jazz,smooth", votes = 7)
+
+        val json = station.toJson()
+
+        assertEquals("uuid-1", json.getString("stationuuid"))
+        assertEquals("Jazz FM", json.getString("name"))
+        assertEquals("https://stream.example/uuid-1", json.getString("url_resolved"))
+        assertEquals("jazz,smooth", json.getString("tags"))
+        assertEquals(7, json.getInt("votes"))
+        assertEquals(station, RadioStation.fromJson(json))
+    }
+
+    @Test
+    fun parserRejectsRowsWithoutCoreFields() {
+        assertNull(RadioStation.fromJson(JSONObject("{}")))
+        assertNull(
+            RadioStation.fromJson(
+                JSONObject(
+                    """{"stationuuid":"u","name":"","url_resolved":"https://x.example/stream"}"""
+                )
+            )
+        )
+        assertNull(
+            RadioStation.fromJson(
+                JSONObject("""{"stationuuid":"u","name":"N","url_resolved":""}""")
+            )
+        )
+    }
+
+    @Test
+    fun storesStartEmptyAndMalformedPayloadsNeverThrow() {
+        val prefs = FakeRadioPreferences()
+        val store = RadioStore(prefs)
+        assertTrue(store.favorites().isEmpty())
+        assertTrue(store.recents().isEmpty())
+
+        val payloads =
+            listOf(
+                "not json",
+                "",
+                """{"version":2,"stations":[]}""",
+                """{"stations":[]}""",
+                """{"version":1,"stations":"nope"}""",
+                """{"version":1,"stations":[{"stationuuid":""},"bad"]}""",
+            )
+        for (payload in payloads) {
+            prefs.values[RadioStore.FAVORITES_KEY] = payload
+            prefs.values[RadioStore.RECENTS_KEY] = payload
+            assertTrue(store.favorites().isEmpty())
+            assertTrue(store.recents().isEmpty())
+        }
+    }
+
+    @Test
+    fun favoritesDedupePreserveOrderAndToggle() {
+        val store = RadioStore(FakeRadioPreferences())
+
+        assertTrue(store.toggleFavorite(station("b")))
+        assertTrue(store.toggleFavorite(station("a")))
+        assertTrue(store.toggleFavorite(station("c")))
+        assertEquals(listOf("b", "a", "c"), store.favorites().map { it.uuid })
+        assertTrue(store.isFavorite("a"))
+
+        assertFalse(store.toggleFavorite(station("b")))
+        assertEquals(listOf("a", "c"), store.favorites().map { it.uuid })
+        assertFalse(store.isFavorite("b"))
+        assertFalse(store.isFavorite(""))
+    }
+
+    @Test
+    fun favoritesCapAtTwoHundredKeepingInsertionOrder() {
+        val store = RadioStore(FakeRadioPreferences())
+        repeat(205) { store.toggleFavorite(station(it.toString())) }
+
+        val favorites = store.favorites()
+        assertEquals(RadioStore.FAVORITES_CAP, favorites.size)
+        assertEquals("0", favorites.first().uuid)
+        assertEquals("199", favorites.last().uuid)
+    }
+
+    @Test
+    fun recentsAreMostRecentFirstDedupedAndCapped() {
+        val store = RadioStore(FakeRadioPreferences())
+        repeat(35) { store.recordRecent(station(it.toString())) }
+
+        val recents = store.recents()
+        assertEquals(RadioStore.RECENTS_CAP, recents.size)
+        assertEquals("34", recents.first().uuid)
+        assertEquals("5", recents.last().uuid)
+        assertEquals(recents.size, recents.map { it.uuid }.distinct().size)
+
+        store.recordRecent(station("10", name = "Updated 10"))
+        val refreshed = store.recents()
+        assertEquals("10", refreshed.first().uuid)
+        assertEquals("Updated 10", refreshed.first().name)
+        assertEquals(1, refreshed.count { it.uuid == "10" })
+        assertEquals(RadioStore.RECENTS_CAP, refreshed.size)
+    }
+
+    @Test
+    fun refreshReplacesSnapshotsByUuidInBothLists() {
+        val store = RadioStore(FakeRadioPreferences())
+        store.toggleFavorite(station("a"))
+        store.toggleFavorite(station("b"))
+        store.recordRecent(station("c"))
+        store.recordRecent(station("a"))
+
+        val updated = station("a", name = "Renamed", url = "https://new.example/a")
+        store.refresh(updated)
+
+        val favorites = store.favorites()
+        assertEquals(listOf("a", "b"), favorites.map { it.uuid })
+        assertEquals("Renamed", favorites.first().name)
+        assertEquals("https://new.example/a", favorites.first().urlResolved)
+
+        val recents = store.recents()
+        assertEquals(listOf("a", "c"), recents.map { it.uuid })
+        assertEquals("Renamed", recents.first().name)
+
+        store.refresh(station("missing", name = "Ignored"))
+        assertEquals(listOf("a", "b"), store.favorites().map { it.uuid })
+        assertEquals(listOf("a", "c"), store.recents().map { it.uuid })
+    }
+
+    private fun station(uuid: String, name: String = "Station $uuid", url: String? = null) =
+        RadioStation(
+            uuid = uuid,
+            name = name,
+            urlResolved = url ?: "https://stream.example/$uuid",
+            homepage = "https://example.com/$uuid",
+            favicon = "",
+            tags = "",
+            countryCode = "PT",
+            language = "pt",
+            codec = "MP3",
+            bitrate = 128,
+            hls = false,
+            lastCheckOk = true,
+            sslError = false,
+            clickCount = 0,
+            votes = 0,
+        )
+}
+
+private class FakeRadioPreferences : Preferences {
+    val values = mutableMapOf<String, Any?>()
+
+    override fun contains(key: String) = values.containsKey(key)
+    override fun getString(key: String, default: String?) = values[key] as? String ?: default
+    override fun getBoolean(key: String, default: Boolean) = values[key] as? Boolean ?: default
+    override fun getInt(key: String, default: Int) = values[key] as? Int ?: default
+    override fun getLong(key: String, default: Long) = values[key] as? Long ?: default
+    override fun getFloat(key: String, default: Float) = values[key] as? Float ?: default
+
+    override fun edit(): Preferences.Editor = object : Preferences.Editor {
+        override fun putString(key: String, value: String?) = apply { values[key] = value }
+        override fun putBoolean(key: String, value: Boolean) = apply { values[key] = value }
+        override fun putInt(key: String, value: Int) = apply { values[key] = value }
+        override fun putLong(key: String, value: Long) = apply { values[key] = value }
+        override fun putFloat(key: String, value: Float) = apply { values[key] = value }
+        override fun remove(key: String) = apply { values.remove(key) }
+        override fun clear() = apply { values.clear() }
+        override fun commit() = true
+        override fun apply() = Unit
+    }
+}

@@ -81,4 +81,36 @@ class ExternalPlaybackTest {
         assertEquals("", item.artist)
         assertEquals("", item.artwork)
     }
+
+    @Test
+    fun externalMediaIdPrefersStableStationId() {
+        assertEquals(
+            "radio:uuid-1",
+            externalMediaId("https://stream.example/live", "radio:uuid-1"),
+        )
+        assertEquals(
+            "radio:https://stream.example/live",
+            externalMediaId("https://stream.example/live", null),
+        )
+        assertEquals(
+            "radio:https://stream.example/live",
+            externalMediaId("https://stream.example/live", "   "),
+        )
+    }
+
+    @Test
+    fun mediaItemPreservesStableStationIdAcrossUrlChanges() {
+        val item =
+            externalMediaItem(
+                uri = "https://stream.example/moved",
+                title = "Jazz FM",
+                artist = null,
+                artworkUri = null,
+                mediaId = "radio:uuid-1",
+            )
+
+        assertEquals("radio:uuid-1", item.mediaId)
+        assertTrue(isExternalStreamUri("https://stream.example/moved"))
+        assertFalse(isExternalStreamUri(item.mediaId))
+    }
 }
