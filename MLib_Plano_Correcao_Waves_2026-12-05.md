@@ -673,9 +673,9 @@ Combina o **Lote 1 (duplicados #5/#6 e #7/#8)** e o **Lote 2 (EQ personalizado #
 ## 31. Pós-verificação 0.1.66 — Rádio (Lote 5a) + auto-resume AA
 
 **Data:** 11-12-2026
-**Versão:** 0.1.66 (local; publicação manual pendente)
+**Versão:** 0.1.66 (publicada em 11-12-2026, run 48799760201)
 
 1. **Trabalho incluído.** Nova área **Radio Browser** com pesquisa e estações populares, favoritas e reproduzidas recentemente, reprodução em direto através da MediaSession existente com suporte HTTP/HTTPS e HLS, estações apenas HTTPS e erros retentáveis. O Android Auto ganha **Rádio** (Favoritas/Recentes) sob uma raiz mais simples Início/Biblioteca/Rádio. A definição de **retomada automática** do Android Auto passa a honrar a última reprodução: reinicia a última estação de rádio ou retoma a última fila de música. A rádio é em direto/não pesquisável e fica excluída do crossfade e da normalização medida; EQ e limiter de segurança continuam a aplicar-se.
 2. **Testes.** 669 desktop + 52 servidor = 721, 0 falhas.
 3. **Residuais.** Sem metadados ICY now-playing nem reconexão de stream; a pesquisa de rádio no AA não está disponível (apenas pesquisa de faixas); rádio no desktop não suportada; favoritas/recentes em JSON local (não sincronizadas); variabilidade de HLS/dispositivo; e a validação física em dispositivo/Android Auto/DHU continua pendente.
-4. **Publicação.** Manual e pendente; ainda sem tag/push/dispatch. A 0.1.65 (run 48776234502) continua a ser a última release pública.
+4. **Publicação.** Publicada em 11-12-2026 (run 48799760201); a 0.1.66 é a última release pública.

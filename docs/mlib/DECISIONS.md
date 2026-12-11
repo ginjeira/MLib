@@ -177,7 +177,7 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 
 ## D-027 — Radio via Radio Browser
 
-**Status:** Accepted — implemented locally (0.1.66, not published); device/Android Auto/DHU validation pending\
+**Status:** Accepted — implemented and published as 0.1.66; device/Android Auto/DHU validation pending\
 **Decision:** MLib gains a **Radio** area backed by the public Radio Browser directory. The MVP offers search and popular stations, favourites and recently played, and live playback through the existing MediaSession/composite; HTTP and HTTPS streams plus HLS are accepted, but the station list is filtered to HTTPS-only entries. Favourites and recents are stored as **local JSON** and are not synced. Android Auto exposes Radio with Favourites/Recents under a simpler Home/Library/Radio root (at most four tabs).\
 **Rationale:** Radio is a distinct, expected surface that reuses the existing playback stack instead of adding a second player, while keeping scope small and the directory usage respectful.\
 **Explicit exclusions:** no recording, no scraping, no cross-device sync of favourites/recents, and no desktop radio.\
