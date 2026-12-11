@@ -928,4 +928,24 @@
     <string name="loudness_job_done_counts">%1$d analisadas, %2$d falhadas</string>
     <string name="loudness_job_failed">A análise de volume falhou</string>
     <string name="loudness_job_cancel">Cancelar</string>
+    <string name="radio">Rádio</string>
+    <string name="radio_search">Pesquisar</string>
+    <string name="radio_search_hint">Pesquisar estações por nome</string>
+    <string name="radio_favorites">Favoritos</string>
+    <string name="radio_recent">Reproduzido recentemente</string>
+    <string name="radio_top">Populares</string>
+    <string name="radio_empty_title">Ainda sem estações</string>
+    <string name="radio_empty_help">Pesquise estações de rádio para começar. As favoritas e as recentes aparecem aqui.</string>
+    <string name="radio_no_results">Nenhuma estação encontrada.</string>
+    <string name="radio_search_failed">Não foi possível pesquisar estações.</string>
+    <string name="radio_play_failed">Não foi possível reproduzir a estação.</string>
+    <string name="radio_retry">Tentar novamente</string>
+    <string name="radio_favorite_add">Adicionar aos favoritos</string>
+    <string name="radio_favorite_remove">Remover dos favoritos</string>
+    <string name="radio_live">Em direto</string>
+    <string name="radio_station_actions">Ações da estação</string>
+    <string name="radio_open_homepage">Abrir página inicial</string>
+    <string name="radio_https_only">Apenas transmissões HTTPS são suportadas.</string>
+    <string name="radio_https_only_help">Esta estação usa um endereço HTTP não seguro e não pode ser reproduzida nem guardada nos favoritos. Tente novamente mais tarde ou escolha outra estação.</string>
+    <string name="radio_unsupported_desktop">A reprodução de rádio não está disponível no computador.</string>
 </resources>

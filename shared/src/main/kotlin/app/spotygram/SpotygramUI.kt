@@ -84,7 +84,7 @@ fun SpotygramUI(
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
     var localMode by rememberSaveable { mutableStateOf(app.prefs.getBoolean("local_mode", false)) }
     var connect by rememberSaveable { mutableStateOf(false) }
-    val destinationKeys = listOf("music", "favorites", "playlists", "albums", "chats", "artists")
+    val destinationKeys = listOf("music", "favorites", "playlists", "albums", "chats", "artists", "radio")
     var tab by rememberSaveable {
         mutableIntStateOf(
             when (val saved = app.prefs.getString("last_destination", "home")) {
@@ -167,6 +167,7 @@ fun SpotygramUI(
             -1 -> 0
             -2 -> 2
             -3 -> 3
+            6 -> 1
             else -> 1
         }
     val groupedView =
@@ -852,7 +853,7 @@ fun SpotygramUI(
                                         }
                                     }
                                 }
-                                if (tab in 0..5) {
+                                if (tab in 0..6) {
                                     Row(
                                         Modifier.widthIn(max = 720.dp)
                                             .fillMaxWidth()
@@ -866,11 +867,24 @@ fun SpotygramUI(
                                             2 to tr(R.string.playlists),
                                             3 to tr(R.string.albums),
                                             5 to tr(R.string.artists),
+                                            6 to tr(R.string.radio),
                                         ).forEach { (index, label) ->
                                             FilterChip(
                                                 selected = !browse && !metadata && tab == index,
                                                 onClick = { navigate(index) },
                                                 label = { Text(label) },
+                                                leadingIcon =
+                                                    if (index == 6) {
+                                                        {
+                                                            Icon(
+                                                                Icons.Rounded.Radio,
+                                                                null,
+                                                                Modifier.size(
+                                                                    FilterChipDefaults.IconSize
+                                                                ),
+                                                            )
+                                                        }
+                                                    } else null,
                                             )
                                         }
                                         FilterChip(
@@ -1171,6 +1185,7 @@ fun SpotygramUI(
                                                     onPickCover = onPickCover,
                                                     onPrepareCover = { bytes -> app.prepareCover(bytes) },
                                                 )
+                                            tab == 6 -> RadioScreen(app, player)
                                             tab == 5 ->
                                                 ArtistsScreen(
                                                     library,

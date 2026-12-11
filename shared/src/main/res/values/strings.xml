@@ -923,4 +923,24 @@
     <string name="loudness_job_done_counts">%1$d analyzed, %2$d failed</string>
     <string name="loudness_job_failed">Loudness analysis failed</string>
     <string name="loudness_job_cancel">Cancel</string>
+    <string name="radio">Radio</string>
+    <string name="radio_search">Search</string>
+    <string name="radio_search_hint">Search stations by name</string>
+    <string name="radio_favorites">Favourites</string>
+    <string name="radio_recent">Recently played</string>
+    <string name="radio_top">Popular</string>
+    <string name="radio_empty_title">No stations yet</string>
+    <string name="radio_empty_help">Search for radio stations to get started. Favourites and recent stations appear here.</string>
+    <string name="radio_no_results">No stations found.</string>
+    <string name="radio_search_failed">Could not search stations.</string>
+    <string name="radio_play_failed">Could not play this station.</string>
+    <string name="radio_retry">Retry</string>
+    <string name="radio_favorite_add">Add to favourites</string>
+    <string name="radio_favorite_remove">Remove from favourites</string>
+    <string name="radio_live">Live</string>
+    <string name="radio_station_actions">Station actions</string>
+    <string name="radio_open_homepage">Open homepage</string>
+    <string name="radio_https_only">Only HTTPS streams are supported.</string>
+    <string name="radio_https_only_help">This station uses an insecure HTTP address and cannot be played or saved as a favourite. Try again later or choose another station.</string>
+    <string name="radio_unsupported_desktop">Radio playback is not available on desktop.</string>
 </resources>
