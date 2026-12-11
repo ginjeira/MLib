@@ -1,6 +1,6 @@
 # MLib — Qualidade de reprodução: plano de áudio
 
-**Data:** 07-12-2026 (atualizado com a 0.1.50, durações até 60 s na 0.1.59 e normalização de loudness medida P1 ao nível da faixa na 0.1.60); proposta de EQ personalizado registada em 10-12-2026; EQ personalizado MVP implementado em 10-12-2026; perfis por superfície MVP implementados em 10-12-2026
+**Data:** 07-12-2026 (atualizado com a 0.1.50, durações até 60 s na 0.1.59 e normalização de loudness medida P1 ao nível da faixa na 0.1.60); proposta de EQ personalizado registada em 10-12-2026; EQ personalizado MVP implementado em 10-12-2026; perfis por superfície MVP implementados em 10-12-2026, incluídos na 0.1.64 preparada localmente em 11-12-2026 (não publicada)
 **Âmbito:** definições partilhadas, equalizador local (Android e desktop), normalização
 (medida no Android e ReplayGain por tags) e crossfade. Sem alterações ao formato de sync.
 
@@ -475,9 +475,7 @@ fun resolveEqualizerCurve(preset: EqualizerPreset, custom: CustomEqualizer?): Eq
 - **Fase 3 — perfis por superfície (M–L):** **implementada como MVP** (não publicada):
   perfis DEVICE/CAR, herança/espelho e deteção por controlador de car-host (`§5.6`, ponto 4).
   **Pendente:** deteção AAOS/OEM mais robusta e validação em dispositivo.
-- **Não publicado/agendado.** O MVP dos perfis por superfície está implementado localmente sem
-  versão nem publicação; as barras verticais/a11y (Fase 2) e o refinamento AAOS/OEM continuam
-  pendentes e não estão atribuídos a uma versão.
+- **Não publicado/agendado.** O MVP dos perfis por superfície está incluído na **0.1.64 preparada localmente, ainda sem publicação**; as barras verticais/a11y (Fase 2) e o refinamento AAOS/OEM continuam pendentes e não estão atribuídos a uma versão.
 
 ### 5.8 Testes e aceitação
 

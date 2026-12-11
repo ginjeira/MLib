@@ -1,9 +1,9 @@
-# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.63)
+# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.64)
 
-**Data:** 10-12-2026
-**Versão:** 0.1.63 (versionCode 1063); publicada em 10-12-2026 (run 48566849774). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade e a 0.1.63 acrescenta a de Lote 1+2 (duplicados e EQ personalizado).
-**Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade, os duplicados e o equalizador personalizado, e as regressões de metadata/serviço.
-**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 496 de desktop = 548), mas não substitui saída de áudio física nem uma head-unit.
+**Data:** 11-12-2026
+**Versão:** 0.1.64 (versionCode 1064), preparada localmente e ainda não publicada. A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado) e a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming.
+**Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade, os duplicados, o equalizador personalizado/por superfície e a normalização de streaming, e as regressões de metadata/serviço.
+**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 533 de desktop = 585), mas não substitui saída de áudio física nem uma head-unit.
 
 > Owner report (10-12-2026, 0.1.62): Android Auto opens and crossfade works; normalization still to evaluate.
 
@@ -19,9 +19,9 @@
 
 ## 1. Instalação e atualização
 
-- [ ] Instalar 0.1.63 limpa (release assinada) num dispositivo Android.
+- [ ] Instalar 0.1.64 limpa (release assinada) num dispositivo Android.
 - [ ] Atualizar de uma versão anterior (p.ex. 0.1.59) sem perder biblioteca, playlists, favoritas, fila/posição nem chave CloudSync.
-- [ ] Confirmar `versionName` 0.1.63 / `versionCode` 1063 e package `pt.ginjeira.mlib`.
+- [ ] Confirmar `versionName` 0.1.64 / `versionCode` 1064 e package `pt.ginjeira.mlib`.
 - [ ] Abrir a app, reproduzir uma faixa e confirmar que a migração de schema 15→16 não bloqueia o arranque.
 
 ## 2. Normalização medida — análise
@@ -94,7 +94,18 @@
 - [ ] **[0.1.63] Sem clipping audível com boost de bandas + preamp; confirmar o mapeamento de bandas (contagem/frequências dependentes do OEM).**
 - [ ] **[0.1.63] EQ guardado localmente (não sincronizado) e persistido após reinício.**
 
-## 9. Resultado
+## 9. Lote 3 + normalização de streaming (0.1.64)
+
+- [ ] **[0.1.64] EQ por superfície — ligar um controller de media de carro (Android Auto) e confirmar a troca automática do perfil DEVICE para Android Auto no diálogo do EQ, com o seletor Telemóvel/tablet vs Android Auto.**
+- [ ] **[0.1.64] Herança: antes de personalizar, o perfil de carro reflete o perfil do dispositivo; ao alterar o perfil de carro fica independente e persistido localmente após reinício.**
+- [ ] **[0.1.64] Limitação AAOS/OEM: confirmar que a deteção de carro está limitada ao package do controller e registar OEMs que não ativam o perfil de carro.**
+- [ ] **[0.1.64] Normalização de streams — reproduzir uma faixa streamed não descarregada e confirmar que o ganho é resolvido por `fileKey` e que a reprodução começa no fallback (não neutra) antes de existir análise.**
+- [ ] **[0.1.64] Análise a pedido: com modo MEASURED, confirmar que o ficheiro completo em cache é analisado on-demand (não em massa) e que a resolução é refeita na conclusão do download.**
+- [ ] **[0.1.64] Crossfade com streams: a transição AUTO usa o ganho fallback/resolvido e não fica neutra; o refresh de ganho diferido é aplicado após handoff/cancelamento.**
+- [ ] **[0.1.64] Faixa silenciosa/curta: a normalização não entra em loop repetido de análise e mantém a reprodução definida.**
+- [ ] **[0.1.64] EQ + normalização em conjunto: ambos aplicados numa faixa streamed sem clipping nem dip de nível.**
+
+## 10. Resultado
 
 | Área | Estado | Evidência / notas |
 |---|---|---|
@@ -110,8 +121,9 @@
 | Bind legacy Android Auto (0.1.61) | PENDENTE | — |
 | Latch de crossfade (0.1.62) | PENDENTE | — |
 | Lote 1+2 (0.1.63) | PENDENTE | — |
+| Lote 3 + normalização (0.1.64) | PENDENTE | — |
 | Metadata/serviço | PENDENTE | — |
 
-**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade e a 0.1.63 acrescenta Lote 1+2 (duplicados e EQ personalizado), ambos por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
+**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade, a 0.1.63 acrescenta Lote 1+2 (duplicados e EQ personalizado) e a 0.1.64 acrescenta Lote 3 (EQ por superfície) e a normalização de streaming, todos por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
 (ganho de álbum, limiter dinâmico, gapless, ganho medido no desktop, análise remota/streaming,
 validação de dispositivo) continuam abertas.
