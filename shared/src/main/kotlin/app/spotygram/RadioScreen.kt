@@ -195,8 +195,16 @@ fun RadioScreen(app: SpotygramApp, player: Player?) {
         favoriteFailure?.let {
             item(key = "favoriteFailure") {
                 RadioNotice(
-                    title = tr(R.string.radio_https_only),
-                    help = tr(R.string.radio_https_only_help),
+                    title =
+                        tr(
+                            if (it.isHttpsPlayable) R.string.radio_favorite_limit
+                            else R.string.radio_https_only
+                        ),
+                    help =
+                        tr(
+                            if (it.isHttpsPlayable) R.string.radio_favorite_limit_help
+                            else R.string.radio_https_only_help
+                        ),
                     onDismiss = { favoriteFailure = null },
                 )
             }

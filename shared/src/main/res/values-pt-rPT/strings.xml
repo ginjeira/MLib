@@ -209,7 +209,7 @@
     <string name="resume_threshold_minutes">%1$d min ou mais</string>
     <string name="resume_threshold_help">Guardar posições das gravações com, pelo menos, esta duração. As gravações concluídas começam do início. A velocidade de reprodução não afecta este limite.</string>
     <string name="android_auto_autoplay">Reproduzir automaticamente no Android Auto</string>
-    <string name="android_auto_autoplay_help">Retoma a última reprodução quando o MLib se liga ao Android Auto. Se não houver nada na fila, nada começa.</string>
+    <string name="android_auto_autoplay_help">Retoma a última reprodução — música ou rádio — quando o MLib se liga ao Android Auto. Se não houver nada para retomar, nada começa.</string>
     <string name="resume_minutes_label">Minutos</string>
     <string name="resume_minutes_error">Introduza um número inteiro de minutos superior a zero.</string>
     <string name="change_order">Alterar ordem</string>
@@ -945,6 +945,8 @@
     <string name="radio_live">Em direto</string>
     <string name="radio_station_actions">Ações da estação</string>
     <string name="radio_open_homepage">Abrir página inicial</string>
+    <string name="radio_favorite_limit">A lista de favoritos está cheia.</string>
+    <string name="radio_favorite_limit_help">Remova um favorito antes de adicionar outra estação.</string>
     <string name="radio_https_only">Apenas transmissões HTTPS são suportadas.</string>
     <string name="radio_https_only_help">Esta estação usa um endereço HTTP não seguro e não pode ser reproduzida nem guardada nos favoritos. Tente novamente mais tarde ou escolha outra estação.</string>
     <string name="radio_unsupported_desktop">A reprodução de rádio não está disponível no computador.</string>

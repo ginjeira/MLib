@@ -119,13 +119,30 @@ class AutoLibraryTest {
     }
 
     @Test
-    fun radioExposesFavoritesAndRecentsCollections() {
+    fun radioExposesFavoritesAndRecentsFolders() {
         val nodes = AutoLibrary.children(AutoLibrary.RADIO, library(), labels)
         assertEquals(
             listOf(AutoLibrary.RADIO_FAVORITES, AutoLibrary.RADIO_RECENTS),
             nodes.map { it.id },
         )
-        assertTrue(nodes.all { it.playableCollection })
+        assertTrue(nodes.none { it.playable })
+        assertTrue(nodes.none { it.playableCollection })
+    }
+
+    @Test
+    fun radioCollectionsHideStationsThatCannotPlayInCar() {
+        val https = station("https")
+        val http = station("http", url = "http://plain.example/stream")
+        val nodes =
+            AutoLibrary.children(
+                AutoLibrary.RADIO_FAVORITES,
+                library(),
+                labels,
+                radioFavorites = listOf(http, https),
+            )
+        assertEquals(listOf("radio:https"), nodes.map { it.id })
+        assertTrue(nodes.single().playable)
+        assertFalse(nodes.single().playableCollection)
     }
 
     @Test

@@ -125,11 +125,13 @@ object AutoLibrary {
                 )
             RADIO ->
                 listOf(
-                    collection(RADIO_FAVORITES, labels.radioFavorites),
-                    collection(RADIO_RECENTS, labels.radioRecents),
+                    folder(RADIO_FAVORITES, labels.radioFavorites),
+                    folder(RADIO_RECENTS, labels.radioRecents),
                 )
-            RADIO_FAVORITES -> radioFavorites.map(::stationNode)
-            RADIO_RECENTS -> radioRecents.map(::stationNode)
+            RADIO_FAVORITES ->
+                radioFavorites.filter { it.isHttpsPlayable }.map(::stationNode)
+            RADIO_RECENTS ->
+                radioRecents.filter { it.isHttpsPlayable }.map(::stationNode)
             ALL_TRACKS -> library.tracks.playable().sortedByTitle().map(::trackNode)
             FAVORITES ->
                 library.tracks.playable().filter { it.liked }.sortedByTitle().map(::trackNode)
@@ -162,8 +164,8 @@ object AutoLibrary {
             id == HOME -> folder(HOME, labels.home)
             id == LIBRARY -> folder(LIBRARY, labels.library)
             id == RADIO -> folder(RADIO, labels.radio)
-            id == RADIO_FAVORITES -> collection(RADIO_FAVORITES, labels.radioFavorites)
-            id == RADIO_RECENTS -> collection(RADIO_RECENTS, labels.radioRecents)
+            id == RADIO_FAVORITES -> folder(RADIO_FAVORITES, labels.radioFavorites)
+            id == RADIO_RECENTS -> folder(RADIO_RECENTS, labels.radioRecents)
             id == ALL_TRACKS -> collection(ALL_TRACKS, labels.allTracks)
             id == PLAYLISTS -> folder(PLAYLISTS, labels.playlists)
             id == ALBUMS -> folder(ALBUMS, labels.albums)
@@ -335,7 +337,7 @@ object AutoLibrary {
                 .joinToString("/"),
             artworkUrl = artwork.first,
             artworkData = artwork.second,
-            playable = true,
+            playable = station.isHttpsPlayable,
         )
     }
 

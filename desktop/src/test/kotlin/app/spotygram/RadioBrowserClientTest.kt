@@ -213,6 +213,20 @@ class RadioBrowserClientTest {
     }
 
     @Test
+    fun searchOrNullDistinguishesFailureFromNoResults() {
+        val failing =
+            client(
+                FakeTransport { _, _ -> throw java.io.IOException("offline") },
+                listOf("https://first.test", "https://second.test"),
+            )
+        assertNull(failing.searchOrNull(RadioSearch()))
+        assertTrue(failing.search(RadioSearch()).isEmpty())
+
+        val empty = client(FakeTransport { _, _ -> 200 to "[]" })
+        assertEquals(emptyList<RadioStation>(), empty.searchOrNull(RadioSearch()))
+    }
+
+    @Test
     fun malformedStationRowsAreSkipped() {
         val fixture =
             """

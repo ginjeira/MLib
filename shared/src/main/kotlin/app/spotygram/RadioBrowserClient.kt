@@ -108,7 +108,11 @@ class RadioBrowserClient(
     private val endpoints = mirrors.map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }
     private var lastRequestAtNanos = 0L
 
-    fun search(query: RadioSearch): List<RadioStation> {
+    /**
+     * Searches all mirrors. Returns null when every mirror fails (network/status/parse),
+     * while a successful empty response is an empty list.
+     */
+    fun searchOrNull(query: RadioSearch): List<RadioStation>? {
         val limit = query.limit.coerceIn(RADIO_MIN_LIMIT, RADIO_MAX_LIMIT)
         val parameters =
             buildList {
@@ -126,8 +130,10 @@ class RadioBrowserClient(
                 add("hidebroken=true")
             }
         val suffix = "/json/stations/search?${parameters.joinToString("&")}"
-        return fetchStations({ base -> base + suffix }, httpsOnly = query.httpsOnly) ?: emptyList()
+        return fetchStations({ base -> base + suffix }, httpsOnly = query.httpsOnly)
     }
+
+    fun search(query: RadioSearch): List<RadioStation> = searchOrNull(query).orEmpty()
 
     fun top(limit: Int = RADIO_DEFAULT_LIMIT): List<RadioStation> {
         val clamped = limit.coerceIn(RADIO_MIN_LIMIT, RADIO_MAX_LIMIT)

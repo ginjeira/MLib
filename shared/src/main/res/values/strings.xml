@@ -115,7 +115,7 @@
     <string name="resume_threshold_minutes">%1$d min and longer</string>
     <string name="resume_threshold_help">Save positions for recordings at least this long. Finished recordings start over. Playback speed does not affect the threshold.</string>
     <string name="android_auto_autoplay">Auto-play on Android Auto</string>
-    <string name="android_auto_autoplay_help">Resumes the last playback when MLib connects to Android Auto. If nothing is queued, nothing starts.</string>
+    <string name="android_auto_autoplay_help">Resumes the last playback—music or radio—when MLib connects to Android Auto. If nothing was playing, nothing starts.</string>
     <string name="resume_minutes_label">Minutes</string>
     <string name="resume_minutes_error">Enter a positive whole number of minutes.</string>
     <string name="change_order">"Change order"</string>
@@ -940,6 +940,8 @@
     <string name="radio_live">Live</string>
     <string name="radio_station_actions">Station actions</string>
     <string name="radio_open_homepage">Open homepage</string>
+    <string name="radio_favorite_limit">Favourites list is full.</string>
+    <string name="radio_favorite_limit_help">Remove a favourite before adding another station.</string>
     <string name="radio_https_only">Only HTTPS streams are supported.</string>
     <string name="radio_https_only_help">This station uses an insecure HTTP address and cannot be played or saved as a favourite. Try again later or choose another station.</string>
     <string name="radio_unsupported_desktop">Radio playback is not available on desktop.</string>

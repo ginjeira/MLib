@@ -441,8 +441,15 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     path = restored.path
                     cursor = restored.cursor
                     if (restored.mode.order != mode.order) resetOrder(current)
-                    if (app.musicCache.state.value.clearing) cleanupPosition = restored.position
-                    else window(position = restored.position)
+                    // An active radio stream owns the engine; keep the restored queue in memory
+                    // without replacing the stream. An explicit music start exits external mode.
+                    if (!exo.isExternalMode()) {
+                        if (app.musicCache.state.value.clearing) {
+                            cleanupPosition = restored.position
+                        } else {
+                            window(position = restored.position)
+                        }
+                    }
                 }
                 restoring = false
                 changed()
@@ -470,6 +477,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         }
         cancelCrossfadeTransition()
         savePosition()
+        app.recordLastMusic()
         generation++
         restoring = false
         ids = tracks.map { it.id }
@@ -493,6 +501,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         scope.launch {
             restoringJob?.join()
             if (!scope.isActive) return@launch
+            // A radio stream owns the engine. Never install the restored music queue over it;
+            // app.resumeLastForCar() restarts a stored station through the radio path instead.
             if (exo.isExternalMode()) return@launch
             if (ids.isEmpty() || exo.mediaItemCount == 0) return@launch
             val resume =

@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Thrown when every Radio Browser mirror fails to answer a search. */
+class RadioSearchException : Exception("radio search failed")
+
 /**
  * Radio favorites, recents and top stations.
  *
@@ -22,12 +25,14 @@ class RadioRepository(
     private val client: RadioBrowserClient,
     private val scope: CoroutineScope,
     private val playRadio: (RadioStation) -> Boolean,
+    private val onLastRadio: (String) -> Unit = {},
 ) {
     constructor(app: SpotygramApp) : this(
         store = RadioStore(app.getSharedPreferences(RADIO_PREFERENCES)),
         client = RadioBrowserClient(),
         scope = app.scope,
         playRadio = { station -> app.playRadio(station) },
+        onLastRadio = { uuid -> app.recordLastRadio(uuid) },
     )
 
     private val indexLock = Any()
@@ -45,7 +50,11 @@ class RadioRepository(
     /** Searches the Radio Browser API; results are indexed for [station]. */
     suspend fun search(query: String, limit: Int = 50): List<RadioStation> =
         withContext(Dispatchers.IO) {
-            client.search(RadioSearch(name = query, limit = limit)).also(::indexStations)
+            val stations =
+                client.searchOrNull(RadioSearch(name = query, limit = limit))
+                    ?: throw RadioSearchException()
+            indexStations(stations)
+            stations
         }
 
     /** Refreshes the cached top list from the Radio Browser API. */
@@ -102,10 +111,23 @@ class RadioRepository(
         val resolved = resolveForPlayback(station) ?: return false
         if (!resolved.isHttpsPlayable) return false
         if (!playRadio(resolved)) return false
-        store.recordRecent(resolved)
-        _recents.value = store.recents()
-        indexStations(listOf(resolved))
+        recordPlayed(resolved)
         return true
+    }
+
+    /**
+     * Records a station that is actually playing (phone or Android Auto). Click registration
+     * runs off the main thread and never fails playback.
+     */
+    fun recordPlayed(station: RadioStation) {
+        if (station.uuid.isBlank() || !station.isHttpsPlayable) return
+        store.recordRecent(station)
+        _recents.value = store.recents()
+        indexStations(listOf(station))
+        onLastRadio(station.uuid)
+        scope.launch(Dispatchers.IO) {
+            runCatching { client.registerClick(station.uuid) }
+        }
     }
 
     /** Suspend alias for callers that already run in a coroutine. */

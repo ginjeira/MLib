@@ -113,6 +113,40 @@ class RadioRepositoryTest {
     }
 
     @Test
+    fun searchFailureIsDistinctFromNoResults() = runBlocking {
+        val failing =
+            repository(
+                RoutingTransport(search = { throw java.io.IOException("offline") }),
+            )
+        try {
+            failing.search("jazz")
+            throw AssertionError("search should surface a network failure")
+        } catch (expected: RadioSearchException) {
+            // Expected: the UI shows radio_search_failed instead of radio_no_results.
+        }
+
+        val empty = repository(RoutingTransport(search = { 200 to "[]" }))
+        assertTrue(empty.search("jazz").isEmpty())
+    }
+
+    @Test
+    fun recordPlayedRecordsRecentAndLastRadio() = runBlocking {
+        val lastRadio = mutableListOf<String>()
+        val transport = RoutingTransport()
+        val repository = repository(transport, onLastRadio = { lastRadio += it })
+        val station = station("u1", https)
+
+        repository.recordPlayed(station)
+
+        assertEquals(listOf("u1"), repository.recents.value.map { it.uuid })
+        assertEquals(listOf("u1"), lastRadio)
+        // HTTP-only stations cannot play in the car and are never recorded.
+        repository.recordPlayed(station("u2", "http://plain.example/stream"))
+        assertEquals(listOf("u1"), repository.recents.value.map { it.uuid })
+        assertEquals(listOf("u1"), lastRadio)
+    }
+
+    @Test
     fun cachedStationsAreDistinctAcrossFavoritesRecentsAndTop() = runBlocking {
         val store = RadioStore(RepoPreferences())
         store.toggleFavorite(station("a", https))
@@ -142,6 +176,7 @@ class RadioRepositoryTest {
         played: MutableList<RadioStation> = mutableListOf(),
         available: () -> Boolean = { true },
         store: RadioStore = RadioStore(RepoPreferences()),
+        onLastRadio: (String) -> Unit = {},
     ): RadioRepository =
         RadioRepository(
             store = store,
@@ -158,6 +193,7 @@ class RadioRepositoryTest {
                     false
                 }
             },
+            onLastRadio = onLastRadio,
         )
 
     private fun station(uuid: String, url: String) =

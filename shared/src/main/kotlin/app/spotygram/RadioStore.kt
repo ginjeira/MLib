@@ -22,17 +22,21 @@ class RadioStore(private val prefs: Preferences) {
 
     /**
      * Adds [station] when absent or removes it when present. Returns the new favorite
-     * state. A blank UUID is ignored and reported as not favorite.
+     * state. A blank UUID is ignored and reported as not favorite; adding beyond
+     * [FAVORITES_CAP] is rejected instead of silently truncating the list.
      */
     fun toggleFavorite(station: RadioStation): Boolean {
         if (station.uuid.isBlank()) return false
         val current = favorites()
         val existing = current.any { it.uuid == station.uuid }
-        val updated =
-            if (existing) current.filterNot { it.uuid == station.uuid }
-            else dedupe(current + station)
-        save(FAVORITES_KEY, updated, FAVORITES_CAP)
-        return !existing
+        if (!existing) {
+            val updated = dedupe(current + station)
+            if (updated.size > FAVORITES_CAP) return false
+            save(FAVORITES_KEY, updated, FAVORITES_CAP)
+            return true
+        }
+        save(FAVORITES_KEY, current.filterNot { it.uuid == station.uuid }, FAVORITES_CAP)
+        return false
     }
 
     fun isFavorite(uuid: String): Boolean =

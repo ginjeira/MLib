@@ -1029,6 +1029,21 @@ class CrossfadePlayer(
     private fun availableCommands(base: SimpleBasePlayer.State): Player.Commands {
         val builder = base.availableCommands.buildUpon()
         EXTRA_COMMANDS.forEach { builder.add(it) }
+        if (externalMode) {
+            // Live external streams must not advertise seek, repeat, shuffle or speed.
+            val live = runCatching { active.isCurrentMediaItemLive }.getOrDefault(false)
+            val seekable = runCatching { active.isCurrentMediaItemSeekable }.getOrDefault(true)
+            if (live || !seekable) {
+                builder.removeAll(
+                    Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
+                    Player.COMMAND_SEEK_TO_MEDIA_ITEM,
+                    Player.COMMAND_SET_SPEED_AND_PITCH,
+                    Player.COMMAND_SET_REPEAT_MODE,
+                    Player.COMMAND_SET_SHUFFLE_MODE,
+                )
+            }
+        }
         return builder.build()
     }
 

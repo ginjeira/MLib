@@ -117,7 +117,7 @@ class PlaybackService : MediaLibraryService() {
                     session.connectedControllers.any { isCarHostPackage(it.packageName) }
                 app.setCarSession(carActive)
                 if (carActive && app.androidAutoAutoplay.value) {
-                    app.playback?.resumeForCar()
+                    app.resumeLastForCar()
                 }
             }
 
@@ -217,6 +217,10 @@ class PlaybackService : MediaLibraryService() {
             ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
                 val selectedIndex = if (startIndex in mediaItems.indices) startIndex else 0
                 if (mediaItems.any { isRadioMediaId(it.mediaId) }) {
+                    // Checkpoint the music position before the stream takes the engine.
+                    if (mediaItems.any { it.mediaId.startsWith(AutoLibrary.RADIO_PREFIX) }) {
+                        app.playback?.savePosition()
+                    }
                     return radioSetMediaItems(mediaItems, selectedIndex, startPositionMs)
                 }
                 if (mediaItems.getOrNull(selectedIndex)?.isExternalStreamItem() == true) {
@@ -284,8 +288,8 @@ class PlaybackService : MediaLibraryService() {
                 Futures.immediateFuture(
                     mediaItems.flatMap { item ->
                         when {
-                            isRadioCollectionId(item.mediaId) ->
-                                radioCollectionStations(item.mediaId).mapNotNull(::radioMediaItem)
+                            // Collections are browsable folders; only station leaves resolve.
+                            isRadioCollectionId(item.mediaId) -> emptyList()
                             item.mediaId.startsWith(AutoLibrary.RADIO_PREFIX) ->
                                 listOfNotNull(radioMediaItemForId(item.mediaId))
                             item.isExternalStreamItem() -> listOf(item.asExternalStreamItem())
@@ -459,13 +463,6 @@ class PlaybackService : MediaLibraryService() {
     private fun isRadioMediaId(id: String): Boolean =
         isRadioCollectionId(id) || id.startsWith(AutoLibrary.RADIO_PREFIX)
 
-    private fun radioCollectionStations(id: String): List<RadioStation> =
-        when (id) {
-            AutoLibrary.RADIO_FAVORITES -> app.radio.favorites.value
-            AutoLibrary.RADIO_RECENTS -> app.radio.recents.value
-            else -> emptyList()
-        }.filter { it.isHttpsPlayable }
-
     private fun radioMediaItemForId(mediaId: String): androidx.media3.common.MediaItem? =
         app.radio.station(mediaId.removePrefix(AutoLibrary.RADIO_PREFIX))
             ?.let(::radioMediaItem)
@@ -492,20 +489,25 @@ class PlaybackService : MediaLibraryService() {
         startIndex: Int,
         startPositionMs: Long,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        // A collection id is a folder, not a playable timeline. Only station leaves play.
+        val selectedId = mediaItems.getOrNull(startIndex)?.mediaId
+        if (selectedId == null || isRadioCollectionId(selectedId)) return emptySetMediaItems()
         val expanded = mutableListOf<androidx.media3.common.MediaItem>()
-        val starts = IntArray(mediaItems.size)
-        for ((index, item) in mediaItems.withIndex()) {
-            starts[index] = expanded.size
-            when {
-                isRadioCollectionId(item.mediaId) ->
-                    radioCollectionStations(item.mediaId).mapNotNullTo(expanded, ::radioMediaItem)
-                item.mediaId.startsWith(AutoLibrary.RADIO_PREFIX) ->
-                    radioMediaItemForId(item.mediaId)?.let(expanded::add)
+        for (item in mediaItems) {
+            if (item.mediaId.startsWith(AutoLibrary.RADIO_PREFIX)) {
+                radioMediaItemForId(item.mediaId)?.let(expanded::add)
             }
         }
         if (expanded.isEmpty()) return emptySetMediaItems()
-        val selected = starts.getOrElse(startIndex) { 0 }.coerceIn(0, expanded.lastIndex)
+        val selected = expanded.indexOfFirst { it.mediaId == selectedId }
+        if (selected < 0) return emptySetMediaItems()
         val position = if (startPositionMs >= 0) startPositionMs else 0
+        val station =
+            selectedId
+                .takeIf { it.startsWith(AutoLibrary.RADIO_PREFIX) }
+                ?.removePrefix(AutoLibrary.RADIO_PREFIX)
+                ?.let(app.radio::station)
+        station?.let { app.radio.recordPlayed(it) }
         return Futures.immediateFuture(
             MediaSession.MediaItemsWithStartPosition(expanded, selected, position)
         )

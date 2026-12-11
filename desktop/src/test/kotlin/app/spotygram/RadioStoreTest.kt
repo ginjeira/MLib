@@ -80,14 +80,26 @@ class RadioStoreTest {
     }
 
     @Test
-    fun favoritesCapAtTwoHundredKeepingInsertionOrder() {
+    fun favoritesCapRejectsNewStationsInsteadOfTruncating() {
         val store = RadioStore(FakeRadioPreferences())
-        repeat(205) { store.toggleFavorite(station(it.toString())) }
+        repeat(RadioStore.FAVORITES_CAP) {
+            assertTrue(store.toggleFavorite(station(it.toString())))
+        }
+        repeat(5) {
+            assertFalse(store.toggleFavorite(station((RadioStore.FAVORITES_CAP + it).toString())))
+        }
 
         val favorites = store.favorites()
         assertEquals(RadioStore.FAVORITES_CAP, favorites.size)
         assertEquals("0", favorites.first().uuid)
-        assertEquals("199", favorites.last().uuid)
+        assertEquals((RadioStore.FAVORITES_CAP - 1).toString(), favorites.last().uuid)
+        assertFalse(store.isFavorite(RadioStore.FAVORITES_CAP.toString()))
+
+        // Removing an existing favorite is always allowed, even at the cap.
+        assertFalse(store.toggleFavorite(station("0")))
+        assertEquals(RadioStore.FAVORITES_CAP - 1, store.favorites().size)
+        assertTrue(store.toggleFavorite(station("new")))
+        assertEquals("new", store.favorites().last().uuid)
     }
 
     @Test

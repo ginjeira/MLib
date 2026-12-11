@@ -15,6 +15,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val MAX_IMPORT_BYTES = 1L * 1024 * 1024 * 1024
+private const val LAST_MEDIA_KIND_KEY = "last_media_kind"
+private const val LAST_RADIO_UUID_KEY = "last_radio_uuid"
 
 class SpotygramApp(val platform: Platform) {
     init {
@@ -373,6 +375,49 @@ class SpotygramApp(val platform: Platform) {
     fun changeAndroidAutoAutoplay(value: Boolean) {
         prefs.edit().putBoolean("android_auto_autoplay", value).apply()
         androidAutoAutoplay.value = value
+    }
+
+    /** Records that the current playback is the music queue (explicit user start). */
+    fun recordLastMusic() {
+        prefs.edit().putString(LAST_MEDIA_KIND_KEY, LastMediaKind.MUSIC.key).apply()
+    }
+
+    /** Records a successfully started radio station as the last playback. */
+    fun recordLastRadio(uuid: String) {
+        val id = uuid.trim()
+        if (id.isEmpty()) return
+        prefs
+            .edit()
+            .putString(LAST_MEDIA_KIND_KEY, LastMediaKind.RADIO.key)
+            .putString(LAST_RADIO_UUID_KEY, id)
+            .apply()
+    }
+
+    /**
+     * Car auto-resume honours the last playback kind: a stored radio station restarts as a
+     * stream, otherwise the restored music queue resumes. A missing station, an HTTP-only
+     * snapshot that cannot be resolved, or a failed stream start also falls back to music.
+     * The setting stays off by default.
+     */
+    fun resumeLastForCar() {
+        val enabled = androidAutoAutoplay.value
+        if (!enabled) return
+        val kind = LastMediaKind.from(prefs.getString(LAST_MEDIA_KIND_KEY, null))
+        val station =
+            resumeStationForCar(
+                enabled = enabled,
+                isPlaying = player?.isPlaying == true,
+                kind = kind,
+                station =
+                    prefs.getString(LAST_RADIO_UUID_KEY, null)?.let { radio.station(it) },
+            )
+        if (station != null) {
+            scope.launch {
+                if (!radio.playAndRecord(station)) playback?.resumeForCar()
+            }
+        } else {
+            playback?.resumeForCar()
+        }
     }
 
     /** Starts a Radio Browser station without replacing the saved Track queue. */
