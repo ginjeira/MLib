@@ -36,8 +36,8 @@ sealed interface LoudnessJobState {
  * a path-only record also requires the modification time. Missing, stale, pending and error
  * records are all included again.
  *
- * Album-level analysis (the `loudness_albums` table) is still pending; this helper and the
- * job that uses it only produce per-track records.
+ * This helper and the job that uses it only produce per-track records; albums are aggregated
+ * afterwards by [SpotygramApp.refreshAlbumLoudness] from the current READY members.
  */
 internal fun selectLoudnessCandidates(
     tracks: List<Track>,

@@ -33,6 +33,11 @@ sealed interface PlaybackGainLookup {
  * without [Track.path] still resolves. Every known track always yields a [PlaybackGainLookup.Ready]
  * result: [fallbackGainTarget] provides a real non-boosting level when no measured or tag data
  * exists. Only a track with no usable identity at all yields [PlaybackGainLookup.NotReady].
+ *
+ * A current `UNSUPPORTED`/`ERROR` record is terminal for the same freshness rules as `READY`
+ * (payload key, size, mtime and analysis version): it resolves the fallback with
+ * `pending = false` instead of asking for another measurement. It only becomes eligible again
+ * when the payload identity/size/mtime or [LOUDNESS_ANALYSIS_VERSION] changes.
  */
 class PlaybackGainResolver(private val app: SpotygramApp) {
     private data class CacheKey(
@@ -131,7 +136,8 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
                 )
             }
             // Without album tags the measured album target outranks the track measurement.
-            if (albumRecord != null) {
+            // Measured album gain is only a MEASURED-mode target; REPLAYGAIN stays tag-driven.
+            if (settings.mode == LoudnessMode.MEASURED && albumRecord != null) {
                 val albumLufs = albumRecord.lufs
                 if (albumLufs != null && albumRecord.isCurrentAnalysis() && albumLufs.isFinite()) {
                     return PlaybackGainLookup.Ready(
@@ -143,22 +149,20 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
             }
         }
 
-        val record =
-            runCatching { app.library.loudnessForTrack(track.id) }.getOrNull()
-                ?: runCatching { app.library.loudnessForFileKey(track.fileKey) }.getOrNull()
+        val candidates =
+            listOfNotNull(
+                runCatching { app.library.loudnessForTrack(track.id) }.getOrNull(),
+                runCatching { app.library.loudnessForFileKey(track.fileKey) }.getOrNull(),
+            )
         val analysis =
-            record
-                ?.takeIf {
-                    it.status == LoudnessStatus.READY &&
-                        it.analysisVersion == LOUDNESS_ANALYSIS_VERSION &&
-                        if (file != null) {
-                            it.sourceSize == file.length() &&
-                                (it.isPayloadKeyed() || it.sourceMtime == file.lastModified())
-                        } else {
-                            track.size <= 0 || it.sourceSize == track.size.toLong()
-                        }
-                }
+            candidates
+                .firstOrNull { it.status == LoudnessStatus.READY && it.isCurrentFor(file, track) }
                 ?.toAnalysis()
+        val terminalCurrent =
+            candidates.any {
+                (it.status == LoudnessStatus.UNSUPPORTED || it.status == LoudnessStatus.ERROR) &&
+                    it.isCurrentFor(file, track)
+            }
         val target = resolveGainTarget(analysis, replayInfo, settings)
         if (target.resolved) {
             return PlaybackGainLookup.Ready(target, replayInfo, pending = false)
@@ -167,12 +171,25 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
         val known = track.available || file != null || track.fileKey.isNotEmpty()
         if (!known) return PlaybackGainLookup.NotReady
         // A valid READY record is final even when it cannot produce a gain (silent/short
-        // input maps to a non-finite LUFS). Only a missing/stale record is worth analyzing.
+        // input maps to a non-finite LUFS). The same holds for a current terminal
+        // UNSUPPORTED/ERROR record. Only a missing/stale record is worth analyzing.
         val pending =
-            settings.mode == LoudnessMode.MEASURED && target.gainDb == null && analysis == null
+            settings.mode == LoudnessMode.MEASURED &&
+                target.gainDb == null &&
+                analysis == null &&
+                !terminalCurrent
         return PlaybackGainLookup.Ready(fallbackGainTarget(settings), replayInfo, pending)
     }
 }
+
+private fun LoudnessTrackRecord.isCurrentFor(file: File?, track: Track): Boolean =
+    analysisVersion == LOUDNESS_ANALYSIS_VERSION &&
+        if (file != null) {
+            sourceSize == file.length() &&
+                (isPayloadKeyed() || sourceMtime == file.lastModified())
+        } else {
+            track.size <= 0 || sourceSize == track.size.toLong()
+        }
 
 private fun LoudnessAlbumRecord.isCurrentAnalysis(): Boolean =
     status == LoudnessStatus.READY && analysisVersion == LOUDNESS_ANALYSIS_VERSION

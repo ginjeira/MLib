@@ -589,6 +589,86 @@ class PlaybackGainResolverTest {
         }
     }
 
+    @Test
+    fun currentTerminalRecordsResolveFallbackWithoutPending() {
+        withApp { app, root ->
+            val file = File(root, "terminal.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("terminal", file.path, fileKey = "terminal-key")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.library.loudnessStore().linkTrack(track.id, "fk:terminal-key")
+
+            for (status in listOf(LoudnessStatus.UNSUPPORTED, LoudnessStatus.ERROR)) {
+                app.library.saveLoudness(
+                    LoudnessTrackRecord(
+                        contentKey = "fk:terminal-key",
+                        fileKey = "terminal-key",
+                        sourceSize = file.length(),
+                        sourceMtime = file.lastModified(),
+                        status = status,
+                        analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                    ),
+                )
+
+                val lookup = PlaybackGainResolver(app).load(track.id) as PlaybackGainLookup.Ready
+                assertEquals(GainSource.FALLBACK, lookup.target.source)
+                assertTrue(lookup.target.resolved)
+                assertFalse(lookup.pending)
+            }
+        }
+    }
+
+    @Test
+    fun staleTerminalRecordStillRequestsAnalysis() {
+        withApp { app, root ->
+            val file = File(root, "stale-terminal.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("stale-terminal", file.path, fileKey = "stale-terminal")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:stale-terminal",
+                    fileKey = "stale-terminal",
+                    sourceSize = file.length() - 1,
+                    status = LoudnessStatus.ERROR,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+            app.library.loudnessStore().linkTrack(track.id, "fk:stale-terminal")
+
+            val lookup = PlaybackGainResolver(app).load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.FALLBACK, lookup.target.source)
+            assertTrue(lookup.pending)
+        }
+    }
+
+    @Test
+    fun replayGainModeIgnoresMeasuredAlbumButMeasuredModeUsesIt() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.REPLAYGAIN)
+            val track = track("mode-album", path = "", fileKey = "mode-album")
+            app.library.state.value =
+                LibraryState(
+                    tracks = listOf(track),
+                    albums = listOf(album("album-mode", track.id)),
+                )
+            saveAlbum(app, "album-mode", lufs = -10.0, truePeakDbtp = -10.0, analyzedAt = 1)
+
+            val resolver = PlaybackGainResolver(app)
+            val replayGain =
+                resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.FALLBACK, replayGain.target.source)
+            assertFalse(replayGain.pending)
+
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val measured =
+                resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.MEASURED, measured.target.source)
+            assertEquals(-6f, measured.target.gainDb!!, 0.001f)
+            assertFalse(measured.pending)
+        }
+    }
+
     private fun album(id: String, vararg trackIds: String) =
         Album(
             id = id,

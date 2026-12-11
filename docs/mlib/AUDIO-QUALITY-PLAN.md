@@ -28,12 +28,13 @@
 | **3** | Equalizador gráfico personalizado | **IMPLEMENTADO (MVP, publicado na 0.1.63)** (validação pendente; §5) |
 | **4** | Perfil de EQ por superfície (telemóvel/tablet vs Android Auto) | **IMPLEMENTADO (MVP, publicado na 0.1.64)** (validação pendente; §5.6) |
 
-Limites registados nesta entrega: o parser de tags cobre ID3v2 (MP3) e Vorbis comment (FLAC) e
-**não suporta MP4/OGG**; essa limitação aplica-se ao **fallback ReplayGain**, não ao modo medido,
-que descodifica MP3/FLAC/M4A/MP4/OGG Vorbis/Opus/WAV a 44,1/48 kHz. O **ganho medido é apenas
-Android e só para ficheiros locais** (sem ganho medido no desktop, sem análise remota/streaming),
-é **ao nível da faixa** (sem ganho de álbum) e **não tem limiter dinâmico** além do teto estático
-de true peak; a validação em dispositivo/Android Auto continua pendente. **repeat-one não faz
+Limites registados nesta entrega: o parser de tags cobre ID3v2 (MP3), Vorbis comment (FLAC e
+Ogg/Vorbis), Opus (`OpusTags`, com `R128_*` em Q7.8) e MP4/M4A (freeform ReplayGain); WAV
+depende da medição. O **ganho medido é apenas Android** (sem ganho medido no desktop, sem
+análise remota/streaming) e cobre ficheiros locais e cache TDLib completa; inclui **ganho de
+álbum medido** (agregado energy-weighted com fingerprint) e um **limiter de segurança
+inter-sample** via `DynamicsProcessing` (API 28+), que **não** é um limiter true-peak
+sample-accurate. A validação em dispositivo/Android Auto continua pendente. **repeat-one não faz
 crossfade**; todas as definições são **locais por dispositivo** (fora de `LibrarySync.settings`);
 o crossfade verdadeiro é **Android-only**. A metadata de visibilidade é publicada no início da
 sobreposição e limpa no handoff; superfícies que ignoram atualizações de metadata a meio da
@@ -242,8 +243,9 @@ O modo **Loudness medida** acrescenta uma análise real por faixa a partir dos f
   invalidado por tamanho/mtime e `analysis_version`; a análise **nunca** altera o ficheiro.
 - **Job** (`LoudnessService.kt`): serviço em foreground `dataSync` com progresso/cancelamento
   sobre ficheiros locais/offline.
-- **Limitações:** track-level (sem ganho de álbum), sem limiter dinâmico além do teto estático,
-  Android-only, ficheiros locais apenas e validação em dispositivo pendente. Detalhe em
+- **Limitações:** ganho medido por faixa e por álbum, limiter de segurança inter-sample (não
+  true-peak sample-accurate), Android-only (desktop usa ReplayGain), ficheiros locais/cache
+  TDLib completa e validação em dispositivo pendente. Detalhe em
   [`LOUDNESS-NORMALIZATION.md`](LOUDNESS-NORMALIZATION.md).
 
 ---

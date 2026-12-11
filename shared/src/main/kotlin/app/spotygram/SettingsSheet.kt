@@ -200,12 +200,14 @@ fun SettingsSheet(
                     modifier = Modifier.clickable { loudnessModeDialog = true },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
-                Text(
-                    tr(R.string.loudness_auto_help),
-                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (loudnessMode != LoudnessMode.OFF) {
+                    Text(
+                        tr(R.string.loudness_auto_help),
+                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (measuredLoudnessSupported && loudnessMode == LoudnessMode.MEASURED) {
                     ListItem(
                         headlineContent = { Text(tr(R.string.volume_target_lufs)) },

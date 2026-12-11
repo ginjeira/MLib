@@ -594,13 +594,15 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         nextGain = NextGainTarget(item?.mediaId, null, false)
         // A new next item must not inherit the previous item's target while its lookup runs.
         clearNextGain()
+        // Recompute album mode even when there is no next item, so a single-track queue resets
+        // mpv's replaygain from album back to track.
+        val albumMode = applyAlbumMode()
         if (item == null) {
             nextGain = NextGainTarget.NONE
             app.platform.logCrossfade("next gain preload cleared (no next track)")
             return
         }
         app.platform.logCrossfade("next gain preload start id=${item.mediaId}")
-        val albumMode = applyAlbumMode()
         nextReplayGainJob =
             scope.launch {
                 val lookup = withContext(Dispatchers.IO) { gainResolver.load(item.mediaId, albumMode) }

@@ -170,8 +170,10 @@ Regras de fallback:
   registo fica `UNSUPPORTED`. Não há reamostragem silenciosa.
 - Codec/container que o `MediaCodec` do dispositivo não descodifique → `null` → `UNSUPPORTED`.
 - Sem medição (`UNSUPPORTED`/`ERROR`/`PENDING`) → fallback ReplayGain → neutro.
-- O parser de tags ReplayGain continua limitado a ID3v2 (MP3) e Vorbis comment (FLAC); para o
-  modo medido, M4A/MP4/OGG/Opus/WAV são analisados diretamente.
+- O parser de tags ReplayGain cobre ID3v2 (MP3), Vorbis comment (FLAC e Ogg/Vorbis), Opus
+  (`OpusTags`, incluindo `R128_TRACK_GAIN`/`R128_ALBUM_GAIN` em Q7.8) e MP4/M4A (freeform
+  `com.apple.iTunes:replaygain_*`); para o modo medido, M4A/MP4/OGG/Opus/WAV são analisados
+  diretamente.
 
 O true peak tem transitórios nas fronteiras (zero-padding), pelo que inícios/fins abruptos
 podem mostrar o impulso habitual do filtro.
@@ -185,8 +187,11 @@ podem mostrar o impulso habitual do filtro.
 - A cache é invalidada quando o tamanho ou o mtime do ficheiro mudam, ou quando
   `analysis_version` não é a atual. `LoudnessStore.deleteStale()` remove linhas de versões
   antigas do contrato.
-- Uma seleção de análise só faz skip de um registo `READY` com a versão atual e tamanho/mtime
-  coincidentes; `PENDING`, `ERROR`, `UNSUPPORTED` e desatualizados voltam a ser analisados.
+- Uma seleção de análise em massa só faz skip de um registo `READY` com a versão atual e
+  tamanho/mtime coincidentes; `PENDING`, desatualizados e `ERROR`/`UNSUPPORTED` são novamente
+  tentados numa execução manual. Na análise on-demand, um `UNSUPPORTED`/`ERROR` **atual**
+  (mesmo payload, tamanho/mtime e `analysis_version`) é **terminal** e não volta a ser medido
+  até o payload/versão mudar; um `READY` atual é apenas reutilizado/ligado.
 - **A análise nunca escreve no ficheiro de media.** Lê bytes/descodifica para PCM em memória e
   grava apenas o resultado na base de dados local. Não altera tags, caminho, tamanho nem hash.
 - A cache é local ao dispositivo e não faz parte do CloudSync.
@@ -327,8 +332,8 @@ ganho** (path-independent) da **medição** (on-demand, só ficheiros completos)
   pelo que o upgrade do fallback para a medição e o ganho pós-handoff deixam de mudar em degrau.
 - **Álbum medido:** implementado na Fase 1c (agregado energy-weighted + fingerprint); residual
   de staleness de membership até ao refresh (§14.5).
-- **ReplayGain limitado:** o parser de tags continua limitado a ID3v2 TXXX (MP3) e Vorbis
-  comment (FLAC); MP4/M4A/OGG/Opus/WAV dependem da medição.
+- **ReplayGain:** o parser cobre ID3v2 TXXX (MP3), Vorbis comment (FLAC e Ogg/Vorbis), Opus
+  (`OpusTags` com `R128_*`) e MP4/M4A (freeform ReplayGain); WAV depende da medição.
 - **Limiter de segurança (Fase 3):** o teto estático mantém-se e a Fase 3 (§16) acrescenta um
   limiter `DynamicsProcessing`; continua a não haver limiter true-peak sample-accurate.
 - **Validação em dispositivo pendente:** Android e Android Auto/DHU por validar.
@@ -403,9 +408,9 @@ normalização e default-on: Android novo liga `MEASURED`, escolha explícita/de
 ### 11.5 Residual (inalterado)
 
 Rampa de ganho implementada na Fase 2 (§15); álbum medido implementado na Fase 1c (residual de
-staleness de membership); parser ReplayGain limitado a ID3v2 TXXX (MP3) e Vorbis comment (FLAC);
-limiter de segurança na Fase 3 (§16), sem limiter true-peak sample-accurate; validação em
-dispositivo/Android Auto continua pendente.
+staleness de membership); parser ReplayGain cobre ID3v2, FLAC, Ogg/Vorbis, Opus (R128) e
+MP4/M4A; limiter de segurança na Fase 3 (§16), sem limiter true-peak sample-accurate; validação
+em dispositivo/Android Auto continua pendente.
 
 ---
 
@@ -453,7 +458,8 @@ reprodução. Não altera o medidor BS.1770, a fórmula de ganho medida nem a ca
 
 ### 12.5 Residual
 
-- Tags de álbum ainda só em ID3v2/FLAC; Ogg/Opus/MP4/M4A não são lidos.
+- Tags de álbum também em Ogg/Vorbis, Opus (ReplayGain/R128) e MP4/M4A desde a Fase 1b (§13);
+  esta secção descreve apenas o estado da Fase 1a.
 - Álbum **medido** (agregação por álbum) é tratado na Fase 1c (§14).
 - Rampa de ganho implementada na Fase 2 (§15); limiter de segurança na Fase 3 (§16), sem
   limiter sample-accurate; validação em dispositivo/Android Auto pendente.
@@ -486,7 +492,7 @@ on-demand continua a ter prioridade sobre as tags.
 ### 13.3 Limites e robustez
 
 - Ogg: pré-leitura limitada a **2 MB**; máximo de **4096** Vorbis comments; páginas/pacotes
-  truncados ou com CRC/segmentos inválidos devolvem `null`.
+  truncados ou com segmentos inválidos devolvem `null` (o CRC não é validado).
 - MP4: pré-leitura limitada a **8 MB**; máximo de **8192** átomos; texto freeform limitado a
   **4096 bytes** por `mean`/`name`/`data`.
 - Qualquer estrutura malformada (tamanho de átomo inválido, header em falta, offset fora dos

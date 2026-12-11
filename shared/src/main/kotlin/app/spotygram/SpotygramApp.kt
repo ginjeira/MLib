@@ -1494,8 +1494,9 @@ class SpotygramApp(val platform: Platform) {
      *
      * A PENDING row is written before each measurement so an interrupted run is retried, but
      * no partial result is ever stored. Success writes READY with the BS.1770 values; a null
-     * result writes UNSUPPORTED and an exception writes ERROR. Album-level loudness is still
-     * pending, and nothing here changes playback gain or the Settings UI.
+     * result writes UNSUPPORTED and an exception writes ERROR. Albums whose aggregate actually
+     * changed are refreshed once at the end, followed by a single playback notification; the
+     * run itself never changes the playback mode or the Settings UI.
      */
     suspend fun runLoudnessJob(
         trackIds: Set<String>? = null,
@@ -1571,17 +1572,22 @@ class SpotygramApp(val platform: Platform) {
                 onProgress(done, total, track.title)
             }
             loudnessJob.value = LoudnessJobState.Done(analyzed, failed)
-            // A completed album can now be aggregated from its freshly measured members.
+            // A completed album can now be aggregated from its freshly measured members. The
+            // refresh is changed-only, so an unchanged aggregate writes nothing.
+            var albumChanged = false
             if (analyzedAlbumIds.isNotEmpty()) {
                 withContext(Dispatchers.IO) {
                     for (albumId in analyzedAlbumIds) {
-                        refreshAlbumLoudnessIfPossible(albumId, notify = false)
+                        if (refreshAlbumLoudnessIfPossible(albumId, notify = false)) {
+                            albumChanged = true
+                        }
                     }
                 }
             }
-            // A bulk run that wrote new measurements must invalidate the memoized target and
-            // refresh the audible/next gain (the queue defers while a crossfade is active).
-            if (analyzed > 0) {
+            // A bulk run that wrote new measurements (or changed an album) invalidates the
+            // memoized target and refreshes the audible/next gain exactly once (the queue
+            // defers while a crossfade is active).
+            if (analyzed > 0 || albumChanged) {
                 withContext(Dispatchers.Main.immediate) { playback?.onGainDataChanged() }
             }
         } catch (e: CancellationException) {
@@ -1681,15 +1687,21 @@ class SpotygramApp(val platform: Platform) {
     }
 
     /**
-     * Measures one track from its complete local/TDLib file unless a current READY record
-     * already matches the source. Partial downloads are skipped. A reuse or a successful
-     * measurement links the record and asks playback to re-resolve the current and next gain.
+     * Measures one track from its complete local/TDLib file unless a current record already
+     * matches the source. Partial downloads are skipped.
+     *
+     * Returns true only when a new READY measurement was stored. A current READY record is
+     * linked (if needed) and reused without analysis, and a current UNSUPPORTED/ERROR record is
+     * terminal: it is kept until the payload key/size/mtime or [LOUDNESS_ANALYSIS_VERSION]
+     * changes, so neither case returns true or requests another measurement. A fresh
+     * measurement refreshes the album aggregate and asks playback to re-resolve the current and
+     * next gain; a READY reuse or link-only call never notifies.
      */
-    suspend fun ensureTrackLoudness(trackId: String) {
-        if (!platform.supportsLoudnessAnalysis) return
-        if (loudnessSettings().mode != LoudnessMode.MEASURED) return
-        val track = track(trackId) ?: return
-        val changed =
+    suspend fun ensureTrackLoudness(trackId: String): Boolean {
+        if (!platform.supportsLoudnessAnalysis) return false
+        if (loudnessSettings().mode != LoudnessMode.MEASURED) return false
+        val track = track(trackId) ?: return false
+        val measured =
             withContext(Dispatchers.IO) {
                 val file = loudnessSourceFile(track, telegram.files) ?: return@withContext false
                 val store = library.loudnessStore()
@@ -1701,21 +1713,26 @@ class SpotygramApp(val platform: Platform) {
                 val mtime = file.lastModified()
                 fun current(record: LoudnessTrackRecord?): Boolean =
                     record != null &&
-                        record.status == LoudnessStatus.READY &&
                         record.analysisVersion == LOUDNESS_ANALYSIS_VERSION &&
                         record.sourceSize == size &&
                         (record.isPayloadKeyed() || record.sourceMtime == mtime)
-                if (current(store.track(contentKey))) {
+                fun reusable(record: LoudnessTrackRecord?): Boolean =
+                    record != null &&
+                        current(record) &&
+                        (record.status == LoudnessStatus.READY ||
+                            record.status == LoudnessStatus.UNSUPPORTED ||
+                            record.status == LoudnessStatus.ERROR)
+                if (reusable(store.track(contentKey))) {
                     store.linkTrack(trackId, contentKey)
-                    return@withContext true
+                    return@withContext false
                 }
                 loudnessAnalysis.withLock {
                     // Another request may have finished this payload while waiting for the
                     // lock; never measure the same file twice. A running bulk job cannot
                     // cover a stream, so it must not block this path.
-                    if (current(store.track(contentKey))) {
+                    if (reusable(store.track(contentKey))) {
                         store.linkTrack(trackId, contentKey)
-                        return@withLock true
+                        return@withLock false
                     }
                     val base =
                         LoudnessTrackRecord(
@@ -1730,33 +1747,34 @@ class SpotygramApp(val platform: Platform) {
                     measureLoudness(store, base, file) == LoudnessStatus.READY
                 }
             }
-        if (changed) {
+        if (measured) {
             val albumId = library.state.value.albumIdByTrack[trackId]
-            val albumSaved =
+            val albumChanged =
                 if (albumId != null) {
                     withContext(Dispatchers.IO) {
-                        refreshAlbumLoudnessIfPossible(albumId, notify = true)
+                        refreshAlbumLoudnessIfPossible(albumId, notify = false)
                     }
                 } else {
                     false
                 }
-            // An incomplete album leaves the track-level target to refresh on its own.
-            if (!albumSaved && playback != null) {
+            if (measured || albumChanged) {
                 withContext(Dispatchers.Main.immediate) { playback?.onGainDataChanged() }
             }
         }
+        return measured
     }
 
     /**
      * Recomputes the cached loudness for [albumId] from its current READY track measurements.
      *
      * Does nothing until every member has a usable record, so a partially analyzed album is
-     * never stored. A successful save invalidates the playback gain cache and re-applies the
-     * audible/next target (the queue defers that while a crossfade owns the engines).
+     * never stored. A READY row whose fingerprint, LUFS, true peak and track count already
+     * match the aggregate is left untouched and returns false. Only an actual change is
+     * written, and only then does [notify] re-apply the audible/next target (the queue defers
+     * that while a crossfade owns the engines).
      */
-    suspend fun refreshAlbumLoudness(albumId: String) {
+    suspend fun refreshAlbumLoudness(albumId: String): Boolean =
         refreshAlbumLoudnessIfPossible(albumId, notify = true)
-    }
 
     private suspend fun refreshAlbumLoudnessIfPossible(
         albumId: String,
@@ -1779,6 +1797,15 @@ class SpotygramApp(val platform: Platform) {
                 result
             } ?: return false
         val aggregate = aggregateAlbumLoudness(members) ?: return false
+        val existing = withContext(Dispatchers.IO) { library.loudnessAlbum(albumId) }
+        val unchanged =
+            existing != null &&
+                existing.status == LoudnessStatus.READY &&
+                existing.memberFingerprint == aggregate.memberFingerprint &&
+                existing.lufs == aggregate.lufs &&
+                existing.truePeakDbtp == aggregate.truePeakDbtp &&
+                existing.trackCount == aggregate.trackCount
+        if (unchanged) return false
         withContext(Dispatchers.IO) {
             library.saveLoudnessAlbum(
                 LoudnessAlbumRecord(

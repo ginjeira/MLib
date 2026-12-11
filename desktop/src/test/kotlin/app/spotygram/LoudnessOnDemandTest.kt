@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -101,7 +102,7 @@ class LoudnessOnDemandTest {
                 ),
             )
 
-            app.ensureTrackLoudness(track.id)
+            assertFalse(app.ensureTrackLoudness(track.id))
 
             assertEquals(0, calls.get())
             assertEquals(
@@ -221,6 +222,94 @@ class LoudnessOnDemandTest {
         }
     }
 
+    @Test
+    fun currentTerminalRecordIsLinkedWithoutAnalyzing() {
+        val calls = AtomicInteger()
+        withApp(
+            analyzer = {
+                calls.incrementAndGet()
+                analysis()
+            }
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val cached = File(root, "terminal.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val track = track(fileId = 7, fileKey = "terminal-key")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, cached, complete = true)
+
+            for (status in listOf(LoudnessStatus.UNSUPPORTED, LoudnessStatus.ERROR)) {
+                app.library.saveLoudness(
+                    LoudnessTrackRecord(
+                        contentKey = "fk:terminal-key",
+                        fileKey = "terminal-key",
+                        sourceSize = cached.length(),
+                        sourceMtime = cached.lastModified(),
+                        status = status,
+                        analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                    ),
+                )
+
+                assertFalse(app.ensureTrackLoudness(track.id))
+
+                assertEquals(0, calls.get())
+                assertEquals(
+                    "fk:terminal-key",
+                    app.library.loudnessStore().contentKeyForTrack(track.id),
+                )
+                assertEquals(
+                    status,
+                    app.library.loudnessStore().track("fk:terminal-key")!!.status,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun albumRefreshWritesOnlyWhenAggregateChanges() {
+        withApp(
+            analyzer = {
+                analysis()
+            }
+        ) { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track(fileId = 7, fileKey = "album-track")
+            app.library.state.value =
+                LibraryState(
+                    tracks = listOf(track),
+                    albums = listOf(album("album-1", track.id)),
+                )
+            fun saveRecord(lufs: Double, sourceSize: Long = track.size) {
+                app.library.saveLoudness(
+                    LoudnessTrackRecord(
+                        contentKey = "fk:album-track",
+                        fileKey = "album-track",
+                        sourceSize = sourceSize,
+                        lufs = lufs,
+                        truePeakDbtp = -2.0,
+                        status = LoudnessStatus.READY,
+                        analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                    ),
+                )
+                app.library.loudnessStore().linkTrack(track.id, "fk:album-track")
+            }
+
+            saveRecord(-20.0)
+            assertTrue(app.refreshAlbumLoudness("album-1"))
+            val first = app.library.loudnessAlbum("album-1")!!
+            assertEquals(-20.0, first.lufs!!, 0.001)
+
+            assertFalse(app.refreshAlbumLoudness("album-1"))
+            assertEquals(first.analyzedAt, app.library.loudnessAlbum("album-1")!!.analyzedAt)
+
+            saveRecord(-10.0)
+            assertTrue(app.refreshAlbumLoudness("album-1"))
+            assertEquals(-10.0, app.library.loudnessAlbum("album-1")!!.lufs!!, 0.001)
+
+            saveRecord(-10.0, sourceSize = track.size + 1)
+            assertTrue(app.refreshAlbumLoudness("album-1"))
+        }
+    }
+
     private suspend fun awaitReady(store: LoudnessStore, key: String) {
         withTimeout(5_000) {
             while (store.track(key)?.status != LoudnessStatus.READY) delay(10)
@@ -263,6 +352,17 @@ class LoudnessOnDemandTest {
             date = 0,
             path = "",
             fileKey = fileKey,
+        )
+
+    private fun album(id: String, vararg trackIds: String) =
+        Album(
+            id = id,
+            title = "Album $id",
+            artist = "Artist",
+            isAutoDetected = false,
+            createdAt = 0,
+            updatedAt = 0,
+            tracks = trackIds.toList(),
         )
 
     private fun withApp(
