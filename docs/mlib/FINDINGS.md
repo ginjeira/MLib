@@ -1,7 +1,7 @@
 # MLib — Registo Canónico de Achados (FINDINGS)
 
-**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026; Centro de Metadados nas Definições 0.1.57: 08-12-2026; correção P0 do crossfade 0.1.58: 08-12-2026; crossfade até 60 s 0.1.59: 09-12-2026; normalização de loudness medida P1 ao nível da faixa 0.1.60: 09-12-2026; correção do bind legacy do Android Auto 0.1.61: 09-12-2026; correção do latch de agendamento/ganho do crossfade 0.1.62: 09-12-2026; duplicados/custom EQ 0.1.63: 10-12-2026; normalização streams/on-demand 0.1.64: 10-12-2026; release 0.1.64: 11-12-2026; normalização v2 0.1.65 publicada: 11-12-2026)
-**Versão:** 1.18 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56 + Centro de Metadados nas Definições 0.1.57 + correção P0 do contrato de ganho do crossfade 0.1.58 + crossfade até 60 s 0.1.59 + normalização de loudness medida P1 track-level 0.1.60 + correção do bind legacy do Android Auto 0.1.61 + correção do latch de agendamento/ganho do crossfade 0.1.62 + duplicados/custom EQ 0.1.63 + normalização streams/on-demand 0.1.64 + normalização v2 0.1.65)
+**Data:** 05-12-2026 (pós-remediação 0.1.44: 06-12-2026; pós-remediação 0.1.45: 06-12-2026; 0.1.46: 06-12-2026; 0.1.47: 06-12-2026; 0.1.48: 07-12-2026; 0.1.49: 07-12-2026; 0.1.50: 07-12-2026; Smart Library 0.1.51: 07-12-2026; Metadata Center M1 0.1.52: 07-12-2026; Metadata Center M2 0.1.53: 07-12-2026; Metadata Center M2 speed 0.1.54: 07-12-2026; fluxo consolidado 0.1.55: 07-12-2026; tarefa em segundo plano 0.1.56: 07-12-2026; Centro de Metadados nas Definições 0.1.57: 08-12-2026; correção P0 do crossfade 0.1.58: 08-12-2026; crossfade até 60 s 0.1.59: 09-12-2026; normalização de loudness medida P1 ao nível da faixa 0.1.60: 09-12-2026; correção do bind legacy do Android Auto 0.1.61: 09-12-2026; correção do latch de agendamento/ganho do crossfade 0.1.62: 09-12-2026; duplicados/custom EQ 0.1.63: 10-12-2026; normalização streams/on-demand 0.1.64: 10-12-2026; release 0.1.64: 11-12-2026; normalização v2 0.1.65 publicada: 11-12-2026; rádio 0.1.66: 11-12-2026)
+**Versão:** 1.18 (consolidação RC0–RC6 + pós-remediação 0.1.44 + 0.1.45 + funcionalidades de áudio 0.1.46 + crossfade verdadeiro 0.1.47 + correção de updates e visibilidade do crossfade 0.1.48 + consolidação do crossfade 0.1.49 + deteção automática de atualizações e ganho no crossfade 0.1.50 + Smart Library A+B 0.1.51 + Metadata Center M1 0.1.52 + Metadata Center M2 0.1.53 + aceleração local-first do M2 0.1.54 + fluxo consolidado M1→M2 0.1.55 + tarefa em segundo plano 0.1.56 + Centro de Metadados nas Definições 0.1.57 + correção P0 do contrato de ganho do crossfade 0.1.58 + crossfade até 60 s 0.1.59 + normalização de loudness medida P1 track-level 0.1.60 + correção do bind legacy do Android Auto 0.1.61 + correção do latch de agendamento/ganho do crossfade 0.1.62 + duplicados/custom EQ 0.1.63 + normalização streams/on-demand 0.1.64 + normalização v2 0.1.65 + rádio 0.1.66)
 **Fontes:** `MLib_Avaliacao_Independente_2026-12-05.md` (rev. 3) + `MLib_Plano_Correcao_Waves_2026-12-05.md`
 **Natureza:** registo único de achados. Um achado que não conste aqui deve ser registado antes de ser corrigido.
 **Estado global:** RC0–RC6 implementadas; verificação final registada abaixo. Os estados refletem a evidência consolidada de 05-12-2026.
@@ -637,3 +637,17 @@ dispositivo/Android Auto da fusão em massa e da ausência de ressurreição con
 **Limites:** o fallback `pending` garante nível definido e crossfade; o upgrade para a medição é
 suavizado pela rampa da Fase 2 (LOUD-10). A normalização v2 foi publicada na 0.1.65 (run
 48776234502, 11-12-2026). A contagem global de RC não muda; este bloco é pós-0.1.63.
+
+---
+
+## Rádio via Radio Browser (0.1.66)
+
+**Data:** 11-12-2026.
+
+> **Natureza:** regista o Lote 5a (Rádio) e a retomada automática no Android Auto. O rádio é
+> reproduzido pelo composite/MediaSession existente; favoritas e recentes são JSON local (não
+> sincronizado). A contagem global de RC não muda; este bloco é pós-0.1.65 e não está publicado.
+
+| ID | Área | Estado | Evidência (file:line) | Teste | Notas |
+|---|---|---|---|---|---|
+| RAD-01 | Limite de tabs AA / reprodução externa | DOCUMENTADO | `AutoLibrary.kt` (raiz Home/Library/Radio); `RadioBrowserClient.kt`; `Changelog.kt` | `RadioBrowserClientTest`; `RadioRepositoryTest`; `RadioStoreTest` | A raiz do Android Auto tem no máximo quatro tabs (Início/Biblioteca/Rádio) para respeitar o limite de tabs do carro; a pesquisa de rádio no AA não está disponível (apenas pesquisa de faixas). O rádio toca por reprodução externa no composite/sessão existente. Residuais: sem metadados ICY now-playing nem reconexão de stream, rádio não suportada no desktop e validação em dispositivo/Android Auto/DHU pendente. |
