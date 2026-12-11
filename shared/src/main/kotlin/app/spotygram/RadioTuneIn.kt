@@ -62,21 +62,24 @@ class HttpRadioTuneInTransport : RadioTuneInTransport {
             }
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val body =
-                if (stream != null && !isAudioResponse(contentType)) {
-                    stream.use { readBounded(it) }
-                } else {
-                    ""
-                }
+                stream?.use { input ->
+                    // Audio, video and generic binary bodies are never buffered. Generic
+                    // octet-stream redirects can point at a live stream, so only close them.
+                    if (shouldReadBody(contentType)) readBounded(input) else ""
+                }.orEmpty()
             RadioTuneInResponse(status, body, location, contentType)
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun isAudioResponse(contentType: String): Boolean {
+    /** Playlist/JSON bodies are text; audio, video and generic binary bodies are not read. */
+    private fun shouldReadBody(contentType: String): Boolean {
         val type = contentType.substringBefore(';').trim().lowercase(Locale.ROOT)
-        if (type.isEmpty() || "mpegurl" in type) return false
-        return type.startsWith("audio/") || type.startsWith("video/")
+        if (type.isEmpty() || "mpegurl" in type) return true
+        if (type.startsWith("audio/") || type.startsWith("video/")) return false
+        if (type == "application/octet-stream" || type == "binary/octet-stream") return false
+        return true
     }
 
     private fun readBounded(input: InputStream): String {

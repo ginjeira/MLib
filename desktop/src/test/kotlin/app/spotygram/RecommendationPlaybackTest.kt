@@ -4,9 +4,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
 import org.junit.Test
 
 class RecommendationPlaybackTest {
+    companion object {
+        @JvmStatic
+        @BeforeClass
+        fun installText() {
+            TestAppText.install()
+        }
+    }
+
     private fun track(id: String, title: String = "Track $id") =
         Track(
             id = id,
@@ -67,6 +76,23 @@ class RecommendationPlaybackTest {
             )
 
         assertTrue(AutoRecommendations.playlistTracks("rec:playlist:7", state).isEmpty())
+    }
+
+    @Test
+    fun queueMediaItemsKeepBareTrackIdsForWindowConsistency() {
+        val state =
+            LibraryState(
+                tracks = listOf(track("a"), track("b"), track("c")),
+                playlists =
+                    listOf(
+                        Playlist(id = 7, name = "Road trip", tracks = listOf("c", "a", "b"))
+                    ),
+            )
+        val tracks = AutoRecommendations.playlistTracks("rec:playlist:7", state)
+
+        // PlaybackQueue installs ids.map { it.id } and Track.mediaItem() must use the same
+        // bare id. The recommended-playlist future now returns this window, not track:<id>.
+        assertEquals(listOf("c", "a", "b"), tracks.map { it.mediaItem().mediaId })
     }
 
     @Test

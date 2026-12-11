@@ -40,6 +40,10 @@ data class RadioStation(
     val isTuneIn: Boolean
         get() = source == RADIO_SOURCE_TUNEIN || uuid.startsWith("tunein:")
 
+    /** True for a TuneIn directory snapshot whose URL still points at `Tune.ashx`. */
+    val isTuneInPlaceholder: Boolean
+        get() = isTuneIn && isTuneInResolveEndpoint(urlResolved)
+
     /** Serializes with the same field names returned by the Radio Browser API. */
     fun toJson(): JSONObject =
         JSONObject()
@@ -122,3 +126,8 @@ data class RadioStation(
         }
     }
 }
+
+/** A TuneIn `Tune.ashx` endpoint is a resolver placeholder, never a playable stream URL. */
+fun isTuneInResolveEndpoint(url: String): Boolean =
+    url.contains("opml.radiotime.com/Tune.ashx", ignoreCase = true) ||
+        url.contains("/Tune.ashx", ignoreCase = true)

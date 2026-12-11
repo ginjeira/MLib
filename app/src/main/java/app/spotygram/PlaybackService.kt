@@ -23,7 +23,12 @@ import androidx.media3.session.SessionError
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
@@ -271,7 +276,7 @@ class PlaybackService : MediaLibraryService() {
                         ?.mediaId
                         ?.takeIf { AutoRecommendations.isPlaylist(it) }
                 if (recommendedPlaylist != null) {
-                    return recommendedPlaylistSetMediaItems(recommendedPlaylist)
+                    return recommendedPlaylistSetMediaItems(recommendedPlaylist, player)
                 }
                 if (mediaItems.any { isRadioMediaId(it.mediaId) }) {
                     // Checkpoint the music position before the stream takes the engine.
@@ -341,34 +346,23 @@ class PlaybackService : MediaLibraryService() {
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
                 mediaItems: List<androidx.media3.common.MediaItem>,
-            ): ListenableFuture<List<androidx.media3.common.MediaItem>> =
-                Futures.immediateFuture(
-                    mediaItems.flatMap { item ->
-                        when {
-                            // A recommended playlist is a playable leaf that expands to its
-                            // tracks in stored order; it is never browsable in the car.
-                            AutoRecommendations.isPlaylist(item.mediaId) ->
-                                AutoRecommendations.playlistTracks(
-                                    item.mediaId,
-                                    app.library.state.value,
-                                ).map(::trackMediaItem)
-                            // Collections are browsable folders; only station leaves resolve.
-                            isRadioCollectionId(item.mediaId) -> emptyList()
-                            item.mediaId.startsWith(AutoLibrary.RADIO_PREFIX) ->
-                                listOfNotNull(radioMediaItemForId(item.mediaId))
-                            item.isExternalStreamItem() -> listOf(item.asExternalStreamItem())
-                            else -> {
-                                // Play-all may add a playable collection node directly.
-                                val collection = collectionTracks(item)
-                                if (collection.isNotEmpty()) {
-                                    collection.map(::trackMediaItem)
-                                } else {
-                                    listOfNotNull(playableMediaItem(item))
-                                }
-                            }
-                        }
+            ): ListenableFuture<List<androidx.media3.common.MediaItem>> {
+                // Radio placeholders must be resolved and probed before Media3 ever sees a
+                // stream URI. Returning the callback immediately keeps the main thread free.
+                val future = SettableFuture.create<List<androidx.media3.common.MediaItem>>()
+                app.scope.launch(Dispatchers.IO) {
+                    try {
+                        val resolved = resolveAddedMediaItems(mediaItems)
+                        if (!future.isCancelled) future.set(resolved)
+                    } catch (error: CancellationException) {
+                        future.cancel(true)
+                        throw error
+                    } catch (error: Exception) {
+                        if (!future.isCancelled) future.setException(error)
                     }
-                )
+                }
+                return future
+            }
         }
 
         session = MediaLibrarySession.Builder(this, sessionPlayer, callback)
@@ -609,12 +603,19 @@ class PlaybackService : MediaLibraryService() {
     private fun isRadioMediaId(id: String): Boolean =
         isRadioCollectionId(id) || id.startsWith(AutoLibrary.RADIO_PREFIX)
 
-    private fun radioMediaItemForId(mediaId: String): androidx.media3.common.MediaItem? =
-        app.radio.station(mediaId.removePrefix(AutoLibrary.RADIO_PREFIX))
-            ?.let(::radioMediaItem)
+    private suspend fun radioMediaItemForId(
+        mediaId: String,
+    ): androidx.media3.common.MediaItem? {
+        val station =
+            app.radio.station(mediaId.removePrefix(AutoLibrary.RADIO_PREFIX))
+                ?: return null
+        val resolved = app.radio.resolvePlayable(station) ?: return null
+        return radioMediaItem(resolved)
+    }
 
     private fun radioMediaItem(station: RadioStation): androidx.media3.common.MediaItem? {
-        if (!station.isHttpsPlayable) return null
+        // Never expose an OPML/Tune.ashx placeholder (or a plain HTTP URL) to ExoPlayer.
+        if (!station.isHttpsPlayable || station.isTuneInPlaceholder) return null
         val artwork =
             station.favicon.trim().takeIf {
                 it.startsWith("https://") || it.startsWith("data:image/")
@@ -629,6 +630,36 @@ class PlaybackService : MediaLibraryService() {
             mediaId = "${AutoLibrary.RADIO_PREFIX}${station.uuid}",
         )
     }
+
+    /** Resolves every radio leaf in an add request, preserving order and skipping failures. */
+    private suspend fun resolveAddedMediaItems(
+        mediaItems: List<androidx.media3.common.MediaItem>,
+    ): List<androidx.media3.common.MediaItem> =
+        mediaItems.flatMap { item ->
+            when {
+                // A recommended playlist is a playable leaf that expands to its tracks in
+                // stored order; it is never browsable in the car.
+                AutoRecommendations.isPlaylist(item.mediaId) ->
+                    AutoRecommendations.playlistTracks(
+                        item.mediaId,
+                        app.library.state.value,
+                    ).map(::trackMediaItem)
+                // Collections are browsable folders; only station leaves resolve.
+                isRadioCollectionId(item.mediaId) -> emptyList()
+                item.mediaId.startsWith(AutoLibrary.RADIO_PREFIX) ->
+                    listOfNotNull(radioMediaItemForId(item.mediaId))
+                item.isExternalStreamItem() -> listOf(item.asExternalStreamItem())
+                else -> {
+                    // Play-all may add a playable collection node directly.
+                    val collection = collectionTracks(item)
+                    if (collection.isNotEmpty()) {
+                        collection.map(::trackMediaItem)
+                    } else {
+                        listOfNotNull(playableMediaItem(item))
+                    }
+                }
+            }
+        }
 
     /**
      * Builds a playable, non-browsable recommendation leaf. Playlists stay playable so the
@@ -683,12 +714,14 @@ class PlaybackService : MediaLibraryService() {
             .build()
 
     /**
-     * Starts a recommended playlist from its first track in stored order. The returned future
-     * contains the full expanded timeline at index 0; PlaybackQueue still owns the real queue
-     * bookkeeping, persistence and listening history.
+     * Starts a recommended playlist from its first track in stored order. PlaybackQueue
+     * installs the real timeline with its own bare track ids, so the future must return that
+     * exact window instead of rebuilding `track:<id>` items over it. Rebuilding would desync
+     * gain/resume/window bookkeeping on the very first transition.
      */
     private fun recommendedPlaylistSetMediaItems(
         mediaId: String,
+        player: Player,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         val tracks = AutoRecommendations.playlistTracks(mediaId, app.library.state.value)
         // An empty expansion must not clear the current queue. A failed future is reported
@@ -698,7 +731,7 @@ class PlaybackService : MediaLibraryService() {
         // persisted mode, so this start is transient: it does not overwrite the user's saved
         // shuffle preference, and repeat is forced off so REPEAT_MODE_ONE cannot loop track 0.
         val mode = recommendationStartMode()
-        session.player.shuffleModeEnabled = false
+        player.shuffleModeEnabled = false
         queue.start(
             tracks,
             0,
@@ -706,11 +739,25 @@ class PlaybackService : MediaLibraryService() {
             repeat = mode.repeat,
             persistMode = false,
         )
-        val items = tracks.map(::trackMediaItem)
+        if (player.currentMediaItem?.mediaId != tracks.first().id) {
+            return emptySetMediaItems()
+        }
+        val window = (0 until player.mediaItemCount).map(player::getMediaItemAt)
         return Futures.immediateFuture(
-            MediaSession.MediaItemsWithStartPosition(items, 0, 0L)
+            MediaSession.MediaItemsWithStartPosition(
+                window,
+                player.currentMediaItemIndex,
+                player.currentPosition,
+            )
         )
     }
+
+    private data class RadioPlaybackWindow(
+        val items: List<androidx.media3.common.MediaItem>,
+        val startIndex: Int,
+        val startPositionMs: Long,
+        val selected: RadioStation,
+    )
 
     private fun radioSetMediaItems(
         mediaItems: List<androidx.media3.common.MediaItem>,
@@ -719,25 +766,97 @@ class PlaybackService : MediaLibraryService() {
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         // A collection id is a folder, not a playable timeline. Only station leaves play.
         val selectedId = mediaItems.getOrNull(startIndex)?.mediaId
-        if (selectedId == null || isRadioCollectionId(selectedId)) return unavailableSetMediaItems()
-        val expanded = mutableListOf<androidx.media3.common.MediaItem>()
-        for (item in mediaItems) {
-            if (item.mediaId.startsWith(AutoLibrary.RADIO_PREFIX)) {
-                radioMediaItemForId(item.mediaId)?.let(expanded::add)
+        if (selectedId == null ||
+            isRadioCollectionId(selectedId) ||
+            !selectedId.startsWith(AutoLibrary.RADIO_PREFIX)
+        ) {
+            return unavailableSetMediaItems()
+        }
+        // Resolution (health probe, re-resolve, HTTPS check) and the TuneIn kill switch run
+        // on IO. The callback thread only wires the future, so Android Auto never blocks.
+        val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+        app.scope.launch(Dispatchers.IO) {
+            try {
+                val built =
+                    buildRadioPlaybackWindow(mediaItems, startIndex, startPositionMs)
+                if (built == null) {
+                    if (!future.isCancelled) {
+                        future.setException(
+                            UnsupportedOperationException("No playable radio station")
+                        )
+                    }
+                } else if (!future.isCancelled) {
+                    // Record only after a resolved, probed item exists; never pre-record.
+                    app.radio.recordPlayed(built.selected)
+                    future.set(
+                        MediaSession.MediaItemsWithStartPosition(
+                            built.items,
+                            built.startIndex,
+                            built.startPositionMs,
+                        )
+                    )
+                }
+            } catch (error: CancellationException) {
+                future.cancel(true)
+                throw error
+            } catch (error: Exception) {
+                if (!future.isCancelled) future.setException(error)
             }
         }
-        if (expanded.isEmpty()) return unavailableSetMediaItems()
-        val selected = expanded.indexOfFirst { it.mediaId == selectedId }
-        if (selected < 0) return unavailableSetMediaItems()
-        val position = if (startPositionMs >= 0) startPositionMs else 0
-        val station =
-            selectedId
-                .takeIf { it.startsWith(AutoLibrary.RADIO_PREFIX) }
-                ?.removePrefix(AutoLibrary.RADIO_PREFIX)
-                ?.let(app.radio::station)
-        station?.let { app.radio.recordPlayed(it) }
-        return Futures.immediateFuture(
-            MediaSession.MediaItemsWithStartPosition(expanded, selected, position)
+        return future
+    }
+
+    private suspend fun buildRadioPlaybackWindow(
+        mediaItems: List<androidx.media3.common.MediaItem>,
+        startIndex: Int,
+        startPositionMs: Long,
+    ): RadioPlaybackWindow? {
+        val selectedId = mediaItems.getOrNull(startIndex)?.mediaId ?: return null
+        if (!selectedId.startsWith(AutoLibrary.RADIO_PREFIX)) return null
+        val selectedStation =
+            app.radio.station(selectedId.removePrefix(AutoLibrary.RADIO_PREFIX))
+                ?: return null
+        val resolvedSelected = app.radio.resolvePlayable(selectedStation) ?: return null
+        val selectedItem = radioMediaItem(resolvedSelected) ?: return null
+        val resolved =
+            LinkedHashMap<Int, Pair<androidx.media3.common.MediaItem, RadioStation>>().apply {
+                put(startIndex, selectedItem to resolvedSelected)
+            }
+        // Resolve every other station concurrently. They only need a direct URL; the selected
+        // station above carries the full health probe. Failed leaves are dropped.
+        coroutineScope {
+            val jobs =
+                mediaItems.mapIndexedNotNull { index, item ->
+                    if (index == startIndex ||
+                        !item.mediaId.startsWith(AutoLibrary.RADIO_PREFIX)
+                    ) {
+                        return@mapIndexedNotNull null
+                    }
+                    index to
+                        async {
+                            val station =
+                                app.radio.station(
+                                    item.mediaId.removePrefix(AutoLibrary.RADIO_PREFIX)
+                                ) ?: return@async null
+                            val direct = app.radio.resolveForPlayback(station)
+                                ?: return@async null
+                            val mediaItem = radioMediaItem(direct) ?: return@async null
+                            mediaItem to direct
+                        }
+                }
+            for ((index, job) in jobs) {
+                job.await()?.let { resolved[index] = it }
+            }
+        }
+        val ordered = resolved.entries.sortedBy { it.key }
+        val index = ordered.indexOfFirst { it.key == startIndex }
+        if (index < 0) return null
+        val position = if (startPositionMs >= 0) startPositionMs else 0L
+        return RadioPlaybackWindow(
+            items = ordered.map { it.value.first },
+            startIndex = index,
+            startPositionMs = position,
+            selected = resolvedSelected,
         )
     }
 

@@ -115,6 +115,5 @@ object AutoRecommendations {
         }
     }
 
-    private fun playlistTrackCount(count: Int): String =
-        if (count == 1) "1 track" else "$count tracks"
+    private fun playlistTrackCount(count: Int): String = trackCount(count)
 }

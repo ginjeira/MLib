@@ -649,6 +649,194 @@ class RadioRepositoryTest {
         assertTrue(probed.isEmpty())
     }
 
+    @Test
+    fun searchFallsBackToTuneInWhenBrowserFails() = runBlocking {
+        val tuneIn =
+            FakeTuneInTransport { url ->
+                if ("/Search.ashx" in url) {
+                    RadioTuneInResponse(
+                        200,
+                        tuneInSearchBody("s1", "Tune Jazz", "https://stream.example/tune", 90),
+                    )
+                } else {
+                    RadioTuneInResponse(200, "{}")
+                }
+            }
+        val repository =
+            repository(
+                RoutingTransport(search = { throw java.io.IOException("offline") }),
+                tuneInTransport = tuneIn,
+            )
+
+        val results = repository.search("jazz", 10)
+
+        assertEquals(listOf("tunein:s1"), results.map { it.uuid })
+        assertEquals(RADIO_SOURCE_TUNEIN, results.single().source)
+    }
+
+    @Test
+    fun tuneInKillSwitchUsesCachedDirectUrlWithoutResolution() = runBlocking {
+        val store = RadioStore(RepoPreferences())
+        val cached =
+            tuneInStation("s1").copy(urlResolved = "https://stream.example/cached")
+        store.toggleFavorite(cached)
+        val tuneIn = FakeTuneInTransport { error("TuneIn must stay off") }
+        val played = mutableListOf<RadioStation>()
+        val repository =
+            repository(
+                RoutingTransport(),
+                played,
+                store = store,
+                tuneInTransport = tuneIn,
+                tuneInEnabled = { false },
+            )
+
+        assertEquals(RadioPlayResult.STARTED, repository.playAndRecordResult(cached))
+        assertEquals("https://stream.example/cached", played.single().urlResolved)
+        assertTrue(tuneIn.urls.isEmpty())
+    }
+
+    @Test
+    fun tuneInKillSwitchFailsGracefullyWithoutACachedDirectUrl() = runBlocking {
+        val tuneIn = FakeTuneInTransport { error("TuneIn must stay off") }
+        val played = mutableListOf<RadioStation>()
+        val repository =
+            repository(
+                RoutingTransport(),
+                played,
+                tuneInTransport = tuneIn,
+                tuneInEnabled = { false },
+            )
+
+        assertEquals(
+            RadioPlayResult.UNAVAILABLE,
+            repository.playAndRecordResult(tuneInStation("s1")),
+        )
+        assertTrue(played.isEmpty())
+        assertTrue(tuneIn.urls.isEmpty())
+    }
+
+    @Test
+    fun resolvePlayableReturnsADirectNonPlaceholderUrlForAuto() = runBlocking {
+        val repository = repository(RoutingTransport())
+        val direct = station("u1", https)
+
+        assertEquals(https, repository.resolvePlayable(direct)?.urlResolved)
+    }
+
+    @Test
+    fun healthStatusHonoursFailureTtlAndUrlChanges() = runBlocking {
+        var now = 1_000L
+        val healthStore = RadioHealthStore(nowMillis = { now })
+        healthStore.record(
+            "radio_browser:u1",
+            RadioHealth(RadioHealthStatus.UNHEALTHY, https, now, "status"),
+        )
+        val repository = repository(RoutingTransport(), nowMillis = { now }, healthStore = healthStore)
+
+        assertEquals(RadioHealthStatus.UNHEALTHY, repository.healthStatus(station("u1", https)))
+        assertEquals(
+            RadioHealthStatus.UNKNOWN,
+            repository.healthStatus(station("u1", otherHttps)),
+        )
+
+        now += RadioHealthStore.FAILURE_TTL_MILLIS
+        assertEquals(RadioHealthStatus.UNKNOWN, repository.healthStatus(station("u1", https)))
+    }
+
+    @Test
+    fun topCacheHitReappliesHealthOrderAndRespectsTtl() = runBlocking {
+        var now = 1_000L
+        val transport =
+            RoutingTransport(
+                top = {
+                    200 to
+                        arrayOf(
+                            stationJson("dead", https),
+                            stationJson("live", otherHttps),
+                        )
+                }
+            )
+        val healthStore = RadioHealthStore(nowMillis = { now })
+        val repository = repository(transport, nowMillis = { now }, healthStore = healthStore)
+
+        assertEquals(listOf("dead", "live"), repository.refreshTop(5).map { it.uuid })
+        healthStore.record(
+            "radio_browser:dead",
+            RadioHealth(RadioHealthStatus.UNHEALTHY, https, now, "status"),
+        )
+
+        assertEquals(listOf("live", "dead"), repository.refreshTop(5).map { it.uuid })
+        assertEquals(1, transport.urls.count { "/json/stations/topclick/" in it })
+
+        now += RadioRepository.TOP_CACHE_TTL_MILLIS
+        repository.refreshTop(5)
+        assertEquals(2, transport.urls.count { "/json/stations/topclick/" in it })
+    }
+
+    @Test
+    fun importStationsDoesNotProbeEachEntry() = runBlocking {
+        var probes = 0
+        val prefs = RepoPreferences()
+        val repository =
+            repository(
+                RoutingTransport(),
+                store = RadioStore(prefs),
+                customStore = RadioCustomStationStore(prefs),
+                probe =
+                    healthyProbe {
+                        probes += 1
+                        RadioProbeResponse(200, "audio/mpeg")
+                    },
+            )
+
+        val result =
+            repository.importStations(
+                """
+                https://one.example/live
+                https://two.example/live
+                """.trimIndent()
+            )
+
+        assertEquals(2, result.added)
+        assertEquals(0, probes)
+    }
+
+    @Test
+    fun unfavoritingACustomStationRemovesItAndAllowsReAdd() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val custom = RadioCustomStationStore(prefs)
+        val repository = repository(RoutingTransport(), store = store, customStore = custom)
+        val added = repository.addCustomStation(https).station!!
+
+        assertEquals(RadioFavoriteResult.REMOVED, repository.toggleFavoriteResult(added))
+        assertTrue(custom.stations().isEmpty())
+        assertTrue(repository.customStations.value.isEmpty())
+        assertTrue(repository.favorites.value.isEmpty())
+
+        val readded = repository.addCustomStation(https)
+        assertEquals(RadioAddStationStatus.ADDED, readded.status)
+        assertEquals(listOf(added.uuid), repository.favorites.value.map { it.uuid })
+    }
+
+    @Test
+    fun updateCustomStationRefreshesRecents() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val custom = RadioCustomStationStore(prefs)
+        val repository = repository(RoutingTransport(), store = store, customStore = custom)
+        val added = repository.addCustomStation(https, name = "Old").station!!
+        repository.recordPlayed(added)
+        assertEquals("Old", repository.recents.value.single().name)
+
+        val updated = repository.updateCustomStation(added.uuid, https, name = "New")
+
+        assertEquals(RadioAddStationStatus.ADDED, updated.status)
+        assertEquals("New", repository.favorites.value.single().name)
+        assertEquals("New", repository.recents.value.single().name)
+    }
+
     private fun repository(
         transport: RadioBrowserTransport,
         played: MutableList<RadioStation> = mutableListOf(),

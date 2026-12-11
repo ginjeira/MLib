@@ -4,9 +4,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
 import org.junit.Test
 
 class RecommendationSourcesTest {
+    companion object {
+        @JvmStatic
+        @BeforeClass
+        fun installText() {
+            TestAppText.install()
+        }
+    }
+
     private fun playlist(
         id: Long,
         name: String,

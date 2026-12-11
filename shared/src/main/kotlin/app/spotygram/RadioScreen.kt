@@ -316,7 +316,11 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                     filters = activeFilters,
                     localFilters = localFilters.takeIf { !it.isEmpty },
                     onOpen = { showFilters = true },
-                    onLocal = { applyFilters(localFilters) },
+                    onLocal = {
+                        applyFilters(
+                            if (activeFilters == localFilters) RadioFilters() else localFilters
+                        )
+                    },
                     onClear = { applyFilters(RadioFilters()) },
                 )
             }

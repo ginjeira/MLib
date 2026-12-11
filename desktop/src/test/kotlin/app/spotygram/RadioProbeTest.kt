@@ -151,4 +151,54 @@ class RadioProbeTest {
         assertFalse(health.isHealthy)
         assertEquals(RadioProbe.REASON_HTTPS, health.reason)
     }
+
+    @Test
+    fun octetStreamHeadRetriesRangeGetAndAcceptsAudio() {
+        val transport =
+            FakeProbeTransport { request ->
+                when (request.method) {
+                    "HEAD" -> RadioProbeResponse(200, "application/octet-stream")
+                    else -> RadioProbeResponse(206, "audio/mpeg")
+                }
+            }
+
+        val health = probe(transport).probe("https://stream.example/live")
+
+        assertTrue(health.isHealthy)
+        assertEquals(listOf("HEAD", "GET"), transport.requests.map { it.method })
+        assertEquals(RadioProbe.RANGE_HEADER, transport.requests.last().range)
+    }
+
+    @Test
+    fun octetStreamGetProvesAGenericStream() {
+        val transport =
+            FakeProbeTransport { request ->
+                if (request.method == "HEAD") {
+                    RadioProbeResponse(200, "application/octet-stream")
+                } else {
+                    RadioProbeResponse(206, "application/octet-stream")
+                }
+            }
+
+        assertTrue(probe(transport).probe("https://stream.example/live").isHealthy)
+    }
+
+    @Test
+    fun htmlHeadRetriesGetButHtmlGetIsRejected() {
+        val recovering =
+            FakeProbeTransport { request ->
+                if (request.method == "HEAD") RadioProbeResponse(200, "text/html")
+                else RadioProbeResponse(206, "audio/aac")
+            }
+        assertTrue(probe(recovering).probe("https://stream.example/live").isHealthy)
+
+        val html =
+            FakeProbeTransport { request ->
+                if (request.method == "HEAD") RadioProbeResponse(200, "application/octet-stream")
+                else RadioProbeResponse(200, "text/html; charset=utf-8")
+            }
+        val health = probe(html).probe("https://stream.example/live")
+        assertFalse(health.isHealthy)
+        assertEquals(RadioProbe.REASON_CONTENT_TYPE, health.reason)
+    }
 }

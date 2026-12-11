@@ -235,8 +235,7 @@ private fun recommendationArtwork(value: String?): String? {
     }
 }
 
-private fun playlistTrackCount(count: Int): String =
-    if (count == 1) "1 track" else "$count tracks"
+private fun playlistTrackCount(count: Int): String = trackCount(count)
 
 private fun radioRecommendationSubtitle(station: RadioStation): String =
     listOf(station.countryCode.trim(), station.tags.trim())

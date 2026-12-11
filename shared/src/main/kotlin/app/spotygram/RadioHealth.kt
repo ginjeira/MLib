@@ -74,10 +74,11 @@ class HttpRadioProbeTransport : RadioProbeTransport {
 /**
  * Best-effort stream health probe.
  *
- * A `HEAD` request is attempted first; unsupported methods, blank content types and
- * exceptions fall back to a `GET` with `Range: bytes=0-1`. Redirects are followed by the
- * transport and the body is never read. Only HTTPS streams with an audio/HLS content type
- * (or a `.m3u8` path) are healthy; HTML/text and other content are rejected.
+ * A `HEAD` request is attempted first; unsupported methods, blank content types, and HEAD
+ * answers whose content type is not an accepted audio/HLS type fall back to a `GET` with
+ * `Range: bytes=0-1`. Redirects are followed by the transport and the body is never read.
+ * A `GET` may also prove a generic `application/octet-stream` stream; HTML is always
+ * rejected.
  */
 class RadioProbe(
     private val transport: RadioProbeTransport = HttpRadioProbeTransport(),
@@ -100,7 +101,8 @@ class RadioProbe(
         val needsGet =
             head == null ||
                 head.statusCode in FALLBACK_STATUSES ||
-                head.contentType.isBlank()
+                head.contentType.isBlank() ||
+                headNeedsGet(head, url)
         if (needsGet) {
             var getError: Throwable? = null
             val get =
@@ -117,15 +119,28 @@ class RadioProbe(
                     if (error is SocketTimeoutException) REASON_TIMEOUT else REASON_UNAVAILABLE
                 return failure(url, checkedAt, reason)
             }
-            return classify(response, url, checkedAt)
+            return classify(response, url, checkedAt, allowOctetStream = get != null)
         }
-        return classify(head, url, checkedAt)
+        return classify(head, url, checkedAt, allowOctetStream = false)
+    }
+
+    /**
+     * HEAD can report a generic content type for a valid stream. Retry with a ranged GET
+     * unless HEAD already proves an audio type or an HLS path.
+     */
+    private fun headNeedsGet(head: RadioProbeResponse, originalUrl: String): Boolean {
+        if (head.statusCode !in 200..399) return false
+        val finalUrl = head.finalUrl.trim().ifBlank { originalUrl }
+        val path = finalUrl.substringBefore('?')
+        if (path.endsWith(".m3u8", ignoreCase = true)) return false
+        return contentType(head.contentType) !in AUDIO_CONTENT_TYPES
     }
 
     private fun classify(
         response: RadioProbeResponse,
         originalUrl: String,
         checkedAt: Long,
+        allowOctetStream: Boolean,
     ): RadioHealth {
         val status = response.statusCode
         if (status !in 200..399) {
@@ -137,7 +152,14 @@ class RadioProbe(
         }
         val type = contentType(response.contentType)
         val hlsPath = finalUrl.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
-        if (hlsPath || type in AUDIO_CONTENT_TYPES) {
+        if (type in HTML_CONTENT_TYPES) {
+            return failure(originalUrl, checkedAt, REASON_CONTENT_TYPE)
+        }
+        if (
+            hlsPath ||
+                type in AUDIO_CONTENT_TYPES ||
+                (allowOctetStream && type == APPLICATION_OCTET_STREAM)
+        ) {
             return RadioHealth(RadioHealthStatus.HEALTHY, originalUrl, checkedAt)
         }
         return failure(originalUrl, checkedAt, REASON_CONTENT_TYPE)
@@ -155,16 +177,29 @@ class RadioProbe(
 
         val FALLBACK_STATUSES: Set<Int> = setOf(400, 403, 405, 501)
 
+        const val APPLICATION_OCTET_STREAM = "application/octet-stream"
+
         val AUDIO_CONTENT_TYPES: Set<String> =
             setOf(
                 "audio/mpeg",
                 "audio/aac",
                 "audio/aacp",
+                "audio/mp4",
+                "audio/flac",
+                "audio/x-aac",
+                "audio/x-m4a",
                 "audio/ogg",
+                "audio/mpegurl",
                 "application/ogg",
                 "application/vnd.apple.mpegurl",
                 "application/x-mpegurl",
                 "audio/x-mpegurl",
+            )
+
+        val HTML_CONTENT_TYPES: Set<String> =
+            setOf(
+                "text/html",
+                "application/xhtml+xml",
             )
 
         internal const val REASON_HTTPS = "https"
