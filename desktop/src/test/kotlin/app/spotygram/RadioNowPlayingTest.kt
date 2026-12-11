@@ -87,6 +87,90 @@ class RadioNowPlayingTest {
     }
 
     @Test
+    fun parsesDaletXmlSongMetadata() {
+        val raw =
+            """
+            <?xml version="1.0" encoding="utf-8"?><Radio>
+            <DB_DALET_ARTIST_NAME>Artist</DB_DALET_ARTIST_NAME>
+            <DB_DALET_TITLE_NAME>Title</DB_DALET_TITLE_NAME>
+            <DB_SONG_ID>123</DB_SONG_ID>
+            </Radio>
+            """
+        assertEquals(IcyTrack("Artist", "Title"), parseIcyNowPlaying(raw))
+    }
+
+    @Test
+    fun parsesDaletFallbackFieldsAndEntities() {
+        val raw =
+            """
+            <Radio><DB_LEAD_ARTIST_NAME>Simon &amp; Garfunkel</DB_LEAD_ARTIST_NAME>
+            <DB_SONG_NAME>The Boxer &#39;Live&#39;</DB_SONG_NAME></Radio>
+            """
+        assertEquals(IcyTrack("Simon & Garfunkel", "The Boxer 'Live'"), parseIcyNowPlaying(raw))
+    }
+
+    @Test
+    fun parsesDaletXmlInsideStreamTitle() {
+        assertEquals(
+            IcyTrack("Artist", "Title"),
+            parseIcyNowPlaying(
+                "StreamTitle='<DB_DALET_ARTIST_NAME>Artist</DB_DALET_ARTIST_NAME>" +
+                    "<DB_DALET_TITLE_NAME>Title</DB_DALET_TITLE_NAME>';"
+            ),
+        )
+    }
+
+    @Test
+    fun ignoresDaletAdAndSloganMetadata() {
+        val raw =
+            """
+            <?xml version="1.0" encoding="utf-8"?><Radio>
+            <DB_DALET_TITLE_NAME>Radio Comercial - A melhor musica</DB_DALET_TITLE_NAME>
+            <DB_SONG_ID>0</DB_SONG_ID>
+            </Radio>
+            """
+        assertNull(parseIcyNowPlaying(raw))
+    }
+
+    @Test
+    fun ignoresUnrecognizedRawXml() {
+        val raw =
+            """
+            <?xml version="1.0" encoding="utf-8"?><Radio>
+            <DB_RADIO_NAME>Radio Comercial</DB_RADIO_NAME>
+            </Radio>
+            """
+        assertNull(parseIcyNowPlaying(raw))
+    }
+
+    @Test
+    fun ignoresTruncatedXmlDeclarationWithoutLeadingBracket() {
+        assertNull(
+            parseIcyNowPlaying(
+                "?xml version=\"1.0\" encoding=\"utf-8\"?><Radio>" +
+                    "<STATION>Radio Comercial</STATION></Radio>"
+            ),
+        )
+    }
+
+    @Test
+    fun parsesDaletCdataTitle() {
+        val raw =
+            """
+            <Radio><DB_DALET_ARTIST_NAME>Artist</DB_DALET_ARTIST_NAME>
+            <DB_DALET_TITLE_NAME><![CDATA[Title & More]]></DB_DALET_TITLE_NAME></Radio>
+            """
+        assertEquals(IcyTrack("Artist", "Title & More"), parseIcyNowPlaying(raw))
+    }
+
+    @Test
+    fun parsesDaletTitleOnlyCdata() {
+        val raw =
+            "<Radio><DB_DALET_TITLE_NAME><![CDATA[Bare Title]]></DB_DALET_TITLE_NAME></Radio>"
+        assertEquals(IcyTrack("", "Bare Title"), parseIcyNowPlaying(raw))
+    }
+
+    @Test
     fun nulPaddingAndBomAreIgnored() {
         assertEquals(
             IcyTrack("Daft Punk", "Get Lucky"),

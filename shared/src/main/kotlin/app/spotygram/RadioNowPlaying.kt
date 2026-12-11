@@ -63,39 +63,125 @@ private val icyStreamTitle =
         RegexOption.IGNORE_CASE,
     )
 
+/** The last `StreamTitle` value, or the original text when no wrapper is present. */
+private fun extractIcyStreamTitle(raw: String): String {
+    val text = raw.filterNot(Char::isISOControl).trim()
+    val streamTitle = icyStreamTitle.findAll(text).lastOrNull() ?: return text
+    return streamTitle.groupValues
+        .drop(1)
+        .firstOrNull(String::isNotEmpty)
+        .orEmpty()
+}
+
+private val daletArtistTags =
+    listOf("DB_DALET_ARTIST_NAME", "DB_LEAD_ARTIST_NAME", "DB_ARTIST_NAME")
+private val daletTitleTags = listOf("DB_DALET_TITLE_NAME", "DB_SONG_NAME", "DB_TITLE_NAME")
+
+private val daletClosingTag = Regex("</DB_[^>]*>", RegexOption.IGNORE_CASE)
+
+private val xmlEntity =
+    Regex("&(#(?:[xX][0-9a-fA-F]+|[0-9]+)|amp|lt|gt|quot|apos);")
+
+/** Decodes the standard XML/HTML entities once; replacement text is never decoded again. */
+private fun decodeXmlEntities(value: String): String =
+    xmlEntity.replace(value) { match ->
+        val entity = match.groupValues[1]
+        when (entity) {
+            "amp" -> "&"
+            "lt" -> "<"
+            "gt" -> ">"
+            "quot" -> "\""
+            "apos" -> "'"
+            else -> {
+                val codePoint =
+                    if (entity.startsWith("#x", ignoreCase = true)) {
+                        entity.substring(2).toIntOrNull(16)
+                    } else {
+                        entity.substring(1).toIntOrNull()
+                    }
+                codePoint
+                    ?.takeIf(Character::isValidCodePoint)
+                    ?.let { String(Character.toChars(it)) }
+                    ?: match.value
+            }
+        }
+    }
+
+/** First non-blank value of [tag], allowing attributes and matching case-insensitively. */
+private fun daletTagValue(text: String, tag: String): String? {
+    val pattern =
+        Regex(
+            "<$tag(?:\\s[^>]*)?>([\\s\\S]*?)</$tag\\s*>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+    for (match in pattern.findAll(text)) {
+        val trimmedValue = match.groupValues[1].trim()
+        val unwrapped =
+            if (trimmedValue.startsWith("<![CDATA[") && trimmedValue.endsWith("]]>")) {
+                trimmedValue.substring(9, trimmedValue.length - 3)
+            } else {
+                match.groupValues[1]
+            }
+        val value = decodeXmlEntities(unwrapped).trim()
+        if (value.isNotEmpty()) return value
+    }
+    return null
+}
+
+/** Reads Dalet/Bauer structured XML metadata; null means no usable song was present. */
+private fun parseDaletNowPlaying(text: String): IcyTrack? {
+    val songId = daletTagValue(text, "DB_SONG_ID")?.trim()
+    if (songId == "0") return null
+    val artist = daletArtistTags.firstNotNullOfOrNull { daletTagValue(text, it) }
+    val title = daletTitleTags.firstNotNullOfOrNull { daletTagValue(text, it) }
+    return when {
+        artist != null && title != null -> IcyTrack(artist, title)
+        title != null -> IcyTrack("", title)
+        else -> null
+    }
+}
+
+private fun looksLikeXml(text: String): Boolean {
+    val trimmed = text.trimStart()
+    return trimmed.startsWith("<?xml", ignoreCase = true) ||
+        trimmed.startsWith("?xml", ignoreCase = true) ||
+        trimmed.startsWith("<Radio", ignoreCase = true) ||
+        trimmed.startsWith("<DB_", ignoreCase = true) ||
+        daletClosingTag.containsMatchIn(trimmed)
+}
+
 /**
  * Parses the `StreamTitle` carried by an ICY metadata block. The stream convention is
  * `Artist - Title`; both ASCII hyphens and Unicode en/em dashes surrounded by spaces are
  * accepted. A no-space hyphen (`Artist-Title`) is not a separator and stays a bare title.
- * A bare title keeps the whole text as [IcyTrack.title]. Empty or placeholder values return
- * null so the caller keeps the current station state.
+ * A bare title keeps the whole text as [IcyTrack.title]. Dalet/Bauer streams may instead
+ * send structured XML, which is parsed before the generic fallback. Empty, placeholder or
+ * unrecognized XML values return null so the caller keeps the current station state.
  */
 internal fun parseIcyNowPlaying(raw: String?): IcyTrack? {
-    var text = raw.orEmpty().filterNot(Char::isISOControl).trim()
+    val text = extractIcyStreamTitle(raw.orEmpty()).trim().trim('\uFEFF', '\u0000').trim()
     if (text.isEmpty()) return null
-    val streamTitle = icyStreamTitle.findAll(text).lastOrNull()
-    if (streamTitle != null) {
-        text =
-            streamTitle.groupValues
-                .drop(1)
-                .firstOrNull(String::isNotEmpty)
-                .orEmpty()
+    parseDaletNowPlaying(text)?.let { track ->
+        return IcyTrack(
+            track.artist.take(MAX_ICY_TITLE_CHARS),
+            track.title.take(MAX_ICY_TITLE_CHARS),
+        )
     }
-    text = text.trim().trim('\uFEFF', '\u0000').trim().take(MAX_ICY_TITLE_CHARS)
-    if (text.isEmpty()) return null
+    if (looksLikeXml(text)) return null
+    val cappedText = text.take(MAX_ICY_TITLE_CHARS)
     val unknownKey =
         icyWhitespace.replace(
-            text.lowercase().filterNot { it == '\uFEFF' || it == '\u0000' },
+            cappedText.lowercase().filterNot { it == '\uFEFF' || it == '\u0000' },
             " ",
         ).trim()
     if (unknownKey in icyUnknown) return null
-    val separator = icySeparator.find(text)
+    val separator = icySeparator.find(cappedText)
     if (separator != null) {
-        val artist = text.substring(0, separator.range.first).trim()
-        val title = text.substring(separator.range.last + 1).trim()
+        val artist = cappedText.substring(0, separator.range.first).trim()
+        val title = cappedText.substring(separator.range.last + 1).trim()
         if (title.isNotEmpty()) return IcyTrack(artist, title)
     }
-    return IcyTrack("", text)
+    return IcyTrack("", cappedText)
 }
 
 /** Stable, provider-neutral artwork cache key. */
