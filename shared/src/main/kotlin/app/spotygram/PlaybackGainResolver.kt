@@ -43,6 +43,9 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
         val size: Long,
         val mtime: Long,
         val albumMode: Boolean,
+        val albumId: String?,
+        val albumAnalyzedAt: Long,
+        val albumFingerprint: String,
         val settings: LoudnessSettings,
     )
 
@@ -57,6 +60,13 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
         val mtime = file?.lastModified() ?: 0L
 
         val settings = app.loudnessSettings().copy(albumMode = albumMode)
+        val albumId = if (albumMode) app.library.state.value.albumIdByTrack[trackId] else null
+        val albumRecord =
+            if (albumMode) {
+                albumId?.let { runCatching { app.library.loudnessAlbum(it) }.getOrNull() }
+            } else {
+                null
+            }
         return try {
             val key =
                 CacheKey(
@@ -67,11 +77,14 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
                     size,
                     mtime,
                     albumMode,
+                    albumId,
+                    albumRecord?.analyzedAt ?: 0L,
+                    albumRecord?.memberFingerprint ?: "",
                     settings,
                 )
             if (key == cacheKey) cacheValue?.let { return it }
 
-            val lookup = resolve(track, file, size, mtime, settings)
+            val lookup = resolve(track, file, size, mtime, settings, albumRecord)
             // A pending fallback can become usable once analysis finishes, so it is not cached.
             val cacheable =
                 lookup is PlaybackGainLookup.Ready &&
@@ -105,7 +118,31 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
         size: Long,
         mtime: Long,
         settings: LoudnessSettings,
+        albumRecord: LoudnessAlbumRecord?,
     ): PlaybackGainLookup {
+        val replayInfo = file?.let { ReplayGain.read(it) }
+        if (settings.albumMode) {
+            // Album tags win over any measurement, matching the tag semantics of album mode.
+            if (replayInfo?.albumGainDb != null) {
+                return PlaybackGainLookup.Ready(
+                    replayGainTarget(replayInfo, settings),
+                    replayInfo,
+                    pending = false,
+                )
+            }
+            // Without album tags the measured album target outranks the track measurement.
+            if (albumRecord != null) {
+                val albumLufs = albumRecord.lufs
+                if (albumLufs != null && albumRecord.isCurrentAnalysis() && albumLufs.isFinite()) {
+                    return PlaybackGainLookup.Ready(
+                        measuredGainTarget(albumLufs, albumRecord.truePeakDbtp, settings),
+                        replayInfo,
+                        pending = false,
+                    )
+                }
+            }
+        }
+
         val record =
             runCatching { app.library.loudnessForTrack(track.id) }.getOrNull()
                 ?: runCatching { app.library.loudnessForFileKey(track.fileKey) }.getOrNull()
@@ -122,7 +159,6 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
                         }
                 }
                 ?.toAnalysis()
-        val replayInfo = file?.let { ReplayGain.read(it) }
         val target = resolveGainTarget(analysis, replayInfo, settings)
         if (target.resolved) {
             return PlaybackGainLookup.Ready(target, replayInfo, pending = false)
@@ -137,6 +173,9 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
         return PlaybackGainLookup.Ready(fallbackGainTarget(settings), replayInfo, pending)
     }
 }
+
+private fun LoudnessAlbumRecord.isCurrentAnalysis(): Boolean =
+    status == LoudnessStatus.READY && analysisVersion == LOUDNESS_ANALYSIS_VERSION
 
 private fun LoudnessTrackRecord.toAnalysis(): LoudnessAnalysis =
     LoudnessAnalysis(

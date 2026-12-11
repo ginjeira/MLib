@@ -4,9 +4,9 @@
 **Versão:** 0.1.65 (não lançada) — normalização automática
 **Âmbito:** normalização de loudness medida por faixa no Android, para ficheiros locais e
 para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. A Fase 1a
-acrescenta tags de álbum (ID3v2/FLAC) e modo álbum automático; não cobre álbum **medido**,
-limiter dinâmico, ganho medido no desktop, análise remota no servidor nem validação em
-dispositivo.
+acrescenta tags de álbum (ID3v2/FLAC) e modo álbum automático; a Fase 1c acrescenta o **álbum
+medido** (agregado energy-weighted + fingerprint). Não cobre limiter dinâmico, ganho medido no
+desktop, análise remota no servidor nem validação em dispositivo.
 
 > **Natureza:** este documento descreve o que a 0.1.65 (não lançada) **realmente** faz,
 > mantendo o histórico da 0.1.64/0.1.60. O que não está implementado está listado explicitamente em
@@ -90,8 +90,8 @@ ficheiro local ou cache TDLib COMPLETA (nunca parcial)
 - `loudness_tracks` — resultado por payload (`content_key`, LUFS, true peak, sample peak,
   `analysis_version`, `analyzed_at`, `status`, `error`, tamanho/mtime da origem).
 - `loudness_links` — `track_id → content_key`.
-- `loudness_albums` — tabela reservada para álbum **medido** (a Fase 1a usa tags de álbum,
-  não esta tabela; ainda sem agregação/UI; ver limitações).
+- `loudness_albums` — álbum **medido** (Fase 1c): agregado energy-weighted, true peak máximo,
+  fingerprint de membros e `analyzed_at`; escrita por `refreshAlbumLoudness` (ver §14).
 
 A identidade do payload (`loudnessContentKey`) é `fk:<fileKey>` quando existe uma chave de
 ficheiro Telegram, senão `sha256:<hash>` do conteúdo.
@@ -220,7 +220,7 @@ podem mostrar o impulso habitual do filtro.
 | `PlaybackGainResolverTest` | Medido → ReplayGain → neutro, validação de tamanho/mtime/versão. |
 | `ReplayGainReadinessTest` | Contrato de prontidão de ganho no crossfade com o novo resolver. |
 
-Contagem local no branch da 0.1.65 (não lançada): **52 testes de servidor + 544 de desktop, 0 falhas**. O
+Contagem local no branch da 0.1.65 (não lançada): **52 testes de servidor + 592 de desktop, 0 falhas**. O
 baseline Android (assemble/lint) corre em CI; a validação de áudio em dispositivo não é feita
 por estes testes. A lista de suites da normalização está na secção
 [10.4](#104-testes).
@@ -245,19 +245,20 @@ por estes testes. A lista de suites da normalização está na secção
 
 **Ainda por fazer (não incluído):**
 
-1. **Ganho de álbum medido** — a Fase 1a aplica tags de álbum e modo álbum automático, mas a
-   tabela `loudness_albums` continua sem agregação medida nem UI. Não há álbum medido.
-2. **Limiter dinâmico / true-peak** — existe apenas o **teto estático** de true peak; não há
+1. **Limiter dinâmico / true-peak** — existe apenas o **teto estático** de true peak; não há
    limiter dinâmico nem processamento sample-accurate de limitação.
-3. **Ganho medido no desktop** — o desktop continua a depender das tags via mpv; não há
+2. **Ganho medido no desktop** — o desktop continua a depender das tags via mpv; não há
    medição nem aplicação de ganho medido no desktop.
-4. **Análise remota no servidor** — não há análise no servidor. Desde a 0.1.64 a análise
+3. **Análise remota no servidor** — não há análise no servidor. Desde a 0.1.64 a análise
    on-demand mede ficheiros locais **e** ficheiros em cache TDLib **completos**; uma faixa em
    streaming sem bytes locais/cache completos usa o fallback `pending` até o ficheiro
    terminar. Ficheiros parciais nunca são medidos.
-5. **Validação em dispositivo/Android Auto** — falta validar LUFS/true peak medidos, ganho
+4. **Validação em dispositivo/Android Auto** — falta validar LUFS/true peak medidos, ganho
    aplicado por OEM, Bluetooth e Android Auto/DHU. Checklist: [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md).
-6. **Instrumentation Android** (NR-06) continua pendente.
+5. **Instrumentation Android** (NR-06) continua pendente.
+
+O **ganho de álbum medido** deixou de estar pendente: foi implementado na Fase 1c (§14), com o
+residual de staleness de membership até ao refresh.
 
 Estas limitações devem ser refletidas no changelog e na documentação de estado até serem
 fechadas.
@@ -319,8 +320,8 @@ ganho** (path-independent) da **medição** (on-demand, só ficheiros completos)
 
 - **Sem rampa de ganho:** quando o fallback `pending` é substituído pela medição, ou quando o
   ganho chega depois do handoff, o nível muda em degrau a meio da faixa; não há rampa.
-- **Álbum medido por usar:** tags de álbum e modo automático existem (Fase 1a), mas
-  `loudness_albums` continua sem agregação medida/UI.
+- **Álbum medido:** implementado na Fase 1c (agregado energy-weighted + fingerprint); residual
+  de staleness de membership até ao refresh (§14.5).
 - **ReplayGain limitado:** o parser de tags continua limitado a ID3v2 TXXX (MP3) e Vorbis
   comment (FLAC); MP4/M4A/OGG/Opus/WAV dependem da medição.
 - **Sem limiter true-peak:** só há teto estático; não há limiter dinâmico.
@@ -395,7 +396,7 @@ normalização e default-on: Android novo liga `MEASURED`, escolha explícita/de
 
 ### 11.5 Residual (inalterado)
 
-Sem rampa de ganho; álbum medido por usar (tags de álbum + modo automático na Fase 1a);
+Sem rampa de ganho; álbum medido implementado na Fase 1c (residual de staleness de membership);
 parser ReplayGain limitado a ID3v2 TXXX (MP3) e Vorbis comment (FLAC); sem limiter dinâmico
 true-peak; validação em dispositivo/Android Auto continua pendente.
 
@@ -405,7 +406,7 @@ true-peak; validação em dispositivo/Android Auto continua pendente.
 
 A Fase 1a acrescenta ganho de **álbum** a partir de tags e um modo álbum **automático** na
 reprodução. Não altera o medidor BS.1770, a fórmula de ganho medida nem a cache; o álbum
-**medido** (agregação de `loudness_albums`) continua por fazer.
+**medido** (agregação de `loudness_albums`) é acrescentado na Fase 1c (§14).
 
 ### 12.1 Tags de álbum
 
@@ -446,7 +447,7 @@ reprodução. Não altera o medidor BS.1770, a fórmula de ganho medida nem a ca
 ### 12.5 Residual
 
 - Tags de álbum ainda só em ID3v2/FLAC; Ogg/Opus/MP4/M4A não são lidos.
-- Álbum **medido** (agregação de loudness/peak por álbum) continua por fazer.
+- Álbum **medido** (agregação por álbum) é tratado na Fase 1c (§14).
 - Sem rampa de ganho nem limiter dinâmico; validação em dispositivo/Android Auto pendente.
 
 ## 13. Fase 1b — tags Ogg/Opus e MP4 (não lançada)
@@ -499,5 +500,70 @@ on-demand continua a ter prioridade sobre as tags.
 - `iTunNORM` por converter (sem fixture/standard fiável).
 - MP4 com `moov` além dos 8 MiB não é lido.
 - `meta` QuickTime legacy não-full-box não é suportado.
-- Álbum **medido** continua por fazer.
+- Álbum **medido** é tratado na Fase 1c (§14).
 - Sem rampa de ganho nem limiter dinâmico; validação em dispositivo/Android 15 pendente.
+
+---
+
+## 14. Fase 1c — álbum medido (não lançada)
+
+A Fase 1c agrega a loudness medida das faixas num valor **de álbum** e passa a usá-lo no
+resolver quando o modo álbum está ativo. Não altera o medidor BS.1770, a fórmula de ganho por
+faixa nem a cache de faixas; escreve apenas em `loudness_albums`.
+
+### 14.1 Agregação medida
+
+- **Agregado energy-weighted:** `AlbumLoudness.kt` (`aggregateAlbumLoudness`) calcula
+  `10*log10(Σ 10^(lufs/10)*duration / Σ duration)`, com `duration` em segundos e mínimo de 1 s
+  por faixa (uma faixa longa pesa proporcionalmente mais do que um interlúdio curto).
+- **True peak do álbum:** o **máximo** dos `truePeakDbtp` finitos dos membros (`null` se nenhum
+  membro tiver peak finito).
+- **Fingerprint de membros:** SHA-256 sobre as linhas ordenadas
+  `trackId:contentKey:sourceSize:analysisVersion`, pelo que uma alteração de membership ou de
+  payload invalida o registo em cache.
+- **Só álbuns completos:** o agregado só é devolvido quando **todas** as faixas têm um registo
+  `READY`, `analysisVersion` atual e `lufs` finito; caso contrário é `null` e nada é gravado
+  (nunca há agregação parcial).
+
+### 14.2 Persistência e refresh
+
+- `Library.loudnessAlbum(albumId)`/`saveLoudnessAlbum(record)` leem/escrevem `loudness_albums`
+  via `LoudnessStore.album`/`upsertAlbum`.
+- **`SpotygramApp.refreshAlbumLoudness(albumId)`** (e o helper `refreshAlbumLoudnessIfPossible`)
+  recalcula a partir das medições `READY` atuais, grava `account = 0` e chama
+  `onGainDataChanged()` no playback (o queue difere durante um crossfade). Se faltar qualquer
+  membro, não grava.
+- **Gatilhos:** depois de uma análise on-demand ficar `READY`, o álbum da faixa é refrescado e,
+  se gravado, o ganho é reaplicado; e, no fim de uma análise em massa, para **todos** os álbuns
+  tocados por faixas medidas `READY` (sem notificar por álbum — o refresh de ganho do bulk é
+  feito uma vez no fim).
+
+### 14.3 Prioridade no resolver
+
+`PlaybackGainResolver` em modo álbum resolve por esta ordem:
+
+1. **Tags de álbum** (`REPLAYGAIN_ALBUM_*`) — vencem qualquer medição.
+2. **Álbum medido** (`loudness_albums`, `READY`/versão atual) — só quando não há tags de álbum.
+3. **Faixa** — medição da faixa, tags de faixa e, por fim, fallback não positivo.
+
+A chave de memoização inclui `albumMode`, `albumId`, `albumAnalyzedAt` e `memberFingerprint`,
+pelo que um novo registo de álbum (ou mudança de membros) invalida o alvo em cache. Fora do modo
+álbum o registo de álbum é ignorado e resolve-se pela faixa.
+
+### 14.4 Testes
+
+**592 testes de desktop, 0 falhas.** `AlbumLoudnessTest` (10) cobre energia ponderada pela
+duração, duração zero como 1 s, máximo de true peak, recusa de membros não-`READY`/versão
+antiga/LUFS não-finito e fingerprint determinística e sensível à membership;
+`PlaybackGainResolverTest` (23) cobre a prioridade tags→medido→faixa, fallback `pending` e
+invalidação da memoização por `analyzedAt`/fingerprint.
+
+### 14.5 Residual
+
+- **Membership/fingerprint estale:** a agregação só é recalculada quando um gatilho a pede
+  (on-demand `READY`/bulk). Se a membership de um álbum mudar sem uma nova medição, o registo e
+  o fingerprint ficam estale até ao próximo `refreshAlbumLoudness`; o resolver não deteta a
+  mudança por si.
+- `iTunNORM` continua por converter.
+- Sem rampa de ganho nem limiter dinâmico true-peak; validação em dispositivo/Android 15
+  pendente.

@@ -415,6 +415,212 @@ class PlaybackGainResolverTest {
         }
     }
 
+    @Test
+    fun albumTagGainWinsOverTrackMeasurementInAlbumMode() {
+        withApp { app, root ->
+            val file =
+                File(root, "album-priority.mp3").apply {
+                    writeBytes(
+                        id3v23(
+                            txxx("REPLAYGAIN_TRACK_GAIN", "-7.00 dB"),
+                            txxx("REPLAYGAIN_TRACK_PEAK", "0.9"),
+                            txxx("REPLAYGAIN_ALBUM_GAIN", "-3.00 dB"),
+                            txxx("REPLAYGAIN_ALBUM_PEAK", "0.5"),
+                        )
+                    )
+                }
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("album-priority", file.path, fileKey = "album-priority")
+            app.library.state.value =
+                LibraryState(tracks = listOf(track), albums = listOf(album("album-a", track.id)))
+            linkRecord(app, track.id, "fk:album-priority", file, lufs = -20.0, truePeakDbtp = -10.0)
+            saveAlbum(app, "album-a", lufs = -10.0, truePeakDbtp = -10.0, analyzedAt = 1)
+
+            val resolver = PlaybackGainResolver(app)
+            val trackTarget = resolver.load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.MEASURED, trackTarget.target.source)
+            assertEquals(4f, trackTarget.target.gainDb!!, 0.001f)
+
+            val albumTarget =
+                resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.REPLAYGAIN, albumTarget.target.source)
+            assertEquals(-3f, albumTarget.target.gainDb!!, 0.001f)
+        }
+    }
+
+    @Test
+    fun measuredAlbumIsUsedWhenAlbumTagsAreMissing() {
+        withApp { app, root ->
+            val file = File(root, "album-measured.mp3").apply { writeBytes(byteArrayOf(1, 2)) }
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("album-measured", file.path, fileKey = "album-measured")
+            app.library.state.value =
+                LibraryState(tracks = listOf(track), albums = listOf(album("album-b", track.id)))
+            linkRecord(
+                app,
+                track.id,
+                "fk:album-measured",
+                file,
+                lufs = -20.0,
+                truePeakDbtp = -10.0,
+            )
+            saveAlbum(app, "album-b", lufs = -10.0, truePeakDbtp = -10.0, analyzedAt = 1)
+
+            val resolver = PlaybackGainResolver(app)
+            val albumTarget =
+                resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.MEASURED, albumTarget.target.source)
+            assertEquals(-6f, albumTarget.target.gainDb!!, 0.001f)
+
+            val trackTarget = resolver.load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.MEASURED, trackTarget.target.source)
+            assertEquals(4f, trackTarget.target.gainDb!!, 0.001f)
+        }
+    }
+
+    @Test
+    fun albumModeWithoutAnyAlbumDataFallsBackToTrackMeasurement() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("album-no-record", path = "", fileKey = "album-no-record")
+            app.library.state.value =
+                LibraryState(
+                    tracks = listOf(track),
+                    albums = listOf(album("album-c", track.id)),
+                )
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:album-no-record",
+                    fileKey = "album-no-record",
+                    sourceSize = track.size,
+                    lufs = -20.0,
+                    truePeakDbtp = -10.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+            app.library.loudnessStore().linkTrack(track.id, "fk:album-no-record")
+
+            val lookup =
+                PlaybackGainResolver(app).load(track.id, albumMode = true)
+                    as PlaybackGainLookup.Ready
+            assertEquals(GainSource.MEASURED, lookup.target.source)
+            assertEquals(4f, lookup.target.gainDb!!, 0.001f)
+            assertFalse(lookup.pending)
+        }
+    }
+
+    @Test
+    fun albumModeWithoutAlbumOrTrackDataResolvesPendingFallback() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("album-empty", path = "")
+            app.library.state.value =
+                LibraryState(
+                    tracks = listOf(track),
+                    albums = listOf(album("album-d", track.id)),
+                )
+
+            val lookup =
+                PlaybackGainResolver(app).load(track.id, albumMode = true)
+                    as PlaybackGainLookup.Ready
+            assertEquals(GainSource.FALLBACK, lookup.target.source)
+            assertEquals(0f, lookup.target.gainDb!!, 0.001f)
+            assertTrue(lookup.pending)
+        }
+    }
+
+    @Test
+    fun albumRecordChangeInvalidatesTheMemoizedTarget() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("album-cache", path = "")
+            app.library.state.value =
+                LibraryState(
+                    tracks = listOf(track),
+                    albums = listOf(album("album-e", track.id)),
+                )
+            saveAlbum(app, "album-e", lufs = -20.0, truePeakDbtp = -10.0, analyzedAt = 1)
+
+            val resolver = PlaybackGainResolver(app)
+            val first =
+                resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
+            assertEquals(4f, first.target.gainDb!!, 0.001f)
+
+            saveAlbum(app, "album-e", lufs = -10.0, truePeakDbtp = -10.0, analyzedAt = 2)
+
+            val second =
+                resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
+            assertEquals(-6f, second.target.gainDb!!, 0.001f)
+        }
+    }
+
+    @Test
+    fun nonAlbumModeIgnoresTheMeasuredAlbumRecord() {
+        withApp { app, _ ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val track = track("album-ignored", path = "", fileKey = "album-ignored")
+            app.library.state.value =
+                LibraryState(
+                    tracks = listOf(track),
+                    albums = listOf(album("album-f", track.id)),
+                )
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:album-ignored",
+                    fileKey = "album-ignored",
+                    sourceSize = track.size,
+                    lufs = -20.0,
+                    truePeakDbtp = -10.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+            app.library.loudnessStore().linkTrack(track.id, "fk:album-ignored")
+            saveAlbum(app, "album-f", lufs = -10.0, truePeakDbtp = -10.0, analyzedAt = 1)
+
+            val resolver = PlaybackGainResolver(app)
+            val albumTarget =
+                resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
+            assertEquals(-6f, albumTarget.target.gainDb!!, 0.001f)
+
+            val trackTarget = resolver.load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(4f, trackTarget.target.gainDb!!, 0.001f)
+        }
+    }
+
+    private fun album(id: String, vararg trackIds: String) =
+        Album(
+            id = id,
+            title = "Album $id",
+            artist = "Artist",
+            isAutoDetected = false,
+            createdAt = 0,
+            updatedAt = 0,
+            tracks = trackIds.toList(),
+        )
+
+    private fun saveAlbum(
+        app: SpotygramApp,
+        albumId: String,
+        lufs: Double,
+        truePeakDbtp: Double,
+        analyzedAt: Long,
+    ) {
+        app.library.saveLoudnessAlbum(
+            LoudnessAlbumRecord(
+                albumId = albumId,
+                lufs = lufs,
+                truePeakDbtp = truePeakDbtp,
+                trackCount = 1,
+                memberFingerprint = "$albumId-$analyzedAt",
+                analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                analyzedAt = analyzedAt,
+                status = LoudnessStatus.READY,
+            ),
+        )
+    }
+
     private fun linkRecord(
         app: SpotygramApp,
         trackId: String,

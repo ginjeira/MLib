@@ -1506,6 +1506,7 @@ class SpotygramApp(val platform: Platform) {
         loudnessJobJob = job
         var analyzed = 0
         var failed = 0
+        val analyzedAlbumIds = LinkedHashSet<String>()
         try {
             val (candidates, store) =
                 withContext(Dispatchers.IO) {
@@ -1556,7 +1557,12 @@ class SpotygramApp(val platform: Platform) {
                     // Serialize the decode with on-demand analysis so two runs never read
                     // audio at the same time.
                     when (loudnessAnalysis.withLock { measureLoudness(store, base, file) }) {
-                        LoudnessStatus.READY -> analyzed++
+                        LoudnessStatus.READY -> {
+                            analyzed++
+                            library.state.value.albumIdByTrack[track.id]?.let {
+                                analyzedAlbumIds.add(it)
+                            }
+                        }
                         else -> failed++
                     }
                 }
@@ -1565,6 +1571,14 @@ class SpotygramApp(val platform: Platform) {
                 onProgress(done, total, track.title)
             }
             loudnessJob.value = LoudnessJobState.Done(analyzed, failed)
+            // A completed album can now be aggregated from its freshly measured members.
+            if (analyzedAlbumIds.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    for (albumId in analyzedAlbumIds) {
+                        refreshAlbumLoudnessIfPossible(albumId, notify = false)
+                    }
+                }
+            }
             // A bulk run that wrote new measurements must invalidate the memoized target and
             // refresh the audible/next gain (the queue defers while a crossfade is active).
             if (analyzed > 0) {
@@ -1716,9 +1730,74 @@ class SpotygramApp(val platform: Platform) {
                     measureLoudness(store, base, file) == LoudnessStatus.READY
                 }
             }
-        if (changed && playback != null) {
+        if (changed) {
+            val albumId = library.state.value.albumIdByTrack[trackId]
+            val albumSaved =
+                if (albumId != null) {
+                    withContext(Dispatchers.IO) {
+                        refreshAlbumLoudnessIfPossible(albumId, notify = true)
+                    }
+                } else {
+                    false
+                }
+            // An incomplete album leaves the track-level target to refresh on its own.
+            if (!albumSaved && playback != null) {
+                withContext(Dispatchers.Main.immediate) { playback?.onGainDataChanged() }
+            }
+        }
+    }
+
+    /**
+     * Recomputes the cached loudness for [albumId] from its current READY track measurements.
+     *
+     * Does nothing until every member has a usable record, so a partially analyzed album is
+     * never stored. A successful save invalidates the playback gain cache and re-applies the
+     * audible/next target (the queue defers that while a crossfade owns the engines).
+     */
+    suspend fun refreshAlbumLoudness(albumId: String) {
+        refreshAlbumLoudnessIfPossible(albumId, notify = true)
+    }
+
+    private suspend fun refreshAlbumLoudnessIfPossible(
+        albumId: String,
+        notify: Boolean,
+    ): Boolean {
+        val album = library.state.value.albums.firstOrNull { it.id == albumId } ?: return false
+        val members =
+            withContext(Dispatchers.IO) {
+                val result = ArrayList<AlbumMember>(album.tracks.size)
+                for (trackId in album.tracks) {
+                    val track = track(trackId) ?: return@withContext null
+                    val record =
+                        library.loudnessForTrack(trackId)
+                            ?: track.fileKey
+                                .takeIf(String::isNotEmpty)
+                                ?.let { library.loudnessForFileKey(it) }
+                            ?: return@withContext null
+                    result.add(AlbumMember(trackId, track.duration, record))
+                }
+                result
+            } ?: return false
+        val aggregate = aggregateAlbumLoudness(members) ?: return false
+        withContext(Dispatchers.IO) {
+            library.saveLoudnessAlbum(
+                LoudnessAlbumRecord(
+                    albumId = albumId,
+                    account = 0,
+                    lufs = aggregate.lufs,
+                    truePeakDbtp = aggregate.truePeakDbtp,
+                    trackCount = aggregate.trackCount,
+                    memberFingerprint = aggregate.memberFingerprint,
+                    analysisVersion = aggregate.analysisVersion,
+                    analyzedAt = System.currentTimeMillis(),
+                    status = LoudnessStatus.READY,
+                )
+            )
+        }
+        if (notify && playback != null) {
             withContext(Dispatchers.Main.immediate) { playback?.onGainDataChanged() }
         }
+        return true
     }
 
     /** Previews external (iTunes/Deezer/MusicBrainz) fills without writing anything. */

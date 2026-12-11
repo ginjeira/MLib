@@ -359,6 +359,13 @@ class Library(private val platform: Platform) : AutoCloseable {
     fun saveLoudness(record: LoudnessTrackRecord) =
         loudnessStore().upsertTrack(record)
 
+    /** Cached album measurement for [albumId], or null before the first aggregation. */
+    fun loudnessAlbum(albumId: String): LoudnessAlbumRecord? =
+        loudnessStore().album(albumId)
+
+    fun saveLoudnessAlbum(record: LoudnessAlbumRecord) =
+        loudnessStore().upsertAlbum(record)
+
     fun loudnessCounts(): Map<LoudnessStatus, Int> =
         loudnessStore().countByStatus()
 
