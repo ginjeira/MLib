@@ -22,7 +22,8 @@ definição **local por dispositivo** (fora de `LibrarySync.settings`) e não é
 
 | Modo | Comportamento |
 |---|---|
-| **Desligado** (omissão) | Ganho neutro (0 dB). O caminho Legacy/ReplayGain também fica inativo. |
+| **Desligado** | Ganho neutro (0 dB). O caminho Legacy/ReplayGain também fica inativo. |
+| **Automático** (omissão em Android novo) | `MEASURED`: tags ReplayGain quando presentes; medição on-demand do ficheiro completo quando faltam. |
 | **Tags ReplayGain** | Usa apenas as tags ReplayGain locais (MP3/FLAC) e a pré-amplificação. |
 | **Loudness medida** | Usa a medição em cache; se faltar, recua para as tags ReplayGain; se também faltar, ganho neutro. |
 
@@ -39,11 +40,21 @@ O modo medido só aparece no Android; no desktop a linha mostra o modo efetivo c
 on-demand em segundo plano; não é necessário correr uma tarefa de análise para toda a
 biblioteca.
 
+**Default-on (0.1.65, não lançada):** numa **instalação Android nova**, sem `loudness_mode`
+gravado e sem escolha `normalize_volume`, o modo efetivo é `MEASURED`/Automático —
+tags ReplayGain quando presentes e medição on-demand da cache completa caso contrário. Não é
+pedida nenhuma tarefa de análise manual. Um `loudness_mode=OFF` explícito ou
+`normalize_volume=false` é respeitado; um `normalize_volume=true` legacy migra para Automático
+no Android; `REPLAYGAIN` continua tags-only no desktop. O desktop (sem análise medida) não
+liga a normalização por omissão.
+
 **Migração de modo:** `REPLAYGAIN` é um modo legacy/desktop. Em hosts com análise medida
 (Android) migra para `MEASURED`; o desktop mantém tags-only. `changeNormalizeVolume(true)`
 seleciona `MEASURED` no Android e `REPLAYGAIN` no desktop. Sem `loudness_mode` gravado, a
 definição antiga `normalize_volume` ligada resolve para o modo automático efetivo
-(`MEASURED` no Android, `REPLAYGAIN` no desktop).
+(`MEASURED` no Android, `REPLAYGAIN` no desktop). `changeLoudnessMode` mantém também o flag
+legacy `normalize_volume` sincronizado (`true` para qualquer modo diferente de `OFF`) para que
+o fluxo antigo não divirja do modo novo.
 
 ---
 
@@ -207,7 +218,7 @@ podem mostrar o impulso habitual do filtro.
 | `PlaybackGainResolverTest` | Medido → ReplayGain → neutro, validação de tamanho/mtime/versão. |
 | `ReplayGainReadinessTest` | Contrato de prontidão de ganho no crossfade com o novo resolver. |
 
-Contagem local no branch da 0.1.65 (não lançada): **52 testes de servidor + 539 de desktop, 0 falhas**. O
+Contagem local no branch da 0.1.65 (não lançada): **52 testes de servidor + 544 de desktop, 0 falhas**. O
 baseline Android (assemble/lint) corre em CI; a validação de áudio em dispositivo não é feita
 por estes testes. A lista de suites da normalização está na secção
 [10.4](#104-testes).
@@ -314,7 +325,7 @@ ganho** (path-independent) da **medição** (on-demand, só ficheiros completos)
 
 ### 10.4 Testes
 
-539 testes de desktop, **0 falhas**. Suites relevantes:
+544 testes de desktop, **0 falhas**. Suites relevantes:
 
 | Suite | Testes |
 |---|---|
@@ -324,7 +335,7 @@ ganho** (path-independent) da **medição** (on-demand, só ficheiros completos)
 | `LoudnessPolicyTest` | 13 |
 | `LoudnessStoreTest` | 8 |
 | `LoudnessSourceTest` | 4 |
-| `LoudnessModeMigrationTest` | 6 |
+| `LoudnessModeMigrationTest` | 11 |
 
 `LoudnessOnDemandTest` cobre cache completa analisada/ligada/deduplicada, cache parcial
 rejeitada, reutilização de `READY`, `fk:` sem mtime, modo ReplayGain sem análise, bulk sem
@@ -335,20 +346,27 @@ cache completa vs parcial.
 
 ## 11. Normalização automática (0.1.65, não lançada)
 
-A 0.1.65 torna a normalização automática quando ligada, sem pedir ao utilizador que corra uma
-análise em massa. Não houve alteração à fórmula de ganho, ao medidor BS.1770 nem à cache.
+A 0.1.65 torna a normalização automática **e ligada por omissão** numa instalação Android nova,
+sem pedir ao utilizador que corra uma análise em massa. Não houve alteração à fórmula de ganho,
+ao medidor BS.1770 nem à cache.
 
-### 11.1 Modo efetivo e migração
+### 11.1 Modo efetivo, default-on e migração
 
-- Em Android, `MEASURED` é o modo **efetivo** e automático: usa as tags ReplayGain quando
-  presentes e mede ficheiros locais/cache completos on-demand em segundo plano. Não é
-  necessária uma tarefa de análise para toda a biblioteca nem qualquer ação manual.
+- Numa **instalação Android nova** (sem `loudness_mode` e sem escolha `normalize_volume`), o
+  modo efetivo é `MEASURED`/Automático: usa as tags ReplayGain quando presentes e mede
+  ficheiros locais/cache completos on-demand em segundo plano caso contrário. Não há tarefa de
+  análise manual nem ação do utilizador.
+- Um `loudness_mode=OFF` explícito ou `normalize_volume=false` é **respeitado** (não há
+  relighting por omissão). Um `normalize_volume=true` legacy migra para Automático no Android.
 - `REPLAYGAIN` é legacy/desktop. Em hosts com análise medida (`supportsLoudnessAnalysis`,
-  Android) migra para `MEASURED`; o desktop mantém tags-only.
+  Android) migra para `MEASURED`; o desktop mantém tags-only e não liga por omissão.
 - `SpotygramApp.changeNormalizeVolume(true)` seleciona `MEASURED` no Android e `REPLAYGAIN` no
-  desktop (`migrateLoudnessMode` em `LoudnessPolicy.kt`).
-- Sem `loudness_mode` gravado, a definição antiga `normalize_volume` ligada resolve para o
-  modo automático efetivo (`SpotygramApp.storedLoudnessMode`).
+  desktop (`migrateLoudnessMode` em `LoudnessPolicy.kt`). `changeLoudnessMode` mantém também o
+  flag legacy `normalize_volume` sincronizado (`true` para qualquer modo ≠ `OFF`) e atualiza o
+  fluxo antigo, para que não divirja do modo novo.
+- O default-on só se aplica quando a plataforma suporta medição
+  (`defaultLoudnessEnabled` em `LoudnessPolicy.kt`); sem `loudness_mode` gravado e sem escolha
+  legacy, `SpotygramApp.storedLoudnessMode` resolve para o modo automático efetivo.
 
 ### 11.2 UI de Definições
 
@@ -368,9 +386,9 @@ análise em massa. Não houve alteração à fórmula de ganho, ao medidor BS.17
 
 ### 11.4 Testes
 
-539 testes de desktop, **0 falhas**; `LoudnessModeMigrationTest` cobre os 6 casos de migração
+544 testes de desktop, **0 falhas**; `LoudnessModeMigrationTest` cobre os 11 casos de migração
 (replaygain→measured com/sem suporte, off/measured preservados, modo em falta com/sem
-normalização).
+normalização e default-on: Android novo liga `MEASURED`, escolha explícita/desktop não).
 
 ### 11.5 Residual (inalterado)
 

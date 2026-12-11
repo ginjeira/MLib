@@ -49,6 +49,71 @@ class LoudnessModeMigrationTest {
     }
 
     @Test
+    fun freshAndroidInstallDefaultsOn() {
+        assertEquals(
+            true,
+            defaultLoudnessEnabled(
+                hasStoredMode = false,
+                hasLegacyChoice = false,
+                measuredSupported = true,
+            ),
+        )
+    }
+
+    @Test
+    fun freshAndroidInstallResolvesToMeasured() {
+        assertEquals(
+            LoudnessMode.MEASURED,
+            migrateLoudnessMode(
+                stored = null,
+                normalizeVolume =
+                    defaultLoudnessEnabled(
+                        hasStoredMode = false,
+                        hasLegacyChoice = false,
+                        measuredSupported = true,
+                    ),
+                measuredSupported = true,
+            ),
+        )
+    }
+
+    @Test
+    fun explicitModeDoesNotDefaultOn() {
+        assertEquals(
+            false,
+            defaultLoudnessEnabled(
+                hasStoredMode = true,
+                hasLegacyChoice = false,
+                measuredSupported = true,
+            ),
+        )
+    }
+
+    @Test
+    fun explicitLegacyChoiceDoesNotDefaultOn() {
+        assertEquals(
+            false,
+            defaultLoudnessEnabled(
+                hasStoredMode = false,
+                hasLegacyChoice = true,
+                measuredSupported = true,
+            ),
+        )
+    }
+
+    @Test
+    fun desktopOrNoMeasuredDoesNotDefaultOn() {
+        assertEquals(
+            false,
+            defaultLoudnessEnabled(
+                hasStoredMode = false,
+                hasLegacyChoice = false,
+                measuredSupported = false,
+            ),
+        )
+    }
+
+    @Test
     fun missingModeWithoutNormalizationIsOff() {
         assertEquals(
             LoudnessMode.OFF,

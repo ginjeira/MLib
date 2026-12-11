@@ -231,6 +231,7 @@ class SpotygramApp(val platform: Platform) {
         normalizePreampDb.value =
             prefs.getFloat("normalize_preamp_db", 0f).coerceIn(-12f, 12f)
         loudnessMode.value = storedLoudnessMode()
+        normalizeVolume.value = loudnessMode.value != LoudnessMode.OFF
         loudnessTargetLufs.value =
             loudnessTargetFrom(prefs.getFloat("loudness_target_lufs", -16f))
         loudnessCeilingDbtp.value =
@@ -453,8 +454,10 @@ class SpotygramApp(val platform: Platform) {
     }
 
     fun changeLoudnessMode(mode: LoudnessMode) {
-        prefs.edit().putString("loudness_mode", mode.name).apply()
+        val enabled = mode != LoudnessMode.OFF
+        prefs.edit().putString("loudness_mode", mode.name).putBoolean("normalize_volume", enabled).apply()
         loudnessMode.value = mode
+        normalizeVolume.value = enabled
     }
 
     fun changeLoudnessTargetLufs(value: Float) {
@@ -495,15 +498,20 @@ class SpotygramApp(val platform: Platform) {
      * written, the legacy normalization flag decides so existing installs keep their state.
      */
     private fun storedLoudnessMode(): LoudnessMode {
+        val modeKey = prefs.getString("loudness_mode", null)
         val stored =
-            prefs.getString("loudness_mode", null)
+            modeKey
                 ?.takeUnless { it.isBlank() }
                 ?.let { value ->
                     LoudnessMode.entries.firstOrNull { it.name.equals(value.trim(), ignoreCase = true) }
                 }
+        val hasStoredMode = !modeKey.isNullOrBlank()
+        val hasLegacyChoice = prefs.contains("normalize_volume")
+        val legacyEnabled = prefs.getBoolean("normalize_volume", false)
+        val defaultOn = defaultLoudnessEnabled(hasStoredMode, hasLegacyChoice, platform.supportsLoudnessAnalysis)
         return migrateLoudnessMode(
             stored,
-            prefs.getBoolean("normalize_volume", false),
+            legacyEnabled || defaultOn,
             platform.supportsLoudnessAnalysis,
         )
     }

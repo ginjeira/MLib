@@ -26,6 +26,13 @@ fun migrateLoudnessMode(
     else -> LoudnessMode.OFF
 }
 
+/** Automatic normalization is on for a fresh Android install with no explicit choice. */
+fun defaultLoudnessEnabled(
+    hasStoredMode: Boolean,
+    hasLegacyChoice: Boolean,
+    measuredSupported: Boolean,
+): Boolean = measuredSupported && !hasStoredMode && !hasLegacyChoice
+
 /**
  * Loudness policy settings. [albumMode] is carried for future album-gain support;
  * the functions in this file currently operate on the supplied track-level values.
