@@ -2,6 +2,7 @@ package app.spotygram
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -18,6 +19,10 @@ class AutoLibraryTest {
             favorites = "Favorites",
             offline = "Offline",
             recent = "Recent",
+            library = "Library",
+            radio = "Radio",
+            radioFavorites = "Radio favorites",
+            radioRecents = "Radio recents",
         )
 
     @After
@@ -60,22 +65,173 @@ class AutoLibraryTest {
         playlists: List<Playlist> = emptyList(),
     ) = LibraryState(tracks = tracks, albums = albums, playlists = playlists)
 
+    private fun station(
+        uuid: String,
+        name: String = "Station $uuid",
+        url: String = "https://stream.example/$uuid",
+        favicon: String = "",
+        tags: String = "",
+        countryCode: String = "",
+        language: String = "",
+        hls: Boolean = false,
+    ) = RadioStation(
+        uuid = uuid,
+        name = name,
+        urlResolved = url,
+        homepage = "",
+        favicon = favicon,
+        tags = tags,
+        countryCode = countryCode,
+        language = language,
+        codec = "MP3",
+        bitrate = 128,
+        hls = hls,
+        lastCheckOk = true,
+        sslError = false,
+        clickCount = 0,
+        votes = 0,
+    )
+
     @Test
-    fun rootOffersHomeAndCoreSections() {
+    fun rootOffersHomeLibraryAndRadio() {
         val ids = AutoLibrary.root(labels).map { it.id }
         assertEquals(
-            listOf(
-                AutoLibrary.HOME,
-                AutoLibrary.PLAYLISTS,
-                AutoLibrary.ALBUMS,
-                AutoLibrary.ARTISTS,
-                AutoLibrary.FAVORITES,
-                AutoLibrary.OFFLINE,
-                AutoLibrary.ALL_TRACKS,
-            ),
+            listOf(AutoLibrary.HOME, AutoLibrary.LIBRARY, AutoLibrary.RADIO),
             ids,
         )
         assertTrue(AutoLibrary.root(labels).none { it.playable })
+    }
+
+    @Test
+    fun libraryGroupsTheTrackSections() {
+        val ids = AutoLibrary.children(AutoLibrary.LIBRARY, library(), labels).map { it.id }
+        assertEquals(
+            listOf(
+                AutoLibrary.ALL_TRACKS,
+                AutoLibrary.FAVORITES,
+                AutoLibrary.OFFLINE,
+                AutoLibrary.PLAYLISTS,
+                AutoLibrary.ALBUMS,
+                AutoLibrary.ARTISTS,
+            ),
+            ids,
+        )
+    }
+
+    @Test
+    fun radioExposesFavoritesAndRecentsCollections() {
+        val nodes = AutoLibrary.children(AutoLibrary.RADIO, library(), labels)
+        assertEquals(
+            listOf(AutoLibrary.RADIO_FAVORITES, AutoLibrary.RADIO_RECENTS),
+            nodes.map { it.id },
+        )
+        assertTrue(nodes.all { it.playableCollection })
+    }
+
+    @Test
+    fun radioStationsArePlayableLeavesWithMetadata() {
+        val favorite =
+            station(
+                "fav-1",
+                name = "Jazz FM",
+                tags = "jazz",
+                favicon = "https://stream.example/jazz.png",
+                countryCode = "PT",
+                language = "Portuguese",
+            )
+        val recent = station("rec-1", name = "News Radio")
+        val node =
+            AutoLibrary.children(
+                AutoLibrary.RADIO_FAVORITES,
+                library(),
+                labels,
+                radioFavorites = listOf(favorite),
+                radioRecents = listOf(recent),
+            ).single()
+        assertEquals("radio:fav-1", node.id)
+        assertEquals("Jazz FM", node.title)
+        assertEquals("jazz", node.artist)
+        assertEquals("PT/Portuguese", node.album)
+        assertEquals("https://stream.example/jazz.png", node.artworkUrl)
+        assertTrue(node.playable)
+        assertFalse(node.playableCollection)
+
+        val recentNode =
+            AutoLibrary.children(
+                AutoLibrary.RADIO_RECENTS,
+                library(),
+                labels,
+                radioFavorites = listOf(favorite),
+                radioRecents = listOf(recent),
+            ).single()
+        assertEquals("radio:rec-1", recentNode.id)
+        assertEquals("News Radio", recentNode.title)
+    }
+
+    @Test
+    fun radioFaviconAcceptsOnlyHttpsOrData() {
+        val http = station("http", favicon = "http://stream.example/cover.png")
+        val data = station("data", favicon = "data:image/png;base64,QQ==")
+        val nodes =
+            AutoLibrary.children(
+                AutoLibrary.RADIO_FAVORITES,
+                library(),
+                labels,
+                radioFavorites = listOf(http, data),
+            )
+        assertEquals("", nodes[0].artworkUrl)
+        assertNull(nodes[0].artworkData)
+        assertEquals("", nodes[1].artworkUrl)
+        assertArrayEquals(byteArrayOf('A'.code.toByte()), nodes[1].artworkData)
+    }
+
+    @Test
+    fun itemResolvesLibraryRadioCollectionsAndStations() {
+        val state = library()
+        val favorite = station("fav-1", name = "Jazz FM")
+        val recent = station("rec-1", name = "News Radio")
+        assertEquals(AutoLibrary.LIBRARY, AutoLibrary.item(AutoLibrary.LIBRARY, state, labels)?.id)
+        assertEquals(AutoLibrary.RADIO, AutoLibrary.item(AutoLibrary.RADIO, state, labels)?.id)
+        assertEquals(
+            AutoLibrary.RADIO_FAVORITES,
+            AutoLibrary.item(AutoLibrary.RADIO_FAVORITES, state, labels)?.id,
+        )
+        assertEquals(
+            AutoLibrary.RADIO_RECENTS,
+            AutoLibrary.item(AutoLibrary.RADIO_RECENTS, state, labels)?.id,
+        )
+        val favoriteNode =
+            AutoLibrary.item(
+                "radio:fav-1",
+                state,
+                labels,
+                listOf(favorite),
+                listOf(recent),
+            )
+        assertEquals("radio:fav-1", favoriteNode?.id)
+        assertEquals("Jazz FM", favoriteNode?.title)
+        val recentNode =
+            AutoLibrary.item(
+                "radio:rec-1",
+                state,
+                labels,
+                listOf(favorite),
+                listOf(recent),
+            )
+        assertEquals("radio:rec-1", recentNode?.id)
+        assertNull(AutoLibrary.item("radio:missing", state, labels, listOf(favorite)))
+        assertEquals(
+            AutoLibrary.ALL_TRACKS,
+            AutoLibrary.item(AutoLibrary.ALL_TRACKS, state, labels)?.id,
+        )
+        assertEquals(AutoLibrary.PLAYLISTS, AutoLibrary.item(AutoLibrary.PLAYLISTS, state, labels)?.id)
+        assertEquals(AutoLibrary.ALBUMS, AutoLibrary.item(AutoLibrary.ALBUMS, state, labels)?.id)
+        assertEquals(AutoLibrary.ARTISTS, AutoLibrary.item(AutoLibrary.ARTISTS, state, labels)?.id)
+        assertEquals(
+            AutoLibrary.FAVORITES,
+            AutoLibrary.item(AutoLibrary.FAVORITES, state, labels)?.id,
+        )
+        assertEquals(AutoLibrary.OFFLINE, AutoLibrary.item(AutoLibrary.OFFLINE, state, labels)?.id)
     }
 
     @Test

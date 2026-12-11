@@ -24,6 +24,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 
 /**
  * Single playback engine exposed both to the MLib UI and to Android Auto.
@@ -36,6 +37,7 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var session: MediaLibrarySession
     private lateinit var queue: PlaybackQueue
     private var libraryObserver: Job? = null
+    private var radioObserver: Job? = null
     private var browseTracks: List<String> = emptyList()
     private val app get() = (application as AndroidApplication).model
 
@@ -146,7 +148,13 @@ class PlaybackService : MediaLibraryService() {
                 params: LibraryParams?,
             ): ListenableFuture<LibraryResult<ImmutableList<androidx.media3.common.MediaItem>>> {
                 val children =
-                    AutoLibrary.children(parentId, app.library.state.value, labels())
+                    AutoLibrary.children(
+                        parentId,
+                        app.library.state.value,
+                        labels(),
+                        app.radio.favorites.value,
+                        app.radio.recents.value,
+                    )
                 rememberBrowse(children)
                 val pageItems = pageMediaItems(children, page, pageSize)
                 return Futures.immediateFuture(
@@ -159,7 +167,14 @@ class PlaybackService : MediaLibraryService() {
                 browser: MediaSession.ControllerInfo,
                 mediaId: String,
             ): ListenableFuture<LibraryResult<androidx.media3.common.MediaItem>> {
-                val node = AutoLibrary.item(mediaId, app.library.state.value, labels())
+                val node =
+                    AutoLibrary.item(
+                        mediaId,
+                        app.library.state.value,
+                        labels(),
+                        app.radio.favorites.value,
+                        app.radio.recents.value,
+                    )
                 return Futures.immediateFuture(
                     if (node != null)
                         LibraryResult.ofItem(toMediaItem(node, cappedArtwork(node)), null)
@@ -201,6 +216,9 @@ class PlaybackService : MediaLibraryService() {
                 startPositionMs: Long,
             ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
                 val selectedIndex = if (startIndex in mediaItems.indices) startIndex else 0
+                if (mediaItems.any { isRadioMediaId(it.mediaId) }) {
+                    return radioSetMediaItems(mediaItems, selectedIndex, startPositionMs)
+                }
                 if (mediaItems.getOrNull(selectedIndex)?.isExternalStreamItem() == true) {
                     val external = mediaItems.map { item ->
                         if (item.isExternalStreamItem()) item.asExternalStreamItem() else item
@@ -264,9 +282,15 @@ class PlaybackService : MediaLibraryService() {
                 mediaItems: List<androidx.media3.common.MediaItem>,
             ): ListenableFuture<List<androidx.media3.common.MediaItem>> =
                 Futures.immediateFuture(
-                    mediaItems.mapNotNull { item ->
-                        if (item.isExternalStreamItem()) item.asExternalStreamItem()
-                        else playableMediaItem(item)
+                    mediaItems.flatMap { item ->
+                        when {
+                            isRadioCollectionId(item.mediaId) ->
+                                radioCollectionStations(item.mediaId).mapNotNull(::radioMediaItem)
+                            item.mediaId.startsWith(AutoLibrary.RADIO_PREFIX) ->
+                                listOfNotNull(radioMediaItemForId(item.mediaId))
+                            item.isExternalStreamItem() -> listOf(item.asExternalStreamItem())
+                            else -> listOfNotNull(playableMediaItem(item))
+                        }
                     }
                 )
         }
@@ -296,6 +320,10 @@ class PlaybackService : MediaLibraryService() {
                 listOf(
                     AutoLibrary.ROOT,
                     AutoLibrary.HOME,
+                    AutoLibrary.LIBRARY,
+                    AutoLibrary.RADIO,
+                    AutoLibrary.RADIO_FAVORITES,
+                    AutoLibrary.RADIO_RECENTS,
                     AutoLibrary.ALL_TRACKS,
                     AutoLibrary.PLAYLISTS,
                     AutoLibrary.ALBUMS,
@@ -325,6 +353,16 @@ class PlaybackService : MediaLibraryService() {
                             "${AutoLibrary.ARTIST_PREFIX}$it", Int.MAX_VALUE, null,
                         )
                     }
+            }
+        }
+
+        radioObserver = app.scope.launch {
+            combine(app.radio.favorites, app.radio.recents) { _, _ -> Unit }.collect {
+                listOf(
+                    AutoLibrary.RADIO,
+                    AutoLibrary.RADIO_FAVORITES,
+                    AutoLibrary.RADIO_RECENTS,
+                ).forEach { session.notifyChildrenChanged(it, Int.MAX_VALUE, null) }
             }
         }
     }
@@ -415,6 +453,64 @@ class PlaybackService : MediaLibraryService() {
             MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
         )
 
+    private fun isRadioCollectionId(id: String): Boolean =
+        id == AutoLibrary.RADIO_FAVORITES || id == AutoLibrary.RADIO_RECENTS
+
+    private fun isRadioMediaId(id: String): Boolean =
+        isRadioCollectionId(id) || id.startsWith(AutoLibrary.RADIO_PREFIX)
+
+    private fun radioCollectionStations(id: String): List<RadioStation> =
+        when (id) {
+            AutoLibrary.RADIO_FAVORITES -> app.radio.favorites.value
+            AutoLibrary.RADIO_RECENTS -> app.radio.recents.value
+            else -> emptyList()
+        }.filter { it.isHttpsPlayable }
+
+    private fun radioMediaItemForId(mediaId: String): androidx.media3.common.MediaItem? =
+        app.radio.station(mediaId.removePrefix(AutoLibrary.RADIO_PREFIX))
+            ?.let(::radioMediaItem)
+
+    private fun radioMediaItem(station: RadioStation): androidx.media3.common.MediaItem? {
+        if (!station.isHttpsPlayable) return null
+        val artwork =
+            station.favicon.trim().takeIf {
+                it.startsWith("https://") || it.startsWith("data:image/")
+            }
+        return radioNativeMediaItem(
+            uri = station.urlResolved,
+            title = station.name,
+            artist = station.tags.ifBlank { null },
+            artworkUri = artwork,
+            mimeType = if (station.hls) EXTERNAL_HLS_MIME_TYPE else null,
+            isLive = true,
+            mediaId = "${AutoLibrary.RADIO_PREFIX}${station.uuid}",
+        )
+    }
+
+    private fun radioSetMediaItems(
+        mediaItems: List<androidx.media3.common.MediaItem>,
+        startIndex: Int,
+        startPositionMs: Long,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        val expanded = mutableListOf<androidx.media3.common.MediaItem>()
+        val starts = IntArray(mediaItems.size)
+        for ((index, item) in mediaItems.withIndex()) {
+            starts[index] = expanded.size
+            when {
+                isRadioCollectionId(item.mediaId) ->
+                    radioCollectionStations(item.mediaId).mapNotNullTo(expanded, ::radioMediaItem)
+                item.mediaId.startsWith(AutoLibrary.RADIO_PREFIX) ->
+                    radioMediaItemForId(item.mediaId)?.let(expanded::add)
+            }
+        }
+        if (expanded.isEmpty()) return emptySetMediaItems()
+        val selected = starts.getOrElse(startIndex) { 0 }.coerceIn(0, expanded.lastIndex)
+        val position = if (startPositionMs >= 0) startPositionMs else 0
+        return Futures.immediateFuture(
+            MediaSession.MediaItemsWithStartPosition(expanded, selected, position)
+        )
+    }
+
     private fun playableTracks(
         items: List<androidx.media3.common.MediaItem>,
     ): List<Track> =
@@ -439,7 +535,8 @@ class PlaybackService : MediaLibraryService() {
     /** Remembers the ordered tracks of the list the car is browsing or searching. */
     private fun rememberBrowse(nodes: List<AutoNode>) {
         val ids =
-            nodes.asSequence().filter { it.playable }
+            nodes.asSequence()
+                .filter { it.playable && !it.id.startsWith(AutoLibrary.RADIO_PREFIX) }
                 .map { it.id.removePrefix(AutoLibrary.TRACK_PREFIX) }
                 .toList()
         if (ids.isNotEmpty()) browseTracks = ids
@@ -473,6 +570,10 @@ class PlaybackService : MediaLibraryService() {
             favorites = tr(R.string.favorites),
             offline = tr(R.string.offline_tracks),
             recent = tr(R.string.recently_added),
+            library = tr(R.string.library),
+            radio = tr(R.string.radio),
+            radioFavorites = tr(R.string.radio_favorites),
+            radioRecents = tr(R.string.radio_recent),
         )
 
     private fun pageMediaItems(
@@ -523,7 +624,7 @@ class PlaybackService : MediaLibraryService() {
             androidx.media3.common.MediaItem.Builder()
                 .setMediaId(node.id)
                 .setMediaMetadata(metadata.build())
-        if (node.playable) {
+        if (node.playable && !node.id.startsWith(AutoLibrary.RADIO_PREFIX)) {
             val trackId = node.id.removePrefix(AutoLibrary.TRACK_PREFIX)
             builder.setUri(Uri.parse("mlib://track/${Uri.encode(trackId)}"))
         }
@@ -554,6 +655,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         libraryObserver?.cancel()
+        radioObserver?.cancel()
         session.release()
         queue.close()
         app.crossfadeState.value = CrossfadeUiState.IDLE

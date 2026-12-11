@@ -38,6 +38,10 @@ class AutoNode(
 object AutoLibrary {
     const val ROOT = "mlib:root"
     const val HOME = "mlib:home"
+    const val LIBRARY = "mlib:library"
+    const val RADIO = "mlib:radio"
+    const val RADIO_FAVORITES = "mlib:radio_favorites"
+    const val RADIO_RECENTS = "mlib:radio_recents"
     const val ALL_TRACKS = "mlib:tracks"
     const val PLAYLISTS = "mlib:playlists"
     const val ALBUMS = "mlib:albums"
@@ -49,6 +53,7 @@ object AutoLibrary {
     const val PLAYLIST_PREFIX = "playlist:"
     const val ALBUM_PREFIX = "album:"
     const val ARTIST_PREFIX = "artist:"
+    const val RADIO_PREFIX = "radio:"
     const val RECENT_LIMIT = 100
     const val SEARCH_LIMIT = 100
 
@@ -80,20 +85,26 @@ object AutoLibrary {
         val favorites: String,
         val offline: String,
         val recent: String,
+        val library: String = "",
+        val radio: String = "",
+        val radioFavorites: String = "",
+        val radioRecents: String = "",
     )
 
     fun root(labels: Labels): List<AutoNode> =
         listOf(
             folder(HOME, labels.home),
-            folder(PLAYLISTS, labels.playlists),
-            folder(ALBUMS, labels.albums),
-            folder(ARTISTS, labels.artists),
-            collection(FAVORITES, labels.favorites),
-            collection(OFFLINE, labels.offline),
-            collection(ALL_TRACKS, labels.allTracks),
+            folder(LIBRARY, labels.library),
+            folder(RADIO, labels.radio),
         )
 
-    fun children(parentId: String, library: LibraryState, labels: Labels): List<AutoNode> =
+    fun children(
+        parentId: String,
+        library: LibraryState,
+        labels: Labels,
+        radioFavorites: List<RadioStation> = emptyList(),
+        radioRecents: List<RadioStation> = emptyList(),
+    ): List<AutoNode> =
         when (parentId) {
             ROOT -> root(labels)
             HOME ->
@@ -103,6 +114,22 @@ object AutoLibrary {
                     collection(OFFLINE, labels.offline),
                     folder(PLAYLISTS, labels.playlists),
                 )
+            LIBRARY ->
+                listOf(
+                    collection(ALL_TRACKS, labels.allTracks),
+                    collection(FAVORITES, labels.favorites),
+                    collection(OFFLINE, labels.offline),
+                    folder(PLAYLISTS, labels.playlists),
+                    folder(ALBUMS, labels.albums),
+                    folder(ARTISTS, labels.artists),
+                )
+            RADIO ->
+                listOf(
+                    collection(RADIO_FAVORITES, labels.radioFavorites),
+                    collection(RADIO_RECENTS, labels.radioRecents),
+                )
+            RADIO_FAVORITES -> radioFavorites.map(::stationNode)
+            RADIO_RECENTS -> radioRecents.map(::stationNode)
             ALL_TRACKS -> library.tracks.playable().sortedByTitle().map(::trackNode)
             FAVORITES ->
                 library.tracks.playable().filter { it.liked }.sortedByTitle().map(::trackNode)
@@ -123,10 +150,20 @@ object AutoLibrary {
             else -> childrenOfFolder(parentId, library)
         }
 
-    fun item(id: String, library: LibraryState, labels: Labels): AutoNode? =
+    fun item(
+        id: String,
+        library: LibraryState,
+        labels: Labels,
+        radioFavorites: List<RadioStation> = emptyList(),
+        radioRecents: List<RadioStation> = emptyList(),
+    ): AutoNode? =
         when {
             id == ROOT -> folder(ROOT, labels.home)
             id == HOME -> folder(HOME, labels.home)
+            id == LIBRARY -> folder(LIBRARY, labels.library)
+            id == RADIO -> folder(RADIO, labels.radio)
+            id == RADIO_FAVORITES -> collection(RADIO_FAVORITES, labels.radioFavorites)
+            id == RADIO_RECENTS -> collection(RADIO_RECENTS, labels.radioRecents)
             id == ALL_TRACKS -> collection(ALL_TRACKS, labels.allTracks)
             id == PLAYLISTS -> folder(PLAYLISTS, labels.playlists)
             id == ALBUMS -> folder(ALBUMS, labels.albums)
@@ -134,6 +171,11 @@ object AutoLibrary {
             id == FAVORITES -> collection(FAVORITES, labels.favorites)
             id == OFFLINE -> collection(OFFLINE, labels.offline)
             id == RECENT -> collection(RECENT, labels.recent)
+            id.startsWith(RADIO_PREFIX) -> {
+                val uuid = id.removePrefix(RADIO_PREFIX)
+                (radioFavorites.firstOrNull { it.uuid == uuid }
+                    ?: radioRecents.firstOrNull { it.uuid == uuid })?.let(::stationNode)
+            }
             id.startsWith(TRACK_PREFIX) ->
                 library.byId[id.removePrefix(TRACK_PREFIX)]?.let(::trackNode)
             id.startsWith(PLAYLIST_PREFIX) -> {
@@ -280,6 +322,32 @@ object AutoLibrary {
             artworkData = artwork.second,
             playable = true,
         )
+    }
+
+    private fun stationNode(station: RadioStation): AutoNode {
+        val artwork = stationArtwork(station.favicon)
+        return AutoNode(
+            id = "$RADIO_PREFIX${station.uuid}",
+            title = station.name,
+            artist = station.tags,
+            album = listOf(station.countryCode, station.language)
+                .filter { it.isNotBlank() }
+                .joinToString("/"),
+            artworkUrl = artwork.first,
+            artworkData = artwork.second,
+            playable = true,
+        )
+    }
+
+    /** Android Auto accepts only HTTPS or embedded data artwork for radio favicons. */
+    private fun stationArtwork(favicon: String): Pair<String, ByteArray?> {
+        val value = favicon.trim()
+        return when {
+            value.startsWith("data:image/") -> "" to decodeDataUri(value, TRACK_ART_LIMIT)
+            value.startsWith("https://") ->
+                if (value.length <= MAX_ARTWORK_URL_CHARS) value to null else "" to null
+            else -> "" to null
+        }
     }
 
     private fun collectionArtwork(
