@@ -135,6 +135,26 @@ class RadioStoreTest {
     }
 
     @Test
+    fun reorderAndFavoriteWritesReportCommitFailure() {
+        val prefs = FakeRadioPreferences()
+        val store = RadioStore(prefs)
+        listOf("a", "b", "c").forEach { assertTrue(store.toggleFavorite(station(it))) }
+        val original = store.favorites().map { it.uuid }
+
+        prefs.failCommits = true
+        assertFalse(store.reorderFavorites(0, 2))
+        assertEquals(original, store.favorites().map { it.uuid })
+        assertFalse(store.toggleFavorite(station("d")))
+        assertFalse(store.isFavorite("d"))
+
+        prefs.failCommits = false
+        assertTrue(store.reorderFavorites(0, 2))
+        assertEquals(listOf("b", "c", "a"), store.favorites().map { it.uuid })
+        assertTrue(store.toggleFavorite(station("d")))
+        assertTrue(store.isFavorite("d"))
+    }
+
+    @Test
     fun recentsAreMostRecentFirstDedupedAndCapped() {
         val store = RadioStore(FakeRadioPreferences())
         repeat(35) { store.recordRecent(station(it.toString())) }
@@ -199,6 +219,7 @@ class RadioStoreTest {
 
 private class FakeRadioPreferences : Preferences {
     val values = mutableMapOf<String, Any?>()
+    var failCommits = false
 
     override fun contains(key: String) = values.containsKey(key)
     override fun getString(key: String, default: String?) = values[key] as? String ?: default
@@ -207,15 +228,50 @@ private class FakeRadioPreferences : Preferences {
     override fun getLong(key: String, default: Long) = values[key] as? Long ?: default
     override fun getFloat(key: String, default: Float) = values[key] as? Float ?: default
 
-    override fun edit(): Preferences.Editor = object : Preferences.Editor {
-        override fun putString(key: String, value: String?) = apply { values[key] = value }
-        override fun putBoolean(key: String, value: Boolean) = apply { values[key] = value }
-        override fun putInt(key: String, value: Int) = apply { values[key] = value }
-        override fun putLong(key: String, value: Long) = apply { values[key] = value }
-        override fun putFloat(key: String, value: Float) = apply { values[key] = value }
-        override fun remove(key: String) = apply { values.remove(key) }
-        override fun clear() = apply { values.clear() }
-        override fun commit() = true
-        override fun apply() = Unit
+    override fun edit(): Preferences.Editor {
+        val pending = mutableMapOf<String, Any?>()
+        val removed = mutableSetOf<String>()
+        return object : Preferences.Editor {
+            override fun putString(key: String, value: String?) = apply {
+                pending[key] = value
+                removed.remove(key)
+            }
+            override fun putBoolean(key: String, value: Boolean) = apply {
+                pending[key] = value
+                removed.remove(key)
+            }
+            override fun putInt(key: String, value: Int) = apply {
+                pending[key] = value
+                removed.remove(key)
+            }
+            override fun putLong(key: String, value: Long) = apply {
+                pending[key] = value
+                removed.remove(key)
+            }
+            override fun putFloat(key: String, value: Float) = apply {
+                pending[key] = value
+                removed.remove(key)
+            }
+            override fun remove(key: String) = apply {
+                pending.remove(key)
+                removed.add(key)
+            }
+            override fun clear() = apply { values.clear() }
+            override fun commit(): Boolean {
+                if (failCommits) {
+                    pending.clear()
+                    removed.clear()
+                    return false
+                }
+                removed.forEach { values.remove(it) }
+                values.putAll(pending)
+                pending.clear()
+                removed.clear()
+                return true
+            }
+            override fun apply() {
+                commit()
+            }
+        }
     }
 }

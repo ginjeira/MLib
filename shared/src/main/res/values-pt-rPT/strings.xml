@@ -953,6 +953,7 @@
     <string name="radio_no_results">Nenhuma estação encontrada.</string>
     <string name="radio_search_failed">Não foi possível pesquisar estações.</string>
     <string name="radio_play_failed">Não foi possível reproduzir a estação.</string>
+    <string name="radio_reorder_failed">Não foi possível guardar a nova ordem dos favoritos.</string>
     <string name="radio_retry">Tentar novamente</string>
     <string name="radio_favorite_add">Adicionar aos favoritos</string>
     <string name="radio_favorite_remove">Remover dos favoritos</string>

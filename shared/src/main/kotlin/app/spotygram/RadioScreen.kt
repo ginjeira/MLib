@@ -142,13 +142,19 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
     fun persistFavoriteDrag(uuid: String) {
         val from = beforeFavoriteDrag.indexOf(uuid)
         val to = favoriteOrder.indexOf(uuid)
-        if (from >= 0 && to >= 0 && from != to) app.radio.reorderFavorites(from, to)
+        if (from >= 0 && to >= 0 && from != to) {
+            if (!app.radio.reorderFavorites(from, to))
+                app.notices.tryEmit(tr(R.string.radio_reorder_failed))
+        }
     }
 
     fun moveFavoriteBy(uuid: String, delta: Int) {
         val from = favorites.indexOfFirst { it.uuid == uuid }
         val to = from + delta
-        if (from >= 0 && to in favorites.indices) app.radio.reorderFavorites(from, to)
+        if (from >= 0 && to in favorites.indices) {
+            if (!app.radio.reorderFavorites(from, to))
+                app.notices.tryEmit(tr(R.string.radio_reorder_failed))
+        }
     }
 
     LaunchedEffect(favorites, draggedFavorite) {
@@ -393,7 +399,11 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                                                 } ?: 0f
                                         else 0f
                                 }
+                        val dragModifier =
+                            Modifier.size(48.dp)
                                 .semantics {
+                                    contentDescription =
+                                        tr(R.string.drag_track, station.name)
                                     customActions =
                                         listOfNotNull(
                                             if (index > 0)
@@ -409,12 +419,6 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                                                 }
                                             else null,
                                         )
-                                }
-                        val dragModifier =
-                            Modifier.size(48.dp)
-                                .semantics {
-                                    contentDescription =
-                                        tr(R.string.drag_track, station.name)
                                 }
                                 .pointerInput(station.uuid) {
                                     detectDragGesturesAfterLongPress(

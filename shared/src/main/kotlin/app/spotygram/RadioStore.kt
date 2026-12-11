@@ -32,8 +32,7 @@ class RadioStore(private val prefs: Preferences) {
         if (!existing) {
             val updated = dedupe(current + station)
             if (updated.size > FAVORITES_CAP) return false
-            save(FAVORITES_KEY, updated, FAVORITES_CAP)
-            return true
+            return save(FAVORITES_KEY, updated, FAVORITES_CAP)
         }
         save(FAVORITES_KEY, current.filterNot { it.uuid == station.uuid }, FAVORITES_CAP)
         return false
@@ -51,8 +50,7 @@ class RadioStore(private val prefs: Preferences) {
         if (fromIndex !in current.indices || toIndex !in current.indices) return false
         if (fromIndex == toIndex) return false
         val updated = current.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
-        save(FAVORITES_KEY, updated, FAVORITES_CAP)
-        return true
+        return save(FAVORITES_KEY, updated, FAVORITES_CAP)
     }
 
     /** Moves [station] to the front, deduplicating by UUID and capping the list. */
@@ -92,7 +90,7 @@ class RadioStore(private val prefs: Preferences) {
             .take(capFor(key))
     }
 
-    private fun save(key: String, stations: List<RadioStation>, cap: Int) {
+    private fun save(key: String, stations: List<RadioStation>, cap: Int): Boolean {
         val bounded = dedupe(stations).take(cap)
         val envelope =
             JSONObject()
@@ -103,7 +101,8 @@ class RadioStore(private val prefs: Preferences) {
                         for (station in bounded) put(station.toJson())
                     },
                 )
-        runCatching { prefs.edit().putString(key, envelope.toString()).apply() }
+        return runCatching { prefs.edit().putString(key, envelope.toString()).commit() }
+            .getOrDefault(false)
     }
 
     private fun dedupe(stations: List<RadioStation>): List<RadioStation> {

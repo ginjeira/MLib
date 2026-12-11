@@ -74,9 +74,9 @@ internal fun MediaItem.asExternalStreamItem(): MediaItem {
 internal fun safeExternalArtworkUri(value: String?): Uri? {
     val url = value?.trim().orEmpty()
     if (url.isEmpty() || url.length > MAX_EXTERNAL_ARTWORK_URI_CHARS) return null
+    val lower = url.lowercase()
     return when {
-        url.startsWith("https://") || url.startsWith("http://") -> Uri.parse(url)
-        url.startsWith("data:image/") -> Uri.parse(url)
+        lower.startsWith("https://") || lower.startsWith("data:image/") -> Uri.parse(url)
         else -> null
     }
 }

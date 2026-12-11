@@ -948,6 +948,7 @@
     <string name="radio_no_results">No stations found.</string>
     <string name="radio_search_failed">Could not search stations.</string>
     <string name="radio_play_failed">Could not play this station.</string>
+    <string name="radio_reorder_failed">Could not save the new favourite order.</string>
     <string name="radio_retry">Retry</string>
     <string name="radio_favorite_add">Add to favourites</string>
     <string name="radio_favorite_remove">Remove from favourites</string>

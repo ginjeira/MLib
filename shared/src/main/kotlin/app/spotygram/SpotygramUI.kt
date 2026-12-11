@@ -125,8 +125,9 @@ fun SpotygramUI(
         )
     }
     var radioTab by rememberSaveable {
-        mutableIntStateOf(app.prefs.getInt("last_radio_tab", 0).coerceIn(0, 3))
+        mutableIntStateOf(app.prefs.getInt("last_radio_tab", 0).takeIf { it in 0..2 } ?: 0)
     }
+    var lastRadioDestination by rememberSaveable { mutableIntStateOf(radioTab) }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     var browse by rememberSaveable { mutableStateOf(false) }
     var metadata by rememberSaveable { mutableStateOf(false) }
@@ -251,7 +252,8 @@ fun SpotygramUI(
         app.prefs.edit().putString("last_section", if (section == SECTION_RADIO) "RADIO" else "MUSIC").apply()
     }
     LaunchedEffect(radioTab) {
-        app.prefs.edit().putInt("last_radio_tab", radioTab).apply()
+        if (radioTab in 0..2) lastRadioDestination = radioTab
+        app.prefs.edit().putInt("last_radio_tab", lastRadioDestination).apply()
     }
     LaunchedEffect(auth.type) { if (auth.type == "authorizationStateReady") connect = false }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -573,29 +575,41 @@ fun SpotygramUI(
                 )
         }
     }
+    val musicBack =
+        section == SECTION_MUSIC &&
+            (browse ||
+                metadata ||
+                tab == -3 ||
+                sourceId != null ||
+                profileId != null ||
+                playlistId != null ||
+                profileHint != null)
     BackHandler(
         enabled =
             sheet.isEmpty() &&
                 !editor &&
                 !authVisible &&
                 (fullPlayer ||
-                    browse ||
-                    metadata ||
-                    tab == -3 ||
+                    musicBack ||
                     (section == SECTION_RADIO && radioTab == 3) ||
-                    sourceId != null ||
-                    profileId != null ||
-                    playlistId != null ||
                     connect)
     ) {
         when {
             fullPlayer -> fullPlayer = false
-            metadata -> metadata = false
-            browse -> browse = false
-            section == SECTION_RADIO && radioTab == 3 -> radioTab = 0
-            tab == -3 -> navigate(-1)
+            section == SECTION_RADIO && radioTab == 3 -> {
+                radioTab = 0
+                browse = false
+                metadata = false
+            }
+            section == SECTION_MUSIC && metadata -> metadata = false
+            section == SECTION_MUSIC && browse -> browse = false
+            section == SECTION_MUSIC && tab == -3 -> navigate(-1)
             connect -> connect = false
-            else -> {
+            section == SECTION_MUSIC &&
+                (sourceId != null ||
+                    profileId != null ||
+                    playlistId != null ||
+                    profileHint != null) -> {
                 sourceId = null
                 profileId = null
                 profileHint = null

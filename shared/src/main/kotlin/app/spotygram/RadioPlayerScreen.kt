@@ -54,6 +54,13 @@ internal fun RadioMiniPlayer(
     val artist = activeNow?.artist.orEmpty()
     val stationName = station?.name?.takeIf { it.isNotBlank() } ?: item.title.ifBlank { tr(R.string.radio) }
     val title = song.ifBlank { stationName }
+    val subtitle =
+        if (song.isBlank()) ""
+        else
+            listOf(artist, stationName)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(" · ")
     val artwork =
         radioArtworkChain(
             activeNow?.artworkUri.orEmpty(),
@@ -95,9 +102,9 @@ internal fun RadioMiniPlayer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (artist.isNotBlank()) {
+                    if (subtitle.isNotBlank()) {
                         Text(
-                            artist,
+                            subtitle,
                             Modifier.weight(1f, fill = false),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -208,7 +215,15 @@ internal fun RadioPlayerScreen(
     fun toggleFavorite() {
         val target = station ?: return
         val wasFavorite = favorites.any { it.uuid == target.uuid }
-        if (!app.radio.toggleFavorite(target) && !wasFavorite)
+        if (wasFavorite) {
+            app.radio.toggleFavorite(target)
+            return
+        }
+        if (!target.isHttpsPlayable) {
+            app.notices.tryEmit(tr(R.string.radio_https_only))
+            return
+        }
+        if (!app.radio.toggleFavorite(target))
             app.notices.tryEmit(tr(R.string.radio_favorite_limit))
     }
 
