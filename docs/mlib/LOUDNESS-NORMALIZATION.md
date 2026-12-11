@@ -1,7 +1,7 @@
 # MLib — Normalização de loudness medida (P1)
 
 **Data:** 11-12-2026
-**Versão:** 0.1.65 (não lançada) — normalização automática
+**Versão:** 0.1.65 (v2 implementada, não publicada até à publicação) — normalização automática
 **Âmbito:** normalização de loudness medida por faixa no Android, para ficheiros locais e
 para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. A Fase 1a
 acrescenta tags de álbum (ID3v2/FLAC) e modo álbum automático; a Fase 1c acrescenta o **álbum

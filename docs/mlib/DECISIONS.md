@@ -131,7 +131,7 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 ## D-021 — Settled MLib identity
 
 **Status:** Accepted\
-**Decision:** The application is `MLib`; Android release package `pt.ginjeira.mlib`, debug package `pt.ginjeira.mlib.dev`; build state uses `MLIB_STATE`; the current version is `0.1.64`. This settles the identity question in D-011.\
+**Decision:** The application is `MLib`; Android release package `pt.ginjeira.mlib`, debug package `pt.ginjeira.mlib.dev`; build state uses `MLIB_STATE`; the current version is `0.1.65`. This settles the identity question in D-011.\
 **Rationale:** The independent identity is implemented and validated in the build and release configuration. It prevents coexistence and update conflicts with Spotygram.\
 **Implementation constraints:** The inherited Kotlin source namespace `app.spotygram` is retained temporarily; it is not the Android install identity. Do not reuse Spotygram data directories, keys, sessions or CloudSync channels.
 
@@ -159,11 +159,12 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 
 ## D-025 — Measured loudness scope (P1)
 
-**Status:** Accepted — implemented at track level (0.1.60); device validation pending\
+**Status:** Accepted — implemented at track level (0.1.60); normalization v2 implemented (0.1.65, not published) and the earlier track-level limitations (no album gain, stepped gain, no dynamic limiter) are superseded by v2; device and Android Auto validation pending\
 **Decision:** Measured loudness normalization is **track-level**, **Android-only** and **local/offline files only**. It uses EBU R128/BS.1770 integrated LUFS plus true peak 4x, target -16 LUFS (options -14/-16/-18/-23), true-peak ceiling -1 dBTP (options -1/-2/-3/-4/-6) and preamp; positive gain uses `LoudnessEnhancer`, negative gain uses engine volume. Missing measurement falls back to ReplayGain tags. The cache uses schema 16 (`loudness_tracks`/`loudness_links`/`loudness_albums`) and the analysis never mutates media files.\
 **Explicit exclusions:** no album gain, no dynamic limiter beyond the static true-peak ceiling, no desktop measured gain, no remote/streaming analysis. Device and Android Auto validation remains pending.\
+**Update (0.1.65, not published):** v2 adds automatic/default-on operation, album gain (tags or an energy-weighted measured aggregate), a 250 ms gain ramp and a `DynamicsProcessing` safety limiter, and removes the bulk analysis action; the residual limits are no sample-accurate true-peak limiter, iTunNORM ignored, and album fingerprints refreshed on measurement rather than live membership edits. Device/Android Auto validation remains pending.\
 **Rationale:** A real measured path fixes the “some tracks are much louder” complaint without changing files or the sync wire format.\
-**Implementation constraints:** Settings stay local per device and outside `LibrarySync.settings`. `loudness_albums` is reserved but has no calculation or UI. Do not claim album gain, dynamic limiting, desktop measured gain or validated device behaviour.
+**Implementation constraints:** Settings stay local per device and outside `LibrarySync.settings`. `loudness_albums` now backs the v2 measured album aggregate (not published). Do not claim desktop measured gain or validated device behaviour; album gain and the `DynamicsProcessing` safety limiter exist in v2 (0.1.65, not published).
 
 ## D-026 — Custom graphic equalizer requirement
 

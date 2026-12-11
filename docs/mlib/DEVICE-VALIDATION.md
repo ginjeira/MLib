@@ -1,9 +1,9 @@
 # MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.65)
 
 **Data:** 11-12-2026
-**Versão:** 0.1.64 (versionCode 1064), publicada em 11-12-2026 (run 48680057806). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, e a 0.1.65 (não lançada) a da Fase 4 (CTA-2075/Android 15).
+**Versão:** 0.1.65 (versionCode 1065), local e não publicada. A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, e a 0.1.65 a da normalização v2 completa (tags por formato, ganho de álbum/tag e medido, modo álbum, rampa, limiter e Fase 4 CTA-2075/Android 15). A 0.1.64 continua a ser a última release pública (11-12-2026, run 48680057806).
 **Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade, os duplicados, o equalizador personalizado/por superfície e a normalização de streaming, e as regressões de metadata/serviço.
-**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 533 de desktop = 585), mas não substitui saída de áudio física nem uma head-unit.
+**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (609 testes de desktop + 52 de servidor = 661), mas não substitui saída de áudio física nem uma head-unit.
 
 > Owner report (10-12-2026, 0.1.62): Android Auto opens and crossfade works; normalization still to evaluate.
 
@@ -19,9 +19,9 @@
 
 ## 1. Instalação e atualização
 
-- [ ] Instalar 0.1.64 limpa (release assinada) num dispositivo Android.
+- [ ] Instalar 0.1.65 limpa (release assinada) num dispositivo Android.
 - [ ] Atualizar de uma versão anterior (p.ex. 0.1.59) sem perder biblioteca, playlists, favoritas, fila/posição nem chave CloudSync.
-- [ ] Confirmar `versionName` 0.1.64 / `versionCode` 1064 e package `pt.ginjeira.mlib`.
+- [ ] Confirmar `versionName` 0.1.65 / `versionCode` 1065 e package `pt.ginjeira.mlib`.
 - [ ] Abrir a app, reproduzir uma faixa e confirmar que a migração de schema 15→16 não bloqueia o arranque.
 
 ## 2. Normalização medida — análise
@@ -55,6 +55,19 @@
 - [ ] **[0.1.65] API 26–34: sem class-load nem crash do caminho CTA-2075.**
 - [ ] **[0.1.65] Crossfade A/B com CTA-2075: ambos os motores; o motor pré-carregado não duplica a aplicação nem crasha.**
 - [ ] **[0.1.65] Normalização da app Off vs Medido: documentar se o CTA-2075 da plataforma é audível e/ou se empilha com o ganho da app.**
+
+### 3.2 Normalização v2 (0.1.65, não publicada)
+
+- [ ] **[0.1.65] Automático por omissão em Android novo; o Desligado explícito é respeitado e o modo legado ReplayGain migra para Automático.**
+- [ ] **[0.1.65] Tags ReplayGain/R128 lidas de MP3 (ID3), FLAC, Ogg Vorbis, Opus e MP4/M4A; faixa sem tags usa a medição de fallback.**
+- [ ] **[0.1.65] Ganho de álbum por tags (ID3/FLAC) em reprodução sequencial de álbum.**
+- [ ] **[0.1.65] Álbum medido: agregado ponderado por energia usado quando não há tags de álbum.**
+- [ ] **[0.1.65] Modo álbum vs faixa: reprodução sequencial de álbum usa ganho de álbum; playlists/aleatório usam ganho de faixa.**
+- [ ] **[0.1.65] Rampa de ganho de 250 ms audível sem clique/pop na troca de faixa e no crossfade.**
+- [ ] **[0.1.65] Limiter de segurança `DynamicsProcessing` atua em picos além do teto estático de -1 dBTP, sem distorção audível.**
+- [ ] **[0.1.65] CTA-2075 do Android 15 via Media3 em AAC/xHE-AAC, conforme §3.1.**
+- [ ] **[0.1.65] Registo terminal `UNSUPPORTED`/`ERROR` não volta a medir a mesma faixa em loop.**
+- [ ] **[0.1.65] Sem tarefa de análise em massa na UI; a análise de ficheiros locais/cache é on-demand.**
 
 ## 4. Crossfade
 
@@ -136,6 +149,7 @@
 | Lote 1+2 (0.1.63) | PENDENTE | — |
 | Lote 3 + normalização (0.1.64) | PENDENTE | — |
 | CTA-2075/Android 15 (0.1.65) | PENDENTE | — |
+| Normalização v2 (0.1.65) | PENDENTE | — |
 | Metadata/serviço | PENDENTE | — |
 
 **Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade, a 0.1.63 acrescenta Lote 1+2 (duplicados e EQ personalizado) e a 0.1.64 acrescenta Lote 3 (EQ por superfície) e a normalização de streaming, todos por validar em dispositivo/Android Auto/DHU. As limitações de âmbito

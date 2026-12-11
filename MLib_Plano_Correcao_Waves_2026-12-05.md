@@ -659,3 +659,13 @@ Combina o **Lote 1 (duplicados #5/#6 e #7/#8)** e o **Lote 2 (EQ personalizado #
 3. **Testes.** 533 desktop + 52 servidor = 585, 0 falhas (desktop verificado por XML).
 4. **Residuais.** As mudanças de ganho são em degraus (sem rampa); não há ganho de álbum nem tags ReplayGain mais amplas; não há limiter de true peak; a deteção de carro AAOS/OEM está limitada a packages; e a validação em dispositivo/Android Auto continua pendente.
 5. **Publicação.** Publicada em 11-12-2026 (run 48680057806).
+
+## 30. Pós-verificação 0.1.65 — normalização v2 (fases 0–5)
+
+**Data:** 11-12-2026
+**Versão:** 0.1.65 (normalização v2 completa; local, não publicada)
+
+1. **Trabalho incluído.** A normalização de streaming v2 fica completa: comportamento automático e ligado por omissão no Android, com leitura de tags ReplayGain/R128 de MP3/FLAC/Ogg/Opus/MP4-M4A e fallback medido; medição on-demand de ficheiros locais/cache TDLib completos (sem tarefa para toda a biblioteca); resolução de streams por `fileKey` antes de existir caminho local, com fallback não positivo e upgrade automático; ganho de álbum para reprodução sequencial (tags ou agregado medido ponderado por energia) e ganho de faixa em playlists/aleatório; rampa de ganho de 250 ms; limiter de segurança `DynamicsProcessing` além do teto estático de -1 dBTP; e CTA-2075 automático do Android 15 via Media3 para AAC/xHE-AAC. A ação de análise em massa foi removida, o Desligado explícito é respeitado e o modo legado ReplayGain migra para Automático.
+2. **Testes.** 609 desktop + 52 servidor = 661, 0 falhas (desktop verificado por XML).
+3. **Residuais.** Sem limiter true-peak sample-accurate; iTunNORM é ignorado; o CTA-2075 é apenas AAC/xHE-AAC e pode empilhar com o ganho da app; os fingerprints de álbum são refrescados na medição e não em edições de membros em tempo real; e a validação física em dispositivo/Android Auto/DHU continua pendente.
+4. **Publicação.** Manual e pendente; a 0.1.65 é local e não publicada. A 0.1.64 continua a ser a última release pública.
