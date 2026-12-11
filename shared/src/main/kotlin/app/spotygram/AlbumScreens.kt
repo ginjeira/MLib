@@ -564,8 +564,8 @@ fun AlbumsScreen(
             )
         }
     } else {
-        val albums = remember(library.albums, library.albumCounts, query, sortSpec) {
-            val filtered = library.albums.filter {
+        val albums = remember(library.visibleAlbums, library.albumCounts, query, sortSpec) {
+            val filtered = library.visibleAlbums.filter {
                 query.isBlank() || it.title.contains(query, true) || it.artist.contains(query, true)
             }
             LibrarySort.albums(filtered, sortSpec, library.albumCounts)
@@ -617,7 +617,7 @@ fun AlbumsScreen(
                     },
                 )
             }
-            if (library.albums.isNotEmpty()) {
+            if (library.visibleAlbums.isNotEmpty()) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },

@@ -436,25 +436,38 @@ class SpotygramApp(val platform: Platform) {
         }
     }
 
-    /** Starts a Radio Browser station without replacing the saved Track queue. */
-    fun playRadio(station: RadioStation): Boolean {
-        val started =
-            playExternal(
-                uri = station.urlResolved,
-                title = station.name,
-                artist = station.tags.ifBlank { null },
-                artworkUri = station.favicon.ifBlank { null },
-                mimeType = if (station.hls) EXTERNAL_HLS_MIME_TYPE else null,
-                isLive = true,
-                mediaId = "radio:${station.uuid}",
-            )
-        if (started) radio.beginNowPlaying(station.uuid, station.name, station.favicon)
-        return started
+    /**
+     * Starts a Radio Browser station without replacing the saved Track queue. Radio playback
+     * is Android-only; the whole start is marshaled to the player's main/application thread.
+     */
+    suspend fun playRadio(station: RadioStation): Boolean {
+        if (platform.isDesktop) return false
+        return withContext(Dispatchers.Main.immediate) {
+            val started =
+                playExternal(
+                    uri = station.urlResolved,
+                    title = station.name,
+                    artist = station.tags.ifBlank { null },
+                    artworkUri = station.favicon.ifBlank { null },
+                    mimeType = if (station.hls) EXTERNAL_HLS_MIME_TYPE else null,
+                    isLive = true,
+                    mediaId = "radio:${station.uuid}",
+                )
+            if (started) {
+                radio.beginNowPlaying(station.uuid, station.name, station.favicon)
+            } else {
+                platform.logPlaybackError("radio-start:${station.uuid}")
+            }
+            started
+        }
     }
 
     /**
      * Entry point for external HTTP/HLS playback (future radio UI/Android Auto). The saved
      * music queue and its position are preserved before the stream takes the engine.
+     *
+     * Must be called on the main/application thread because the service-owned player's
+     * Media3 engine is confined to it. [playRadio] is the marshaling entry point.
      */
     fun playExternal(
         uri: String,

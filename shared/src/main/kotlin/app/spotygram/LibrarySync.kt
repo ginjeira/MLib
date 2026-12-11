@@ -787,7 +787,7 @@ class LibrarySync(
                 }
                 val albumIds =
                     db.rawQuery(
-                        "SELECT a.id FROM albums a WHERE a.account=? AND NOT EXISTS(SELECT 1 FROM album_tracks t WHERE t.album_id=a.id)",
+                        "SELECT a.id FROM albums a WHERE a.account=? AND NOT EXISTS(SELECT 1 FROM album_tracks t JOIN tracks tr ON tr.id=t.track WHERE t.album_id=a.id)",
                         arrayOf(user.toString()),
                     ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
                 for (uid in albumIds) {

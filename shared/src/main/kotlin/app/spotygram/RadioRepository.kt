@@ -58,7 +58,7 @@ class RadioRepository(
     private val tuneIn: RadioTuneInClient = RadioTuneInClient(),
     private val tuneInEnabled: () -> Boolean = { true },
     private val scope: CoroutineScope,
-    private val playRadio: (RadioStation) -> Boolean,
+    private val playRadio: suspend (RadioStation) -> Boolean,
     private val onLastRadio: (String) -> Unit = {},
     private val artworkLookup: RadioArtworkLookup = RadioArtworkLookup(),
     private val nowMillis: () -> Long = System::currentTimeMillis,
@@ -332,6 +332,8 @@ class RadioRepository(
             val resolved = resolvePlayback(station, forceProbe)
             val candidate =
                 resolved.station ?: return@withContext resolved.failure ?: RadioPlayResult.FAILED
+            // The callback marshals to the player's main thread; never call
+            // Player.playExternal directly from this IO block.
             if (!playRadio(candidate)) return@withContext RadioPlayResult.FAILED
             recordPlayed(candidate)
             RadioPlayResult.STARTED

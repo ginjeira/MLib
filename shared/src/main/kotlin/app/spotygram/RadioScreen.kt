@@ -120,6 +120,7 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
     var showImportStations by remember { mutableStateOf(false) }
     val localFilters = remember { app.radio.localFilters() }
     val hasQuery = query.isNotBlank()
+    val searchActive = radioSearchActive(query, activeFilters)
     val focusRequester = remember { FocusRequester() }
 
     val favoritesListState = rememberLazyListState()
@@ -203,7 +204,7 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
     LaunchedEffect(query, searchAttempt, tab, activeFilters) {
         if (tab != RadioTab.SEARCH) return@LaunchedEffect
         val text = query.trim()
-        if (text.isEmpty()) {
+        if (text.isEmpty() && activeFilters.isEmpty) {
             results = emptyList()
             searchLoading = false
             searchFailed = false
@@ -381,7 +382,7 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                             placeholder = tr(R.string.radio_search),
                             modifier = Modifier.focusRequester(focusRequester),
                         )
-                        if (!hasQuery)
+                        if (!searchActive)
                             Text(
                                 tr(R.string.radio_search_hint),
                                 Modifier.padding(horizontal = 20.dp),
@@ -390,9 +391,9 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                             )
                     }
                 }
-                if (hasQuery) {
+                if (searchActive) {
                     item(key = "resultsHeader") {
-                        SectionTitle(tr(R.string.radio_search))
+                        SectionTitle(tr(if (hasQuery) R.string.radio_search else R.string.radio_top))
                     }
                     when {
                         searchLoading ->

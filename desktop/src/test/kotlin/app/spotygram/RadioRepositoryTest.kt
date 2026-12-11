@@ -253,6 +253,23 @@ class RadioRepositoryTest {
     }
 
     @Test
+    fun blankQuerySearchesBrowserWithFiltersAndSkipsTuneIn() = runBlocking {
+        val transport = RoutingTransport(search = { 200 to arrayOf(stationJson("f1", https)) })
+        val tuneIn = FakeTuneInTransport { error("TuneIn must not be called") }
+        val repository = repository(transport, tuneInTransport = tuneIn)
+
+        val results =
+            repository.search("", RadioFilters(tag = "jazz", countryCode = "PT"), 10)
+
+        assertEquals(listOf("f1"), results.map { it.uuid })
+        val decoded = URLDecoder.decode(transport.urls.last(), Charsets.UTF_8.name())
+        assertTrue("tag=jazz" in decoded)
+        assertTrue("countrycode=PT" in decoded)
+        assertFalse("name=" in decoded)
+        assertTrue(tuneIn.urls.isEmpty())
+    }
+
+    @Test
     fun topCacheIsScopedToFilterKey() = runBlocking {
         var searchCalls = 0
         val transport =

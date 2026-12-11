@@ -188,7 +188,7 @@ object AutoLibrary {
                     .toList()
                     .sortedBy { it.first.lowercase() }
                     .map { (artist, _) -> artistNode(artist, library) }
-            ALBUMS -> library.albums.map { albumNode(it, library) }
+            ALBUMS -> library.visibleAlbums.map { albumNode(it, library) }
             else -> childrenOfFolder(parentId, library)
         }
 

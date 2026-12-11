@@ -1,6 +1,8 @@
 package app.spotygram
 
 import android.net.Uri
+import android.os.Looper
+import android.util.Log
 import androidx.media3.common.MediaMetadata
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
@@ -66,6 +68,13 @@ class AndroidPlayer(
         mediaId: String?,
     ): Boolean {
         if (released || !isExternalStreamUri(uri)) return false
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.e(
+                TAG,
+                "playExternal called off the main thread: ${Thread.currentThread().name}",
+            )
+            return false
+        }
         return runCatching {
             val item =
                 radioNativeMediaItem(uri, title, artist, artworkUri, mimeType, isLive, mediaId)
@@ -73,7 +82,9 @@ class AndroidPlayer(
             native.prepare()
             native.play()
             true
-        }.getOrDefault(false)
+        }
+            .onFailure { Log.e(TAG, "playExternal failed uri=$uri", it) }
+            .getOrDefault(false)
     }
     override fun crossfadeOverdue(): Boolean = crossfadePlayer?.crossfadeOverdue() ?: false
     override fun beginCrossfade(fadeMs: Long) = crossfadePlayer?.beginCrossfade(fadeMs) ?: false
@@ -205,6 +216,10 @@ class AndroidPlayer(
             .setUri(Uri.parse("spotygram://track/${Uri.encode(mediaId)}"))
             .setMediaMetadata(metadata.build())
             .build()
+    }
+
+    private companion object {
+        const val TAG = "MLibAndroidPlayer"
     }
 }
 

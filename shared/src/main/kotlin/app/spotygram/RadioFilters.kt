@@ -65,3 +65,6 @@ data class RadioFilters(
             value.replace("%", "%25").replace("|", "%7C")
     }
 }
+
+internal fun radioSearchActive(query: String, filters: RadioFilters): Boolean =
+    query.isNotBlank() || !filters.isEmpty

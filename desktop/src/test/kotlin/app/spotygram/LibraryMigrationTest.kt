@@ -638,6 +638,103 @@ class LibraryMigrationTest {
         }
         root.deleteRecursively()
     }
+
+    @Test
+    fun hidingSourceKeepsAlbumMembersLoadedAndCounted() = runBlocking {
+        val root = Files.createTempDirectory("mlib-album-hidden-source").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            val source = ChatChoice(1, "Source")
+            library.source(source, true)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            library.upsert(listOf(track))
+            val albumId = library.createOrUpdateAlbum("Album", "Artist", listOf(track.id))
+            library.reload()
+            assertEquals(1, library.state.value.albumCounts[albumId] ?: 0)
+            assertTrue(library.state.value.visibleAlbums.any { it.id == albumId })
+
+            library.source(source, false)
+            library.reload()
+            val hidden = library.state.value
+            assertTrue(hidden.tracks.any { it.id == track.id })
+            assertEquals(1, hidden.albumCounts[albumId] ?: 0)
+            assertTrue(hidden.visibleAlbums.any { it.id == albumId })
+
+            library.source(source, true)
+            library.reload()
+            val restored = library.state.value
+            assertTrue(restored.tracks.any { it.id == track.id })
+            assertEquals(1, restored.albumCounts[albumId] ?: 0)
+            assertTrue(restored.visibleAlbums.any { it.id == albumId })
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun repairEmptyCollectionsRebuildsAlbumWithOnlyOrphanMembers() = runBlocking {
+        val root = Files.createTempDirectory("mlib-album-orphan-repair").toFile()
+        val library = library(root)
+        var albumId = ""
+        val trackId = "1:10"
+        try {
+            library.reload()
+            library.sync.bind(123)
+            library.source(ChatChoice(1, "Source"), true)
+            library.upsert(
+                listOf(Track(trackId, 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)),
+            )
+            albumId = library.createOrUpdateAlbum("Album", "Artist", listOf(trackId))
+        } finally {
+            library.close()
+        }
+        DesktopDatabase(File(root, "library.db")).use { db ->
+            db.execSQL("DELETE FROM album_tracks")
+            db.execSQL(
+                "INSERT INTO album_tracks(album_id,track,position) VALUES(?,?,?)",
+                arrayOf<Any?>(albumId, "1:99", 0),
+            )
+        }
+        val reopened = library(root)
+        try {
+            reopened.reload()
+            assertEquals(123L, reopened.sync.account)
+            assertEquals(0, reopened.state.value.albumCounts[albumId] ?: 0)
+            assertEquals(1, reopened.sync.repairEmptyCollections())
+            reopened.reload()
+            val album = reopened.state.value.albums.single { it.id == albumId }
+            assertEquals(listOf(trackId), album.tracks)
+            assertEquals(1, reopened.state.value.albumCounts[albumId] ?: 0)
+        } finally {
+            reopened.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun visibleAlbumsRequiresAtLeastOneLoadedMember() {
+        val loaded = Track("1:1", 1, 1, 1, "Song", "Artist", 180, 1_000, "Source", 1)
+        val present = Album(
+            id = "present",
+            title = "Present",
+            artist = "Artist",
+            createdAt = 1L,
+            updatedAt = 1L,
+            tracks = listOf(loaded.id),
+        )
+        val missing = Album(
+            id = "missing",
+            title = "Missing",
+            artist = "Artist",
+            createdAt = 1L,
+            updatedAt = 1L,
+            tracks = listOf("9:9"),
+        )
+        val state = LibraryState(tracks = listOf(loaded), albums = listOf(present, missing))
+        assertEquals(listOf("present"), state.visibleAlbums.map { it.id })
+    }
 }
 
 private class MigrationPlatform(override val filesDir: File) : Platform {

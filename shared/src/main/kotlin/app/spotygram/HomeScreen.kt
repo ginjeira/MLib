@@ -134,7 +134,7 @@ fun HomeScreen(
                 }
             }
         }
-        if (library.albums.isNotEmpty()) {
+        if (library.visibleAlbums.isNotEmpty()) {
             item(key = "albums") {
                 Shelf(title = tr(R.string.albums)) {
                     LazyRow(
@@ -142,7 +142,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(
-                            library.albums.sortedWith(
+                            library.visibleAlbums.sortedWith(
                                 compareBy<Album> { missingFor(it) == null }
                                     .thenByDescending { missingFor(it) ?: 0 }
                             ),
