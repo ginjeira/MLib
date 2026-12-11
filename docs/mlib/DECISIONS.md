@@ -185,14 +185,14 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 
 ## D-028 — Android Auto “For You” recommendations
 
-**Status:** Accepted — implemented for 0.1.67 (prepared, not published); device/Android Auto/DHU validation pending\
+**Status:** Accepted — implemented and published as 0.1.67 (11-12-2026); device/Android Auto/DHU validation pending\
 **Decision:** Android Auto exposes a native recommendation source through `LibraryParams.isSuggested`, plus a browsable fallback folder (“Para si”) when the host does not request the suggested root. The suggested content is a **single flat list** of playlists and favourite radios (no nested tree), and a recommended playlist starts at its **first track in normal order** (not shuffled) when selected.\
 **Rationale:** This is the Android Auto-native “For You” entry point and keeps the car surface simple and predictable, reusing the existing library and radio data without a second recommendation service.\
 **Explicit exclusions / residuals:** only playlists and favourite radios are recommendations in this release; host support for `isSuggested` and its caching behaviour vary by AA host and remain to be validated on device; no online/algorithmic recommendation engine is added.
 
 ## D-029 — Radio sources and reliability
 
-**Status:** Accepted — implemented for 0.1.67 (prepared, not published); device/Android Auto/DHU validation pending\
+**Status:** Accepted — implemented and published as 0.1.67 (11-12-2026); device/Android Auto/DHU validation pending\
 **Decision:** Radio uses **Radio Browser** as the primary directory, **TuneIn public search** as a second source behind a **kill switch**, and **custom station URLs** plus **M3U/PLS import** for user-supplied streams. Country and language defaults are **derived from the device locale**; there are **no hardcoded country lists**. Stream reliability adds **probing and health caches** with **re-resolution** of failed stations.\
 **Rationale:** Multiple sources and local custom streams make radio resilient when a directory is unavailable, while locale-derived defaults avoid a PT-only assumption.\
 **Explicit exclusions / residuals:** TuneIn depends on a public API with ToS/rate limits, and some streams are HTTP-only; Icecast and commercial directories are **deferred**; HLS ICY metadata is **not parsed**; the custom station file picker is absent; validation on device/Android Auto/DHU remains pending.
