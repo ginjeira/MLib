@@ -1,7 +1,7 @@
 # MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.65)
 
 **Data:** 11-12-2026
-**Versão:** 0.1.65 (versionCode 1065), local e não publicada. A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, e a 0.1.65 a da normalização v2 completa (tags por formato, ganho de álbum/tag e medido, modo álbum, rampa, limiter e Fase 4 CTA-2075/Android 15). A 0.1.64 continua a ser a última release pública (11-12-2026, run 48680057806).
+**Versão:** 0.1.65 (versionCode 1065), publicada em 11-12-2026 (run 48776234502). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, e a 0.1.65 a da normalização v2 completa (tags por formato, ganho de álbum/tag e medido, modo álbum, rampa, limiter e Fase 4 CTA-2075/Android 15). A 0.1.65 é a última release pública (11-12-2026, run 48776234502).
 **Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade, os duplicados, o equalizador personalizado/por superfície e a normalização de streaming, e as regressões de metadata/serviço.
 **Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (609 testes de desktop + 52 de servidor = 661), mas não substitui saída de áudio física nem uma head-unit.
 
@@ -43,11 +43,11 @@
 - [ ] Faixa **M4A/MP4/OGG/Opus/WAV** local é medida diretamente no modo medido.
 - [ ] Modo **Desligado** e **Tags ReplayGain** comportam-se como descrito (sem regressão).
 
-### 3.1 Fase 4 — CTA-2075 / Android 15 (0.1.65, não lançada)
+### 3.1 Fase 4 — CTA-2075 / Android 15 (0.1.65, publicada)
 
 > Verificação da normalização CTA-2075 automática do Android 15 (API 35+) via Media3 1.8.0,
 > sem alteração de código. Detalhe em
-> [`LOUDNESS-NORMALIZATION.md`](LOUDNESS-NORMALIZATION.md#17-fase-4--cta-2075--android-15-não-lançada).
+> [`LOUDNESS-NORMALIZATION.md`](LOUDNESS-NORMALIZATION.md#17-fase-4--cta-2075--android-15-publicada).
 
 - [ ] **[0.1.65] API 35+ com AAC/xHE-AAC e metadados de loudness embutidos, ficheiro local: reprodução sem crash e áudio coerente.**
 - [ ] **[0.1.65] API 35+ com AAC/xHE-AAC e metadados, faixa em cache Telegram: reprodução sem crash e áudio coerente.**
@@ -56,7 +56,7 @@
 - [ ] **[0.1.65] Crossfade A/B com CTA-2075: ambos os motores; o motor pré-carregado não duplica a aplicação nem crasha.**
 - [ ] **[0.1.65] Normalização da app Off vs Medido: documentar se o CTA-2075 da plataforma é audível e/ou se empilha com o ganho da app.**
 
-### 3.2 Normalização v2 (0.1.65, não publicada)
+### 3.2 Normalização v2 (0.1.65, publicada)
 
 - [ ] **[0.1.65] Automático por omissão em Android novo; o Desligado explícito é respeitado e o modo legado ReplayGain migra para Automático.**
 - [ ] **[0.1.65] Tags ReplayGain/R128 lidas de MP3 (ID3), FLAC, Ogg Vorbis, Opus e MP4/M4A; faixa sem tags usa a medição de fallback.**

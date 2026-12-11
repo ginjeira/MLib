@@ -1,7 +1,7 @@
 # MLib — Normalização de loudness medida (P1)
 
 **Data:** 11-12-2026
-**Versão:** 0.1.65 (v2 implementada, não publicada até à publicação) — normalização automática
+**Versão:** 0.1.65 (v2 publicada em 11-12-2026) — normalização automática
 **Âmbito:** normalização de loudness medida por faixa no Android, para ficheiros locais e
 para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. A Fase 1a
 acrescenta tags de álbum (ID3v2/FLAC) e modo álbum automático; a Fase 1c acrescenta o **álbum
@@ -11,7 +11,7 @@ medido** (agregado energy-weighted + fingerprint); a Fase 2 acrescenta a **rampa
 (via Media3 1.8.0), **sem alteração de código**. Não cobre um limiter true-peak sample-accurate,
 ganho medido no desktop, análise remota no servidor nem validação em dispositivo.
 
-> **Natureza:** este documento descreve o que a 0.1.65 (não lançada) **realmente** faz,
+> **Natureza:** este documento descreve o que a 0.1.65 (publicada) **realmente** faz,
 > mantendo o histórico da 0.1.64/0.1.60. O que não está implementado está listado explicitamente em
 > [Limitações](#9-limitações-e-follow-ups) e na secção [10](#10-normalização-de-streams-e-cache-0164).
 > O histórico da auditoria e os achados NR-01..NR-08 permanecem em
@@ -44,7 +44,7 @@ O modo medido só aparece no Android; no desktop a linha mostra o modo efetivo c
 on-demand em segundo plano; não é necessário correr uma tarefa de análise para toda a
 biblioteca.
 
-**Default-on (0.1.65, não lançada):** numa **instalação Android nova**, sem `loudness_mode`
+**Default-on (0.1.65, publicada):** numa **instalação Android nova**, sem `loudness_mode`
 gravado e sem escolha `normalize_volume`, o modo efetivo é `MEASURED`/Automático —
 tags ReplayGain quando presentes e medição on-demand da cache completa caso contrário. Não é
 pedida nenhuma tarefa de análise manual. Um `loudness_mode=OFF` explícito ou
@@ -229,7 +229,7 @@ podem mostrar o impulso habitual do filtro.
 | `ReplayGainReadinessTest` | Contrato de prontidão de ganho no crossfade com o novo resolver. |
 | `LimiterConfigTest` | `limiterConfig(ceilingDbtp)`: validação, clamp e relação limite/threshold. |
 
-Contagem local no branch da 0.1.65 (não lançada): **52 testes de servidor + 604 de desktop, 0 falhas**. O
+Contagem local no branch da 0.1.65 (publicada): **52 testes de servidor + 604 de desktop, 0 falhas**. O
 baseline Android (assemble/lint) corre em CI; a validação de áudio em dispositivo não é feita
 por estes testes. A lista de suites da normalização está na secção
 [10.4](#104-testes).
@@ -359,7 +359,7 @@ cache completa vs parcial.
 
 ---
 
-## 11. Normalização automática (0.1.65, não lançada)
+## 11. Normalização automática (0.1.65, publicada)
 
 A 0.1.65 torna a normalização automática **e ligada por omissão** numa instalação Android nova,
 sem pedir ao utilizador que corra uma análise em massa. Não houve alteração à fórmula de ganho,
@@ -414,7 +414,7 @@ em dispositivo/Android Auto continua pendente.
 
 ---
 
-## 12. Fase 1a — tags de álbum e modo álbum automático (não lançada)
+## 12. Fase 1a — tags de álbum e modo álbum automático (publicada)
 
 A Fase 1a acrescenta ganho de **álbum** a partir de tags e um modo álbum **automático** na
 reprodução. Não altera o medidor BS.1770, a fórmula de ganho medida nem a cache; o álbum
@@ -464,7 +464,7 @@ reprodução. Não altera o medidor BS.1770, a fórmula de ganho medida nem a ca
 - Rampa de ganho implementada na Fase 2 (§15); limiter de segurança na Fase 3 (§16), sem
   limiter sample-accurate; validação em dispositivo/Android Auto pendente.
 
-## 13. Fase 1b — tags Ogg/Opus e MP4 (não lançada)
+## 13. Fase 1b — tags Ogg/Opus e MP4 (publicada)
 
 A Fase 1b alarga o leitor de tags ReplayGain a Ogg/Vorbis, Opus e MP4/M4A, sem alterar o
 medidor BS.1770, a fórmula de ganho medida, a cache nem a resolução de reprodução. A medição
@@ -520,7 +520,7 @@ on-demand continua a ter prioridade sobre as tags.
 
 ---
 
-## 14. Fase 1c — álbum medido (não lançada)
+## 14. Fase 1c — álbum medido (publicada)
 
 A Fase 1c agrega a loudness medida das faixas num valor **de álbum** e passa a usá-lo no
 resolver quando o modo álbum está ativo. Não altera o medidor BS.1770, a fórmula de ganho por
@@ -585,7 +585,7 @@ invalidação da memoização por `analyzedAt`/fingerprint.
 
 ---
 
-## 15. Fase 2 — rampa de ganho (não lançada)
+## 15. Fase 2 — rampa de ganho (publicada)
 
 A Fase 2 elimina os degraus audíveis na aplicação do ganho medido/ReplayGain. Não altera a
 fórmula de ganho, o medidor BS.1770, a cache nem a resolução: o alvo resolvido passa a ser
@@ -643,7 +643,7 @@ linear em dB, não-overshoot, slope simétrico positivo/negativo, sanitização 
 
 ---
 
-## 16. Fase 3 — limiter de segurança (não lançada)
+## 16. Fase 3 — limiter de segurança (publicada)
 
 A Fase 3 acrescenta um **estágio de segurança** contra picos inter-sample quando a normalização
 está ligada. Não altera a fórmula de ganho, o medidor BS.1770, a cache nem a rampa: é um efeito
@@ -717,7 +717,7 @@ fronteiras 0 e -6 dBTP e `threshold < limit` em todos os tetos testados.
 
 ---
 
-## 17. Fase 4 — CTA-2075 / Android 15 (não lançada)
+## 17. Fase 4 — CTA-2075 / Android 15 (publicada)
 
 A Fase 4 **não introduz alteração de código**. No **Android 15 (API 35+)** o Media3 **1.8.0**
 passa a oferecer a normalização **CTA-2075** do sistema de forma automática, pelo que o MLib a
