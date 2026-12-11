@@ -679,3 +679,13 @@ Combina o **Lote 1 (duplicados #5/#6 e #7/#8)** e o **Lote 2 (EQ personalizado #
 2. **Testes.** 669 desktop + 52 servidor = 721, 0 falhas.
 3. **Residuais.** Sem metadados ICY now-playing nem reconexão de stream; a pesquisa de rádio no AA não está disponível (apenas pesquisa de faixas); rádio no desktop não suportada; favoritas/recentes em JSON local (não sincronizadas); variabilidade de HLS/dispositivo; e a validação física em dispositivo/Android Auto/DHU continua pendente.
 4. **Publicação.** Publicada em 11-12-2026 (run 48799760201); a 0.1.66 é a última release pública.
+
+## 32. Pós-verificação 0.1.67 — redesign UI, For You e rádio global
+
+**Data:** 11-12-2026
+**Versão:** 0.1.67 (versionCode 1067; preparada localmente, **não publicada**)
+
+1. **Trabalho incluído.** Redesign da rádio com secções de primeiro nível **Música/Rádio/Podcasts**, uma **dock de leitor global** e um **leitor de rádio completo** com now-playing/artwork ICY, filtros de rádio e favoritas reordenáveis no telemóvel. O Android Auto ganha uma fonte nativa **For You** via `LibraryParams.isSuggested` (com pasta fallback **“Para si”**) com playlists e rádios favoritas; uma playlist recomendada começa na primeira faixa em ordem normal. A fiabilidade global da rádio acrescenta **probing de streams e caches de saúde**, **re-resolução**, países/idiomas por omissão **derivados do locale** (sem países hardcoded), **estações personalizadas**, importação **M3U/PLS** e **pesquisa global TuneIn** como segunda fonte com **kill switch**.
+2. **Testes.** 797 desktop + 52 servidor = 849, 0 falhas.
+3. **Residuais.** API pública/ToS/limites de taxa do TuneIn e streams apenas HTTP; diretórios Icecast/comerciais adiados; metadados ICY de HLS não analisados; suporte/cache do `isSuggested` no host do AA; seletor de ficheiros personalizado ausente; apenas playlists e rádios favoritas como recomendações; e validação física em dispositivo/Android Auto/DHU continua pendente.
+4. **Publicação.** Manual e environment-gated; a 0.1.67 está preparada localmente e **não** foi commitada, tagged, pushed ou dispatchada nesta preparação. A 0.1.66 continua a ser a última release pública.

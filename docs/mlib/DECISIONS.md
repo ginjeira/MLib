@@ -131,7 +131,7 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 ## D-021 — Settled MLib identity
 
 **Status:** Accepted\
-**Decision:** The application is `MLib`; Android release package `pt.ginjeira.mlib`, debug package `pt.ginjeira.mlib.dev`; build state uses `MLIB_STATE`; the current version is `0.1.66`. This settles the identity question in D-011.\
+**Decision:** The application is `MLib`; Android release package `pt.ginjeira.mlib`, debug package `pt.ginjeira.mlib.dev`; build state uses `MLIB_STATE`; the current version is `0.1.67`. This settles the identity question in D-011.\
 **Rationale:** The independent identity is implemented and validated in the build and release configuration. It prevents coexistence and update conflicts with Spotygram.\
 **Implementation constraints:** The inherited Kotlin source namespace `app.spotygram` is retained temporarily; it is not the Android install identity. Do not reuse Spotygram data directories, keys, sessions or CloudSync channels.
 
@@ -182,3 +182,17 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 **Rationale:** Radio is a distinct, expected surface that reuses the existing playback stack instead of adding a second player, while keeping scope small and the directory usage respectful.\
 **Explicit exclusions:** no recording, no scraping, no cross-device sync of favourites/recents, and no desktop radio.\
 **Implementation constraints:** Radio is live/not seekable and is excluded from crossfade and measured normalization; EQ and the safety limiter still apply. The AA root must stay within the four-tab car limit, and AA radio search is not available (track search only). Do not claim ICY now-playing metadata, stream reconnect, or device validation as done.
+
+## D-028 — Android Auto “For You” recommendations
+
+**Status:** Accepted — implemented for 0.1.67 (prepared, not published); device/Android Auto/DHU validation pending\
+**Decision:** Android Auto exposes a native recommendation source through `LibraryParams.isSuggested`, plus a browsable fallback folder (“Para si”) when the host does not request the suggested root. The suggested content is a **single flat list** of playlists and favourite radios (no nested tree), and a recommended playlist starts at its **first track in normal order** (not shuffled) when selected.\
+**Rationale:** This is the Android Auto-native “For You” entry point and keeps the car surface simple and predictable, reusing the existing library and radio data without a second recommendation service.\
+**Explicit exclusions / residuals:** only playlists and favourite radios are recommendations in this release; host support for `isSuggested` and its caching behaviour vary by AA host and remain to be validated on device; no online/algorithmic recommendation engine is added.
+
+## D-029 — Radio sources and reliability
+
+**Status:** Accepted — implemented for 0.1.67 (prepared, not published); device/Android Auto/DHU validation pending\
+**Decision:** Radio uses **Radio Browser** as the primary directory, **TuneIn public search** as a second source behind a **kill switch**, and **custom station URLs** plus **M3U/PLS import** for user-supplied streams. Country and language defaults are **derived from the device locale**; there are **no hardcoded country lists**. Stream reliability adds **probing and health caches** with **re-resolution** of failed stations.\
+**Rationale:** Multiple sources and local custom streams make radio resilient when a directory is unavailable, while locale-derived defaults avoid a PT-only assumption.\
+**Explicit exclusions / residuals:** TuneIn depends on a public API with ToS/rate limits, and some streams are HTTP-only; Icecast and commercial directories are **deferred**; HLS ICY metadata is **not parsed**; the custom station file picker is absent; validation on device/Android Auto/DHU remains pending.

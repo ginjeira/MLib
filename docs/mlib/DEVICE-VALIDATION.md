@@ -1,9 +1,9 @@
-# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.66)
+# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.67)
 
 **Data:** 11-12-2026
-**Versão:** 0.1.66 (versionCode 1066), publicada em 11-12-2026 (run 48799760201). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, a 0.1.65 a da normalização v2 completa (tags por formato, ganho de álbum/tag e medido, modo álbum, rampa, limiter e Fase 4 CTA-2075/Android 15), e a 0.1.66 a do Rádio (Lote 5a) e retomada automática no Android Auto. A 0.1.65 foi publicada em 11-12-2026 (run 48776234502); a 0.1.66 foi publicada em 11-12-2026 (run 48799760201).
+**Versão:** 0.1.67 (versionCode 1067), preparada localmente (não publicada). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, a 0.1.65 a da normalização v2 completa (tags por formato, ganho de álbum/tag e medido, modo álbum, rampa, limiter e Fase 4 CTA-2075/Android 15), a 0.1.66 a do Rádio (Lote 5a) e retomada automática no Android Auto, e a 0.1.67 a do redesign da rádio, player global, For You do Android Auto e fiabilidade global da rádio. A 0.1.65 foi publicada em 11-12-2026 (run 48776234502); a 0.1.66 foi publicada em 11-12-2026 (run 48799760201); a 0.1.67 está preparada e não publicada.
 **Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade, os duplicados, o equalizador personalizado/por superfície e a normalização de streaming, e as regressões de metadata/serviço.
-**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (669 testes de desktop + 52 de servidor = 721), mas não substitui saída de áudio física nem uma head-unit.
+**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (797 testes de desktop + 52 de servidor = 849), mas não substitui saída de áudio física nem uma head-unit.
 
 > Owner report (10-12-2026, 0.1.62): Android Auto opens and crossfade works; normalization still to evaluate.
 
@@ -19,9 +19,9 @@
 
 ## 1. Instalação e atualização
 
-- [ ] Instalar 0.1.66 limpa (release assinada) num dispositivo Android.
+- [ ] Instalar 0.1.67 limpa (release assinada) num dispositivo Android.
 - [ ] Atualizar de uma versão anterior (p.ex. 0.1.59) sem perder biblioteca, playlists, favoritas, fila/posição nem chave CloudSync.
-- [ ] Confirmar `versionName` 0.1.66 / `versionCode` 1066 e package `pt.ginjeira.mlib`.
+- [ ] Confirmar `versionName` 0.1.67 / `versionCode` 1067 e package `pt.ginjeira.mlib`.
 - [ ] Abrir a app, reproduzir uma faixa e confirmar que a migração de schema 15→16 não bloqueia o arranque.
 
 ## 2. Normalização medida — análise
@@ -144,7 +144,21 @@
 - [ ] **[0.1.66] Erros — uma estação inválida/offline mostra erro retentável; repetir volta a tentar sem crash.**
 - [ ] **[0.1.66] Pesquisa de rádio no AA não disponível (apenas pesquisa de faixas), conforme âmbito.**
 
-## 11. Resultado
+## 11. Redesign, For You e rádio global (0.1.67)
+
+- [ ] **[0.1.67] Redesign — as secções de primeiro nível Música/Rádio/Podcasts aparecem e navegam corretamente; a dock de leitor global e o leitor de rádio completo abrem e fecham sem sobreposição de insets.**
+- [ ] **[0.1.67] Player de rádio — now-playing ICY e artwork aparecem quando disponíveis; a ausência de metadados não quebra o player.**
+- [ ] **[0.1.67] Filtros e favoritas — os filtros de rádio funcionam e as favoritas podem ser reordenadas por arrastar, persistindo após reiniciar.**
+- [ ] **[0.1.67] For You no AA — o host pede `isSuggested` e obtém a fonte nativa; quando não pede, a pasta fallback “Para si” aparece.**
+- [ ] **[0.1.67] For You no AA — a lista é plana (playlists + rádios favoritas) e escolher uma playlist recomendada começa na primeira faixa em ordem normal (não aleatória).**
+- [ ] **[0.1.67] Saúde/probe — uma estação offline é marcada pelo probe/cache de saúde e é re-resolvida numa nova tentativa sem crash.**
+- [ ] **[0.1.67] Locale — os países/idiomas por omissão seguem o locale do dispositivo e não há países hardcoded.**
+- [ ] **[0.1.67] Estações personalizadas e M3U/PLS — uma URL personalizada e uma importação M3U/PLS tocam; falta o seletor de ficheiros (residual).**
+- [ ] **[0.1.67] TuneIn — a pesquisa global devolve resultados como segunda fonte e o kill switch desativa a fonte.**
+- [ ] **[0.1.67] TuneIn/HTTP — streams apenas HTTP e limites de taxa/ToS do TuneIn são tratados com erro retentável, sem crash.**
+- [ ] **[0.1.67] Android Auto/DHU — a raiz e as recomendações continuam a abrir e a tocar numa head-unit física; validação pendente.**
+
+## 12. Resultado
 
 | Área | Estado | Evidência / notas |
 |---|---|---|
@@ -164,8 +178,9 @@
 | CTA-2075/Android 15 (0.1.65) | PENDENTE | — |
 | Normalização v2 (0.1.65) | PENDENTE | — |
 | Rádio (0.1.66) | PENDENTE | — |
+| Redesign + For You + TuneIn (0.1.67) | PENDENTE | — |
 | Metadata/serviço | PENDENTE | — |
 
-**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade, a 0.1.63 acrescenta Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 acrescenta Lote 3 (EQ por superfície) e a normalização de streaming, a 0.1.65 a normalização v2 e a 0.1.66 o Rádio (Lote 5a) e a retomada automática no Android Auto, todos por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
+**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade, a 0.1.63 acrescenta Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 acrescenta Lote 3 (EQ por superfície) e a normalização de streaming, a 0.1.65 a normalização v2, a 0.1.66 o Rádio (Lote 5a) e a retomada automática no Android Auto, e a 0.1.67 o redesign da rádio, o player global, o For You do Android Auto e a fiabilidade global da rádio, todos por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
 (ganho de álbum, limiter dinâmico, gapless, ganho medido no desktop, análise remota/streaming,
 validação de dispositivo) continuam abertas.
