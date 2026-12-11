@@ -99,6 +99,23 @@ class RadioNowPlayingTest {
     }
 
     @Test
+    fun artworkChainUsesSongThenStationThenIconFallback() {
+        assertEquals(
+            "https://cdn.example/cover.jpg",
+            radioArtworkChain(
+                "https://cdn.example/cover.jpg",
+                "https://cdn.example/logo.png",
+                "https://cdn.example/other.png",
+            ),
+        )
+        assertEquals(
+            "https://cdn.example/logo.png",
+            radioArtworkChain("http://cdn.example/cover.jpg", "https://cdn.example/logo.png"),
+        )
+        assertEquals("", radioArtworkChain("", "http://cdn.example/logo.png"))
+    }
+
+    @Test
     fun deezerArtworkPrefersLargestSecureCover() {
         val json =
             JSONObject(

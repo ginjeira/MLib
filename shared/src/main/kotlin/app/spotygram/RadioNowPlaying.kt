@@ -89,6 +89,10 @@ internal fun normalizedRadioArtwork(value: String?): String {
     }
 }
 
+/** Applies the now-playing → station logo → caller fallback order. */
+internal fun radioArtworkChain(vararg candidates: String): String =
+    candidates.asSequence().map(::normalizedRadioArtwork).firstOrNull(String::isNotEmpty).orEmpty()
+
 /**
  * Bounded in-memory artwork cache. Access order is LRU and entries expire after [ttlMillis].
  * It is intentionally small: the now-playing surface only needs the current and a handful

@@ -55,9 +55,11 @@ internal fun RadioMiniPlayer(
     val stationName = station?.name?.takeIf { it.isNotBlank() } ?: item.title.ifBlank { tr(R.string.radio) }
     val title = song.ifBlank { stationName }
     val artwork =
-        activeNow?.artworkUri?.takeIf { it.isNotBlank() }
-            ?: station?.favicon
-            ?: item.artwork
+        radioArtworkChain(
+            activeNow?.artworkUri.orEmpty(),
+            station?.favicon.orEmpty(),
+            item.artwork,
+        )
     val position = favoritePosition(favorites, station?.uuid ?: radioStationId(item))
     val previous = favorites.getOrNull(position - 1).takeIf { position > 0 }
     val next = favorites.getOrNull(position + 1).takeIf { position >= 0 }
@@ -183,9 +185,11 @@ internal fun RadioPlayerScreen(
         if (song.isBlank()) subtitle
         else nowArtist.ifBlank { stationName }
     val artwork =
-        activeNow?.artworkUri?.takeIf { it.isNotBlank() }
-            ?: station?.favicon
-            ?: item.artwork
+        radioArtworkChain(
+            activeNow?.artworkUri.orEmpty(),
+            station?.favicon.orEmpty(),
+            item.artwork,
+        )
 
     fun play(target: RadioStation) {
         scope.launch {
