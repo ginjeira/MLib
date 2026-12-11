@@ -47,6 +47,8 @@ interface Player {
     fun setPlaybackSpeed(speed: Float)
     fun setEqualizerCurve(curve: EqualizerCurve) {}
     fun setNormalization(enabled: Boolean, preampDb: Float) {}
+    /** Attaches the safety true-peak limiter, or releases it when [config] is null. */
+    fun setNormalizationLimiter(config: LimiterConfig?) {}
     /** Selects album vs track ReplayGain tags on engines that apply tags directly. */
     fun setReplayGainAlbum(album: Boolean) {}
     fun setTrackReplayGain(gainDb: Float?, peak: Float?) {}

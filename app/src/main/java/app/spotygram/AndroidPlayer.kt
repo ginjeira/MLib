@@ -84,6 +84,10 @@ class AndroidPlayer(
         crossfadePlayer?.setNormalization(enabled, preampDb)
             ?: effects?.setNormalization(enabled, preampDb)
     }
+    override fun setNormalizationLimiter(config: LimiterConfig?) {
+        crossfadePlayer?.setNormalizationLimiter(config)
+            ?: effects?.setNormalizationLimiter(config)
+    }
     override fun setTrackReplayGain(gainDb: Float?, peak: Float?) {
         crossfadePlayer?.setTrackReplayGain(gainDb, peak)
             ?: effects?.setTrackReplayGain(gainDb, peak)

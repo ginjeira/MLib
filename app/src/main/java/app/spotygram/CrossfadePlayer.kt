@@ -99,6 +99,11 @@ class CrossfadePlayer(
         effectsB.setNormalization(enabled, preampDb)
     }
 
+    fun setNormalizationLimiter(config: LimiterConfig?) {
+        effectsA.setNormalizationLimiter(config)
+        effectsB.setNormalizationLimiter(config)
+    }
+
     /** Applies to the audible engine; the preloaded next track keeps its own gain. */
     fun setTrackReplayGain(gainDb: Float?, peak: Float?) {
         val engine = if (active === engineA) "A" else "B"

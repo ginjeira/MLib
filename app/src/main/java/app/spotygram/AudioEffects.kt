@@ -1,7 +1,9 @@
 package app.spotygram
 
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -22,6 +24,8 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
     private var curve = EqualizerCurve.OFF
     private var loudness: LoudnessEnhancer? = null
     private var appliedLoudness: LoudnessSetting? = null
+    private var limiterConfig: LimiterConfig? = null
+    private var limiter: DynamicsProcessing? = null
     private var normalizationEnabled = false
     private var preampDb = 0f
     private var trackGainDb: Float? = null
@@ -50,6 +54,7 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
                 if (released) return
                 attachEqualizer()
                 attachLoudness()
+                attachLimiter()
             }
         }
 
@@ -57,6 +62,7 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
         exo.addListener(sessionListener)
         attachEqualizer()
         attachLoudness()
+        attachLimiter()
         Log.d(TAG, "[$label] effects init session=${sessionOf()}")
     }
 
@@ -96,6 +102,25 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
         }
         Log.d(TAG, "[$label] normalization on preamp=$preampDb session=${sessionOf()}")
         if (loudness == null) attachLoudness() else updateLoudness()
+    }
+
+    /**
+     * Stores the safety limiter configuration. A null config releases it; a new non-null config
+     * (re)attaches it when the API and audio session allow. The static policy ceiling remains
+     * the only guard when the platform rejects the effect.
+     *
+     * The limiter coexists with [LoudnessEnhancer] and [Equalizer] on the same session. Effect
+     * order and true-peak accuracy are device-defined; this is a safety stage, not a
+     * sample-accurate true-peak meter.
+     */
+    fun setNormalizationLimiter(config: LimiterConfig?) {
+        if (released) return
+        if (config == limiterConfig) {
+            if (config != null && limiter == null) attachLimiter()
+            return
+        }
+        limiterConfig = config
+        if (config == null) releaseLimiter() else attachLimiter()
     }
 
     fun setTrackReplayGain(gainDb: Float?, peak: Float?) {
@@ -410,6 +435,69 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
             }
     }
 
+    private fun attachLimiter() {
+        releaseLimiter()
+        val config = limiterConfig ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        val session = runCatching { exo.audioSessionId }.getOrNull() ?: return
+        if (session <= 0) return
+        val channels =
+            runCatching { exo.audioFormat?.channelCount }
+                .getOrNull()
+                ?.takeIf { it in 1..8 } ?: 2
+        val created =
+            try {
+                val stage =
+                    DynamicsProcessing.Limiter(
+                        true,
+                        true,
+                        0,
+                        // LimiterConfig keeps seconds; the platform expects milliseconds.
+                        config.attackSeconds * 1000f,
+                        config.releaseSeconds * 1000f,
+                        config.ratio,
+                        config.thresholdDbtp,
+                        0f,
+                    )
+                val cfg =
+                    DynamicsProcessing.Config.Builder(
+                            DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                            channels,
+                            false,
+                            0,
+                            false,
+                            0,
+                            false,
+                            0,
+                            true,
+                        )
+                        .setLimiterAllChannelsTo(stage)
+                        .build()
+                DynamicsProcessing(0, session, cfg).also { it.setEnabled(true) }
+            } catch (e: Exception) {
+                Log.w(TAG, "[$label] limiter attach failed session=$session", e)
+                null
+            }
+        limiter = created
+        if (created != null) {
+            Log.d(
+                TAG,
+                "[$label] limiter attached session=$session channels=$channels " +
+                    "limit=${config.limitDbtp} threshold=${config.thresholdDbtp} " +
+                    "attackMs=${config.attackSeconds * 1000f} " +
+                    "releaseMs=${config.releaseSeconds * 1000f} ratio=${config.ratio}"
+            )
+        }
+    }
+
+    private fun releaseLimiter() {
+        val current = limiter ?: return
+        limiter = null
+        runCatching { current.setEnabled(false) }
+        runCatching { current.release() }
+        Log.d(TAG, "[$label] limiter released session=${sessionOf()}")
+    }
+
     private fun releaseLoudness() {
         appliedLoudness = null
         val current = loudness ?: return
@@ -427,6 +515,7 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
         exo.removeListener(sessionListener)
         releaseEqualizer()
         releaseLoudness()
+        releaseLimiter()
         Log.d(TAG, "[$label] effects released session=${sessionOf()}")
     }
 

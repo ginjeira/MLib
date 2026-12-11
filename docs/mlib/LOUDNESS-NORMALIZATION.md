@@ -6,8 +6,9 @@
 para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. A Fase 1a
 acrescenta tags de álbum (ID3v2/FLAC) e modo álbum automático; a Fase 1c acrescenta o **álbum
 medido** (agregado energy-weighted + fingerprint); a Fase 2 acrescenta a **rampa de ganho**
-(250 ms lineares em dB). Não cobre limiter dinâmico, ganho medido no desktop, análise remota no
-servidor nem validação em dispositivo.
+(250 ms lineares em dB); a Fase 3 acrescenta um **limiter de segurança** inter-sample
+(`DynamicsProcessing`, API 28+). Não cobre um limiter true-peak sample-accurate, ganho medido no
+desktop, análise remota no servidor nem validação em dispositivo.
 
 > **Natureza:** este documento descreve o que a 0.1.65 (não lançada) **realmente** faz,
 > mantendo o histórico da 0.1.64/0.1.60. O que não está implementado está listado explicitamente em
@@ -220,8 +221,9 @@ podem mostrar o impulso habitual do filtro.
 | `LoudnessJobSelectionTest` | Seleção/deduplicação de candidatos e skip de registos atuais. |
 | `PlaybackGainResolverTest` | Medido → ReplayGain → neutro, validação de tamanho/mtime/versão. |
 | `ReplayGainReadinessTest` | Contrato de prontidão de ganho no crossfade com o novo resolver. |
+| `LimiterConfigTest` | `limiterConfig(ceilingDbtp)`: validação, clamp e relação limite/threshold. |
 
-Contagem local no branch da 0.1.65 (não lançada): **52 testes de servidor + 599 de desktop, 0 falhas**. O
+Contagem local no branch da 0.1.65 (não lançada): **52 testes de servidor + 604 de desktop, 0 falhas**. O
 baseline Android (assemble/lint) corre em CI; a validação de áudio em dispositivo não é feita
 por estes testes. A lista de suites da normalização está na secção
 [10.4](#104-testes).
@@ -246,8 +248,9 @@ por estes testes. A lista de suites da normalização está na secção
 
 **Ainda por fazer (não incluído):**
 
-1. **Limiter dinâmico / true-peak** — existe apenas o **teto estático** de true peak; não há
-   limiter dinâmico nem processamento sample-accurate de limitação.
+1. **Limiter true-peak sample-accurate** — o **teto estático** de true peak mantém-se e a Fase 3
+   (§16) acrescenta um limiter de segurança `DynamicsProcessing`; não há limiter true-peak
+   sample-accurate nem validação do effect chain em dispositivo.
 2. **Ganho medido no desktop** — o desktop continua a depender das tags via mpv; não há
    medição nem aplicação de ganho medido no desktop.
 3. **Análise remota no servidor** — não há análise no servidor. Desde a 0.1.64 a análise
@@ -325,7 +328,8 @@ ganho** (path-independent) da **medição** (on-demand, só ficheiros completos)
   de staleness de membership até ao refresh (§14.5).
 - **ReplayGain limitado:** o parser de tags continua limitado a ID3v2 TXXX (MP3) e Vorbis
   comment (FLAC); MP4/M4A/OGG/Opus/WAV dependem da medição.
-- **Sem limiter true-peak:** só há teto estático; não há limiter dinâmico.
+- **Limiter de segurança (Fase 3):** o teto estático mantém-se e a Fase 3 (§16) acrescenta um
+  limiter `DynamicsProcessing`; continua a não haver limiter true-peak sample-accurate.
 - **Validação em dispositivo pendente:** Android e Android Auto/DHU por validar.
 
 ### 10.4 Testes
@@ -399,7 +403,8 @@ normalização e default-on: Android novo liga `MEASURED`, escolha explícita/de
 
 Rampa de ganho implementada na Fase 2 (§15); álbum medido implementado na Fase 1c (residual de
 staleness de membership); parser ReplayGain limitado a ID3v2 TXXX (MP3) e Vorbis comment (FLAC);
-sem limiter dinâmico true-peak; validação em dispositivo/Android Auto continua pendente.
+limiter de segurança na Fase 3 (§16), sem limiter true-peak sample-accurate; validação em
+dispositivo/Android Auto continua pendente.
 
 ---
 
@@ -449,8 +454,8 @@ reprodução. Não altera o medidor BS.1770, a fórmula de ganho medida nem a ca
 
 - Tags de álbum ainda só em ID3v2/FLAC; Ogg/Opus/MP4/M4A não são lidos.
 - Álbum **medido** (agregação por álbum) é tratado na Fase 1c (§14).
-- Rampa de ganho implementada na Fase 2 (§15); sem limiter dinâmico; validação em
-  dispositivo/Android Auto pendente.
+- Rampa de ganho implementada na Fase 2 (§15); limiter de segurança na Fase 3 (§16), sem
+  limiter sample-accurate; validação em dispositivo/Android Auto pendente.
 
 ## 13. Fase 1b — tags Ogg/Opus e MP4 (não lançada)
 
@@ -503,8 +508,8 @@ on-demand continua a ter prioridade sobre as tags.
 - MP4 com `moov` além dos 8 MiB não é lido.
 - `meta` QuickTime legacy não-full-box não é suportado.
 - Álbum **medido** é tratado na Fase 1c (§14).
-- Rampa de ganho implementada na Fase 2 (§15); sem limiter dinâmico; validação em
-  dispositivo/Android 15 pendente.
+- Rampa de ganho implementada na Fase 2 (§15); limiter de segurança na Fase 3 (§16), sem
+  limiter sample-accurate; validação em dispositivo/Android 15 pendente.
 
 ---
 
@@ -568,8 +573,8 @@ invalidação da memoização por `analyzedAt`/fingerprint.
   o fingerprint ficam estale até ao próximo `refreshAlbumLoudness`; o resolver não deteta a
   mudança por si.
 - `iTunNORM` continua por converter.
-- Rampa de ganho implementada na Fase 2 (§15); sem limiter dinâmico true-peak; validação em
-  dispositivo/Android 15 pendente.
+- Rampa de ganho implementada na Fase 2 (§15); limiter de segurança na Fase 3 (§16), sem
+  limiter true-peak sample-accurate; validação em dispositivo/Android 15 pendente.
 
 ---
 
@@ -622,9 +627,83 @@ linear em dB, não-overshoot, slope simétrico positivo/negativo, sanitização 
 
 ### 15.5 Residual
 
-- **Sem limiter dinâmico/true-peak:** mantém-se apenas o teto estático de true peak; não há
-  limiter sample-accurate.
+- **Limiter de segurança na Fase 3 (§16):** mantém-se o teto estático e acrescenta-se um limiter
+  `DynamicsProcessing`; não há limiter true-peak sample-accurate.
 - **Boost positivo depende do OEM:** o ganho positivo usa o `LoudnessEnhancer` do dispositivo;
   um OEM sem boost fiável degrada o ganho positivo (o negativo continua pelo volume).
 - **Validação em dispositivo pendente:** falta validar a rampa, o boost OEM, Bluetooth e Android
   Auto/Android 15 em hardware real.
+
+---
+
+## 16. Fase 3 — limiter de segurança (não lançada)
+
+A Fase 3 acrescenta um **estágio de segurança** contra picos inter-sample quando a normalização
+está ligada. Não altera a fórmula de ganho, o medidor BS.1770, a cache nem a rampa: é um efeito
+adicional aplicado depois do ganho, por motor/sessão. Não substitui o **teto estático** de true
+peak, que continua a limitar o ganho calculado.
+
+### 16.1 Configuração (`LimiterConfig`)
+
+- **`LimiterConfig`** (`LimiterConfig.kt`) transporta `limitDbtp`, `thresholdDbtp`,
+  `attackSeconds`, `releaseSeconds` e `ratio`. Os tempos são guardados em **segundos**.
+- **`limiterConfig(ceilingDbtp)`** devolve `null` quando o teto é `null` ou não finito (sem
+  limiter, mantendo apenas o teto estático). Caso contrário:
+  - `limitDbtp = ceilingDbtp.coerceIn(-6, 0)` — teto fora do intervalo é **clampado**;
+  - `thresholdDbtp = limitDbtp - 2 dB` — o limiter começa a atuar **abaixo** do teto, para que o
+    ratio finito ainda proteja o limite;
+  - `attackSeconds` em `[0.001, 0.01]` (omissão 0.005 s), `releaseSeconds` em `[0.05, 0.2]`
+    (omissão 0.1 s) e `ratio` em `[10, 40]` (omissão 20).
+- As opções de teto da UI (-1/-2/-3/-4/-6 dBTP) caem todas dentro do intervalo válido; o clamp
+  só atua em valores fora dele.
+
+### 16.2 Limiter Android (`DynamicsProcessing`, API 28+)
+
+- `AudioEffects` anexa um `DynamicsProcessing` com um `DynamicsProcessing.Limiter` por
+  **motor/sessão** quando a normalização está ligada. A API nativa recebe `threshold`, `ratio`,
+  `attackMs` e `releaseMs`; o config em segundos é convertido para **milissegundos** na anexação
+  (`attackSeconds * 1000`, `releaseSeconds * 1000`).
+- O limiter é aplicado a **todos os canais** com `setLimiterAllChannelsTo(stage)` (config
+  `VARIANT_FAVOR_FREQUENCY_RESOLUTION`, estágio de limiter ativo).
+- Em **API < 28**, sessão inválida (`<= 0`) ou **exceção** na criação do efeito, a anexação é
+  abortada e registada (`Log.w`) — o áudio continua a usar o **teto estático** como única guarda.
+  Nunca há crash por falta de suporte.
+- O ciclo de vida acompanha o resto dos efeitos: `release()`/`releaseLimiter()` desativam e
+  libertam o efeito; mudar de configuração reanexa; `setNormalizationLimiter(null)` liberta o
+  limiter. O reattach de sessão (novo `audioSessionId`) volta a anexar.
+- **Ordem dos efeitos:** o limiter coexiste com `LoudnessEnhancer` e `Equalizer` na mesma sessão;
+  a **ordem relativa é definida pelo dispositivo**, não pelo MLib.
+
+### 16.3 Plumbing
+
+- **`Player.setNormalizationLimiter(config: LimiterConfig?)`** entra no contrato do player
+  (`Player.kt`); a omissão é no-op, pelo que desktop/mpv não é afetado.
+- `AndroidPlayer` encaminha para o `CrossfadePlayer` quando existe (senão para o `AudioEffects`
+  único). `CrossfadePlayer` aplica o mesmo config aos **dois motores** (A e B), para que a faixa
+  de entrada já esteja protegida na sobreposição.
+- `PlaybackQueue` reavalia o limiter quando as definições mudam: em modo `OFF` envia `null` e
+  liberta; nos restantes modos envia `limiterConfig(settings.ceilingDbtp)`. É aplicado ao motor
+  corrente e reaplicado no fluxo de mudança de definições, a par do ganho.
+
+### 16.4 Âmbito (importante)
+
+- Este é um estágio de segurança **inter-sample**, **não** um limiter true-peak
+  sample-accurate: não mede picos inter-sample com oversampling nem garante um teto exato em
+  dBTP. O verdadeiro limite de pico continua a ser o **teto estático** aplicado ao ganho.
+- A ordem com `LoudnessEnhancer`/`Equalizer` é **definida pelo dispositivo**, pelo que o
+  resultado efetivo pode variar entre OEMs e versões de Android.
+- O desktop (mpv) não usa este limiter; mantém `replaygain-clip` do mpv.
+
+### 16.5 Testes
+
+**604 testes de desktop, 0 falhas.** `LimiterConfigTest` (5) cobre: config seguro para teto
+válido, `null`/`NaN`/`±infinito` sem limiter, clamp de tetos altos/baixos, preservação das
+fronteiras 0 e -6 dBTP e `threshold < limit` em todos os tetos testados.
+
+### 16.6 Residual
+
+- **Limiter true-peak sample-accurate:** não implementado; o estágio atual é inter-sample e
+  depende do `DynamicsProcessing`.
+- **Validação do effect chain em dispositivo:** falta confirmar a ordem/eficácia real com
+  `LoudnessEnhancer`/`Equalizer` por OEM, Bluetooth e Android Auto/DHU.
+- **Android 15:** validação em hardware real continua pendente.

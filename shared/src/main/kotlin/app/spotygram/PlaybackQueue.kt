@@ -156,6 +156,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             }
         if (measuredGainPlayback) {
             exo.setGainEnabled(app.loudnessSettings().mode != LoudnessMode.OFF)
+            exo.setNormalizationLimiter(
+                if (app.loudnessSettings().mode != LoudnessMode.OFF)
+                    limiterConfig(app.loudnessSettings().ceilingDbtp)
+                else null
+            )
             normalizationJob =
                 scope.launch {
                     combine(
@@ -173,6 +178,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             )
                         }
                         .collect { settings ->
+                            exo.setNormalizationLimiter(
+                                if (settings.mode != LoudnessMode.OFF)
+                                    limiterConfig(settings.ceilingDbtp)
+                                else null
+                            )
                             gainSettingsVersion++
                             gainResolver.invalidate()
                             replayGainJob?.cancel()
