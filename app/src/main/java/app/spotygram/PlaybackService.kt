@@ -7,6 +7,8 @@ import android.os.Process
 import androidx.media3.common.C
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -198,6 +200,17 @@ class PlaybackService : MediaLibraryService() {
                 startIndex: Int,
                 startPositionMs: Long,
             ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                val selectedIndex = if (startIndex in mediaItems.indices) startIndex else 0
+                if (mediaItems.getOrNull(selectedIndex)?.isExternalStreamItem() == true) {
+                    val external = mediaItems.map { item ->
+                        if (item.isExternalStreamItem()) item.asExternalStreamItem() else item
+                    }
+                    return Futures.immediateFuture(
+                        MediaSession.MediaItemsWithStartPosition(
+                            external, selectedIndex, startPositionMs,
+                        )
+                    )
+                }
                 val requested = playableTracks(mediaItems)
                 val collection =
                     if (requested.isEmpty() && mediaItems.size == 1) {
@@ -250,7 +263,12 @@ class PlaybackService : MediaLibraryService() {
                 controller: MediaSession.ControllerInfo,
                 mediaItems: List<androidx.media3.common.MediaItem>,
             ): ListenableFuture<List<androidx.media3.common.MediaItem>> =
-                Futures.immediateFuture(mediaItems.mapNotNull { playableMediaItem(it) })
+                Futures.immediateFuture(
+                    mediaItems.mapNotNull { item ->
+                        if (item.isExternalStreamItem()) item.asExternalStreamItem()
+                        else playableMediaItem(item)
+                    }
+                )
         }
 
         session = MediaLibrarySession.Builder(this, player, callback)
@@ -364,11 +382,22 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** Shared engine builder so both true-crossfade engines use the same sources/buffering. */
-    private fun buildEngine(handleAudioFocus: Boolean): ExoPlayer =
-        ExoPlayer.Builder(this)
+    private fun buildEngine(handleAudioFocus: Boolean): ExoPlayer {
+        val telegramSource = DataSource.Factory { TelegramDataSource(app) }
+        val httpSource =
+            DefaultHttpDataSource.Factory()
+                .setUserAgent(RADIO_USER_AGENT)
+                .setConnectTimeoutMs(8_000)
+                .setReadTimeoutMs(15_000)
+                .setAllowCrossProtocolRedirects(true)
+        return ExoPlayer.Builder(this)
             .setLoadControl(DefaultLoadControl.Builder()
                 .setBufferDurationsMs(15000, 30000, 1000, 2000).build())
-            .setMediaSourceFactory(DefaultMediaSourceFactory { TelegramDataSource(app) })
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(
+                    RoutingDataSourceFactory(telegramSource, httpSource)
+                )
+            )
             .setAudioAttributes(
                 androidx.media3.common.AudioAttributes.Builder()
                     .setUsage(androidx.media3.common.C.USAGE_MEDIA)
@@ -379,6 +408,7 @@ class PlaybackService : MediaLibraryService() {
             .setHandleAudioBecomingNoisy(handleAudioFocus)
             .setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK)
             .build()
+    }
 
     private fun emptySetMediaItems() =
         Futures.immediateFuture(

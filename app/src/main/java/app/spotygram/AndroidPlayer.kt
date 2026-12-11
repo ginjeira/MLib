@@ -53,6 +53,26 @@ class AndroidPlayer(
             applyVolume()
         }
     override val supportsTrueCrossfade get() = crossfadePlayer != null
+    override fun isExternalMode(): Boolean =
+        crossfadePlayer?.isExternalMode()
+            ?: (native.currentMediaItem?.isExternalStreamItem() == true)
+    override fun playExternal(
+        uri: String,
+        title: String,
+        artist: String?,
+        artworkUri: String?,
+        mimeType: String?,
+        isLive: Boolean,
+    ): Boolean {
+        if (released || !isExternalStreamUri(uri)) return false
+        return runCatching {
+            val item = radioNativeMediaItem(uri, title, artist, artworkUri, mimeType, isLive)
+            native.setMediaItems(listOf(item))
+            native.prepare()
+            native.play()
+            true
+        }.getOrDefault(false)
+    }
     override fun crossfadeOverdue(): Boolean = crossfadePlayer?.crossfadeOverdue() ?: false
     override fun beginCrossfade(fadeMs: Long) = crossfadePlayer?.beginCrossfade(fadeMs) ?: false
     override fun cancelCrossfade() {

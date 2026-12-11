@@ -68,6 +68,20 @@ interface Player {
     /** Starts an overlapping fade; returns false when no overlap is possible. */
     fun beginCrossfade(fadeMs: Long): Boolean = false
     fun cancelCrossfade() {}
+    /**
+     * Starts an external HTTP/HLS stream without touching the saved Track queue. Engines that
+     * cannot play external media return false.
+     */
+    fun playExternal(
+        uri: String,
+        title: String,
+        artist: String?,
+        artworkUri: String?,
+        mimeType: String?,
+        isLive: Boolean,
+    ): Boolean = false
+    /** True while an external stream owns the engine instead of the Track queue. */
+    fun isExternalMode(): Boolean = false
     /** ReplayGain for the preloaded next track when a true crossfade is prepared. */
     fun setNextTrackReplayGain(gainDb: Float?, peak: Float?) {}
     fun isCommandAvailable(command: Int): Boolean

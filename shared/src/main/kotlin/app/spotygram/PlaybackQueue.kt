@@ -275,15 +275,14 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (exo.isExternalMode()) {
+                        positionSaving?.cancel()
+                        positionSaving = null
+                        return
+                    }
                     positionSaving?.cancel()
                     positionSaving =
-                        if (isPlaying)
-                            scope.launch {
-                                while (isActive) {
-                                    delay(5000)
-                                    save()
-                                }
-                            }
+                        if (isPlaying) startPositionSavingJob()
                         else null
                     // Buffering also reports false; only a real pause clears user intent.
                     if (!isPlaying && !exo.playWhenReady) cancelCrossfadeTransition()
@@ -292,6 +291,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 }
 
                 override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                    if (exo.isExternalMode()) return
                     val crossfadeHandoff = pendingCrossfadeHandoff
                     pendingCrossfadeHandoff = false
                     applyReplayGain(item?.mediaId, crossfadeHandoff, reason)
@@ -366,6 +366,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     newPosition: Player.PositionInfo,
                     reason: Int,
                 ) {
+                    if (exo.isExternalMode()) return
                     if (editing || restoring) return
                     if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                         val expected = pendingResumeSeekId
@@ -394,6 +395,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 }
 
                 override fun onEvents(player: Player, events: Player.Events) {
+                    if (exo.isExternalMode()) return
                     if (exo.duration > 0) observedDuration = exo.duration
                     if (
                         events.containsAny(
@@ -482,6 +484,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         ids.getOrNull(current)?.let { app.requestTrackLoudness(it) }
         exo.prepare()
         exo.play()
+        ensurePositionSaveLoop()
         changed()
     }
 
@@ -490,6 +493,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         scope.launch {
             restoringJob?.join()
             if (!scope.isActive) return@launch
+            if (exo.isExternalMode()) return@launch
             if (ids.isEmpty() || exo.mediaItemCount == 0) return@launch
             val resume =
                 shouldAutoResumeOnCarConnection(
@@ -610,6 +614,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
      * can never authorize an overlap (CF-01).
      */
     private fun preloadNextReplayGain(item: MediaItem?) {
+        if (exo.isExternalMode()) return
         nextReplayGainJob?.cancel()
         nextReplayGainJob = null
         nextGain = NextGainTarget(item?.mediaId, null, false)
@@ -701,6 +706,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
 
     /** Re-resolves the audible item after a loudness settings change without blocking. */
     private fun reapplyCurrentGain() {
+        if (exo.isExternalMode()) return
         // Mid-fade the incoming engine's target must not be overwritten; the next
         // transition/handoff re-resolves from the freshly invalidated record.
         if (crossfadeActive()) {
@@ -752,6 +758,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
      * P0 tradeoff (a later pass can ramp it).
      */
     fun onFileReady(fileId: Int) {
+        if (exo.isExternalMode()) return
         gainResolver.invalidate()
         // The active composite owns the incoming engine's level; let the next
         // transition/handoff re-resolve from the fresh record instead of clearing it.
@@ -775,6 +782,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
      * re-resolve the audible and preloaded items without touching the queue.
      */
     fun onGainDataChanged() {
+        if (exo.isExternalMode()) return
         gainResolver.invalidate()
         if (crossfadeActive()) {
             deferredGainRefresh = true
@@ -801,6 +809,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
      * apply neutral and do not re-read; manual selections may still resolve asynchronously.
      */
     private fun applyReplayGain(id: String?, handoff: Boolean, reason: Int) {
+        if (exo.isExternalMode()) return
         replayGainJob?.cancel()
         replayGainJob = null
         if (id == null) {
@@ -927,6 +936,10 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             )
         }
 
+        if (exo.isExternalMode()) {
+            skip("external")
+            return
+        }
         val fadeMs = crossfadeSeconds * 1000L
         if (crossfadeSeconds <= 0) {
             skip("disabled")
@@ -1113,6 +1126,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         window()
         exo.prepare()
         exo.play()
+        ensurePositionSaveLoop()
         changed(false)
     }
 
@@ -1267,6 +1281,20 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         changed(false)
     }
 
+    private fun startPositionSavingJob(): Job =
+        scope.launch {
+            while (isActive) {
+                delay(5000)
+                save()
+            }
+        }
+
+    private fun ensurePositionSaveLoop() {
+        if (exo.isExternalMode() || !exo.playWhenReady) return
+        if (positionSaving?.isActive == true) return
+        positionSaving = startPositionSavingJob()
+    }
+
     private fun changed(structural: Boolean = true) {
         if (structural) version = UUID.randomUUID().toString()
         app.queueRevision.value++
@@ -1333,6 +1361,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     }
 
     private fun save() {
+        if (exo.isExternalMode()) return
         if (!restoring && !editing && app.startupError.value.isEmpty()) {
             if (cleanupPosition == null)
                 rememberPosition(

@@ -374,6 +374,34 @@ class SpotygramApp(val platform: Platform) {
         androidAutoAutoplay.value = value
     }
 
+    /** Starts a Radio Browser station without replacing the saved Track queue. */
+    fun playRadio(station: RadioStation): Boolean =
+        playExternal(
+            uri = station.urlResolved,
+            title = station.name,
+            artist = station.tags.ifBlank { null },
+            artworkUri = station.favicon.ifBlank { null },
+            mimeType = if (station.hls) EXTERNAL_HLS_MIME_TYPE else null,
+            isLive = true,
+        )
+
+    /**
+     * Entry point for external HTTP/HLS playback (future radio UI/Android Auto). The saved
+     * music queue and its position are preserved before the stream takes the engine.
+     */
+    fun playExternal(
+        uri: String,
+        title: String,
+        artist: String? = null,
+        artworkUri: String? = null,
+        mimeType: String? = null,
+        isLive: Boolean = true,
+    ): Boolean {
+        if (!isExternalStreamUri(uri)) return false
+        playback?.savePosition()
+        return player?.playExternal(uri, title, artist, artworkUri, mimeType, isLive) ?: false
+    }
+
     fun equalizerCurve(): EqualizerCurve =
         activeEqualizerCurve(
             carSession.value,

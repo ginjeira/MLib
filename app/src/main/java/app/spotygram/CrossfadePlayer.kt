@@ -48,6 +48,7 @@ class CrossfadePlayer(
     private var userVolume = runCatching { engineA.volume }.getOrDefault(1f).coerceIn(0f, 1f)
     private var audioAttributes: AudioAttributes = engineA.audioAttributes
     private var active: ExoPlayer = engineA
+    private var externalMode = false
     private var outgoingEngine: ExoPlayer? = null
     private var incomingEngine: ExoPlayer? = null
     private var currentGains = CrossfadeGains.IDLE
@@ -88,6 +89,9 @@ class CrossfadePlayer(
     fun setUiStateListener(listener: ((CrossfadeUiState) -> Unit)?) {
         uiStateListener = listener
     }
+
+    /** True while an external (HTTP/HLS) stream owns the active engine. */
+    fun isExternalMode(): Boolean = externalMode
 
     fun setEqualizerCurve(curve: EqualizerCurve) {
         effectsA.setEqualizerCurve(curve)
@@ -154,7 +158,7 @@ class CrossfadePlayer(
     }
 
     fun beginCrossfade(fadeMs: Long): Boolean {
-        if (released) return false
+        if (released || externalMode) return false
         if (machine.phase == CrossfadePhase.CROSSFADING) {
             if (!crossfadeMachineOverdue(nowMs(), machine.startedAtMs, machine.fadeMs)) {
                 Log.d(TAG, "begin rejected: overlap already running")
@@ -271,6 +275,20 @@ class CrossfadePlayer(
         val builder = base.buildUpon()
         builder.setAvailableCommands(availableCommands(base))
         builder.setVolume(userVolume)
+        if (externalMode) {
+            // Forward the active engine's timeline (the external MediaItem) verbatim. Live
+            // streams must never advertise seek.
+            builder.setRepeatMode(Player.REPEAT_MODE_OFF)
+            builder.setShuffleModeEnabled(false)
+            val live = runCatching { active.isCurrentMediaItemLive }.getOrDefault(false)
+            val seekable = runCatching { active.isCurrentMediaItemSeekable }.getOrDefault(true)
+            if (live || !seekable) {
+                builder.setPlaylist(
+                    base.getPlaylist().map { it.buildUpon().setIsSeekable(false).build() }
+                )
+            }
+            return builder.build()
+        }
         builder.setRepeatMode(logicalRepeatMode)
         builder.setShuffleModeEnabled(logicalShuffle)
         if (logicalItems.isEmpty()) {
@@ -302,11 +320,17 @@ class CrossfadePlayer(
     ): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
         if (mediaItems.isEmpty()) {
+            externalMode = false
             clearEverything()
             return Futures.immediateVoidFuture()
         }
         val index = if (startIndex in mediaItems.indices) startIndex else 0
         val nextCurrent = mediaItems[index]
+        if (isExternalMediaItem(nextCurrent)) {
+            enterExternal(mediaItems, index, startPositionMs)
+            return Futures.immediateVoidFuture()
+        }
+        if (externalMode) exitExternal()
         val previousCurrent = logicalItems.getOrNull(currentIndex)
         logicalItems = mediaItems
         currentIndex = index
@@ -334,7 +358,7 @@ class CrossfadePlayer(
         index: Int,
         mediaItems: List<MediaItem>,
     ): ListenableFuture<*> {
-        if (released || mediaItems.isEmpty()) return Futures.immediateVoidFuture()
+        if (released || externalMode || mediaItems.isEmpty()) return Futures.immediateVoidFuture()
         val insert = index.coerceIn(0, logicalItems.size)
         val beforeCurrent = insert <= currentIndex
         logicalItems =
@@ -347,7 +371,7 @@ class CrossfadePlayer(
     }
 
     override fun handleRemoveMediaItems(fromIndex: Int, toIndex: Int): ListenableFuture<*> {
-        if (released || logicalItems.isEmpty()) return Futures.immediateVoidFuture()
+        if (released || externalMode || logicalItems.isEmpty()) return Futures.immediateVoidFuture()
         val from = fromIndex.coerceIn(0, logicalItems.size)
         val to = toIndex.coerceIn(from, logicalItems.size)
         if (from == to) return Futures.immediateVoidFuture()
@@ -376,7 +400,7 @@ class CrossfadePlayer(
         toIndex: Int,
         newIndex: Int,
     ): ListenableFuture<*> {
-        if (released || logicalItems.isEmpty()) return Futures.immediateVoidFuture()
+        if (released || externalMode || logicalItems.isEmpty()) return Futures.immediateVoidFuture()
         val from = fromIndex.coerceIn(0, logicalItems.size)
         val to = toIndex.coerceIn(from, logicalItems.size)
         val target = newIndex.coerceIn(0, logicalItems.size - (to - from))
@@ -402,7 +426,7 @@ class CrossfadePlayer(
         toIndex: Int,
         mediaItems: List<MediaItem>,
     ): ListenableFuture<*> {
-        if (released) return Futures.immediateVoidFuture()
+        if (released || externalMode) return Futures.immediateVoidFuture()
         val from = fromIndex.coerceIn(0, logicalItems.size)
         val to = toIndex.coerceIn(from, logicalItems.size)
         val currentItem = logicalItems.getOrNull(currentIndex)
@@ -433,6 +457,11 @@ class CrossfadePlayer(
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
         logicalPlayWhenReady = playWhenReady
+        if (externalMode) {
+            if (playWhenReady) active.play() else active.pause()
+            invalidateState()
+            return Futures.immediateVoidFuture()
+        }
         if (!playWhenReady) {
             cancelCrossfade()
             active.pause()
@@ -445,6 +474,11 @@ class CrossfadePlayer(
 
     override fun handlePrepare(): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
+        if (externalMode) {
+            active.prepare()
+            invalidateState()
+            return Futures.immediateVoidFuture()
+        }
         active.prepare()
         preloadNext()
         invalidateState()
@@ -469,7 +503,15 @@ class CrossfadePlayer(
         positionMs: Long,
         seekCommand: Int,
     ): ListenableFuture<*> {
-        if (released || logicalItems.isEmpty()) return Futures.immediateVoidFuture()
+        if (released) return Futures.immediateVoidFuture()
+        if (externalMode) {
+            if (positionMs == C.TIME_UNSET) active.seekToDefaultPosition()
+            else active.seekTo(positionMs)
+            pendingDiscontinuity = Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
+            invalidateState()
+            return Futures.immediateVoidFuture()
+        }
+        if (logicalItems.isEmpty()) return Futures.immediateVoidFuture()
         cancelCrossfade()
         val target =
             if (mediaItemIndex in logicalItems.indices) mediaItemIndex else currentIndex
@@ -500,7 +542,7 @@ class CrossfadePlayer(
     override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
         logicalRepeatMode = repeatMode
-        if (repeatMode == Player.REPEAT_MODE_ONE) cancelCrossfade()
+        if (!externalMode && repeatMode == Player.REPEAT_MODE_ONE) cancelCrossfade()
         applyEngineRepeat()
         invalidateState()
         return Futures.immediateVoidFuture()
@@ -563,7 +605,7 @@ class CrossfadePlayer(
     }
 
     private fun tick() {
-        if (released) return
+        if (released || externalMode) return
         try {
             tickOnce()
         } catch (t: Exception) {
@@ -817,9 +859,96 @@ class CrossfadePlayer(
         applyVolumes()
     }
 
+    private fun isExternalMediaItem(item: MediaItem): Boolean =
+        isExternalStreamUri(item.localConfiguration?.uri?.toString())
+
+    /**
+     * Takes exclusive ownership of the active engine for an HTTP/HLS stream: crossfade is
+     * cancelled, the inactive engine is released from its preloaded track and the stream is
+     * prepared without any measured-gain or overlap scheduling.
+     */
+    private fun enterExternal(
+        mediaItems: List<MediaItem>,
+        index: Int,
+        startPositionMs: Long,
+    ) {
+        val item = mediaItems[index]
+        val start = if (startPositionMs == C.TIME_UNSET) C.TIME_UNSET else startPositionMs.coerceAtLeast(0L)
+        if (externalMode && active.currentMediaItem?.mediaId == item.mediaId) {
+            logicalItems = mediaItems
+            currentIndex = index
+            if (startPositionMs != C.TIME_UNSET && abs(active.currentPosition - start) > 250) {
+                active.seekTo(start)
+                pendingDiscontinuity =
+                    Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
+            }
+            invalidateState()
+            return
+        }
+        cancelCrossfade()
+        normalAdvanceArmed = false
+        externalMode = true
+        logicalItems = mediaItems
+        currentIndex = index
+        currentGains = CrossfadeGains.IDLE
+        lastTickLogProgress = -1
+        clearMetadata(invalidate = false)
+        clearEngineGain(active)
+        currentTargetGainDb = null
+        currentTargetPeak = null
+        nextTargetGainDb = null
+        nextTargetPeak = null
+        val inactive = other(active)
+        runCatching {
+            inactive.pause()
+            inactive.playWhenReady = false
+            inactive.clearMediaItems()
+            inactive.stop()
+        }
+        runCatching {
+            active.setMediaItems(listOf(item), 0, start)
+            active.prepare()
+            active.playWhenReady = logicalPlayWhenReady
+        }
+        setPlayer(active)
+        applyEngineRepeat()
+        applyVolumes()
+        Log.d(
+            TAG,
+            "external mode uri=${item.localConfiguration?.uri} " +
+                "mime=${item.localConfiguration?.mimeType} playWhenReady=$logicalPlayWhenReady",
+        )
+        invalidateState()
+    }
+
+    /** Leaves external mode and clears the stream so the music window can install cleanly. */
+    private fun exitExternal() {
+        if (!externalMode) return
+        normalAdvanceArmed = false
+        currentGains = CrossfadeGains.IDLE
+        lastTickLogProgress = -1
+        clearMetadata(invalidate = false)
+        clearEngineGain(active)
+        currentTargetGainDb = null
+        currentTargetPeak = null
+        nextTargetGainDb = null
+        nextTargetPeak = null
+        runCatching {
+            active.pause()
+            active.playWhenReady = false
+            active.stop()
+            active.clearMediaItems()
+        }
+        applyVolumes()
+        externalMode = false
+        Log.d(TAG, "external mode exited")
+        invalidateState()
+    }
+
     private fun clearEverything() {
         cancelCrossfade()
         machine.reset()
+        externalMode = false
         logicalItems = emptyList()
         currentIndex = 0
         normalAdvanceArmed = false
@@ -906,7 +1035,8 @@ class CrossfadePlayer(
 
     private fun applyEngineRepeat() {
         val activeMode =
-            if (logicalRepeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE
+            if (!externalMode && logicalRepeatMode == Player.REPEAT_MODE_ONE)
+                Player.REPEAT_MODE_ONE
             else Player.REPEAT_MODE_OFF
         runCatching {
             engineA.repeatMode =
