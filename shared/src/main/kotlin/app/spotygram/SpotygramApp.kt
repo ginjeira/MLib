@@ -437,7 +437,11 @@ class SpotygramApp(val platform: Platform) {
     fun changeNormalizeVolume(value: Boolean) {
         prefs.edit().putBoolean("normalize_volume", value).apply()
         normalizeVolume.value = value
-        val mode = if (value) LoudnessMode.REPLAYGAIN else LoudnessMode.OFF
+        val mode = when {
+            !value -> LoudnessMode.OFF
+            platform.supportsLoudnessAnalysis -> LoudnessMode.MEASURED
+            else -> LoudnessMode.REPLAYGAIN
+        }
         prefs.edit().putString("loudness_mode", mode.name).apply()
         loudnessMode.value = mode
     }
@@ -485,17 +489,23 @@ class SpotygramApp(val platform: Platform) {
     }
 
     /**
-     * Reads the persisted mode. When it was never written, the legacy normalization flag
-     * decides between ReplayGain and OFF so existing installs keep their behaviour.
+     * Reads the persisted mode and migrates it to the effective mode. ReplayGain-only is a
+     * legacy/desktop mode; on a host with measured analysis it becomes MEASURED, which
+     * prefers measured data and falls back to ReplayGain tags. When the mode was never
+     * written, the legacy normalization flag decides so existing installs keep their state.
      */
     private fun storedLoudnessMode(): LoudnessMode {
-        val stored = prefs.getString("loudness_mode", null)
-        if (!stored.isNullOrBlank()) {
-            LoudnessMode.entries.firstOrNull { it.name.equals(stored.trim(), ignoreCase = true) }
-                ?.let { return it }
-        }
-        return if (prefs.getBoolean("normalize_volume", false)) LoudnessMode.REPLAYGAIN
-        else LoudnessMode.OFF
+        val stored =
+            prefs.getString("loudness_mode", null)
+                ?.takeUnless { it.isBlank() }
+                ?.let { value ->
+                    LoudnessMode.entries.firstOrNull { it.name.equals(value.trim(), ignoreCase = true) }
+                }
+        return migrateLoudnessMode(
+            stored,
+            prefs.getBoolean("normalize_volume", false),
+            platform.supportsLoudnessAnalysis,
+        )
     }
 
     fun changeCrossfadeSeconds(value: Int) {

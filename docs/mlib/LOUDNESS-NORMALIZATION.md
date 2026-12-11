@@ -1,14 +1,14 @@
 # MLib — Normalização de loudness medida (P1)
 
-**Data:** 10-12-2026
-**Versão:** 0.1.64 (streams e cache TDLib analisados on-demand)
+**Data:** 11-12-2026
+**Versão:** 0.1.65 (não lançada) — normalização automática
 **Âmbito:** normalização de loudness medida por faixa no Android, para ficheiros locais e
 para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. Não cobre
 álbum, limiter dinâmico, ganho medido no desktop, análise remota no servidor nem validação
 em dispositivo.
 
-> **Natureza:** este documento descreve o que a 0.1.64 **realmente** faz, mantendo o
-> histórico da 0.1.60. O que não está implementado está listado explicitamente em
+> **Natureza:** este documento descreve o que a 0.1.65 (não lançada) **realmente** faz,
+> mantendo o histórico da 0.1.64/0.1.60. O que não está implementado está listado explicitamente em
 > [Limitações](#9-limitações-e-follow-ups) e na secção [10](#10-normalização-de-streams-e-cache-0164).
 > O histórico da auditoria e os achados NR-01..NR-08 permanecem em
 > [`CROSSFADE-NORMALIZATION-AUDIT.md`](CROSSFADE-NORMALIZATION-AUDIT.md).
@@ -31,11 +31,19 @@ definição **local por dispositivo** (fora de `LibrarySync.settings`) e não é
 | Alvo de loudness | **-16 LUFS** | -14 / -16 / -18 / -23 LUFS |
 | Teto de true peak | **-1 dBTP** | -1 / -2 / -3 / -4 / -6 dBTP |
 | Pré-amplificação | **0 dB** | -12 a +12 dB, passos de 0,5 dB |
-| Análise de loudness | — | Tarefa explícita (Android) com progresso e cancelamento |
+| Análise de loudness | — | Automática (Android), sem tarefa manual |
 
 O modo medido só aparece no Android; no desktop a linha mostra o modo efetivo como ReplayGain
-("Android only"). A compatibilidade com a definição antiga mantém-se: se `normalize_volume`
-estiver ligado e não houver `loudness_mode`, o modo é `REPLAYGAIN`.
+("Android only"). A normalização é **automática** quando ligada: em Android o modo efetivo é
+`MEASURED`, que usa as tags ReplayGain quando existem e mede ficheiros locais/cache completos
+on-demand em segundo plano; não é necessário correr uma tarefa de análise para toda a
+biblioteca.
+
+**Migração de modo:** `REPLAYGAIN` é um modo legacy/desktop. Em hosts com análise medida
+(Android) migra para `MEASURED`; o desktop mantém tags-only. `changeNormalizeVolume(true)`
+seleciona `MEASURED` no Android e `REPLAYGAIN` no desktop. Sem `loudness_mode` gravado, a
+definição antiga `normalize_volume` ligada resolve para o modo automático efetivo
+(`MEASURED` no Android, `REPLAYGAIN` no desktop).
 
 ---
 
@@ -169,19 +177,22 @@ podem mostrar o impulso habitual do filtro.
 
 ---
 
-## 6. Tarefa em segundo plano
+## 6. Análise automática em segundo plano
 
+- A normalização corre **automaticamente** quando ligada; não há tarefa de análise manual na
+  UI de Definições. O serviço em foreground abaixo é manutenção opcional, não um passo exigido
+  ao utilizador.
 - **`LoudnessService`** (`LoudnessService.kt`) é um serviço em foreground do tipo `dataSync`,
-  arrancado pela ação explícita da UI. Mostra uma notificação de progresso com **cancelar** e
-  uma notificação de conclusão (ou de falha).
-- **`LoudnessJob.selectLoudnessCandidates`** escolhe faixas com caminho não vazio cujo
-  ficheiro existe, deduplicando por payload (`fk:<fileKey>` ou caminho canónico) e ignorando
-  medições `READY` atuais e correspondentes ao ficheiro.
-- **`SpotygramApp.runLoudnessJob`** executa a análise em `Dispatchers.IO`, publica o estado
-  (`Idle`/`Running`/`Done`/`Failed`) e grava cada resultado na cache. Cancelar interrompe a
-  análise; a thread de análise observa a interrupção.
+  com notificação de progresso, **cancelar** e notificação de conclusão (ou de falha). Na
+  0.1.65 a UI deixa de o arrancar pelo botão de análise em massa.
+- **`SpotygramApp.requestTrackLoudness`/`ensureTrackLoudness`** medem on-demand, em
+  `Dispatchers.IO`, o ficheiro local ou a cache TDLib **completa** de uma faixa em reprodução
+  ou pré-carga, colapsando pedidos repetidos.
+- **`LoudnessJob.selectLoudnessCandidates`** continua a escolher faixas com caminho não vazio
+  cujo ficheiro existe, deduplicando por payload (`fk:<fileKey>` ou caminho canónico) e
+  ignorando medições `READY` atuais e correspondentes ao ficheiro; é manutenção opcional.
 - A conclusão não altera o modo de reprodução nem liga a normalização — a análise e a aplicação
-  de ganho são passos separados e explícitos.
+  de ganho são passos separados.
 
 ---
 
@@ -196,7 +207,7 @@ podem mostrar o impulso habitual do filtro.
 | `PlaybackGainResolverTest` | Medido → ReplayGain → neutro, validação de tamanho/mtime/versão. |
 | `ReplayGainReadinessTest` | Contrato de prontidão de ganho no crossfade com o novo resolver. |
 
-Contagem local no branch da 0.1.64: **52 testes de servidor + 533 de desktop, 0 falhas**. O
+Contagem local no branch da 0.1.65 (não lançada): **52 testes de servidor + 539 de desktop, 0 falhas**. O
 baseline Android (assemble/lint) corre em CI; a validação de áudio em dispositivo não é feita
 por estes testes. A lista de suites da normalização está na secção
 [10.4](#104-testes).
@@ -284,8 +295,10 @@ ganho** (path-independent) da **medição** (on-demand, só ficheiros completos)
   de ficheiro. `ConcurrentHashMap` + `Mutex` (`loudnessInFlight`, `loudnessAnalysis`)
   colapsam pedidos repetidos e impedem duas descodificações concorrentes; o job em massa
   partilha o mesmo `Mutex` (`measureLoudness`).
-- **Bulk continua opcional:** `LoudnessJob.selectLoudnessCandidates` continua a escolher só
-  ficheiros locais; o bulk é manutenção opcional e não bloqueia a medição de streams.
+- **Bulk deixou de ser UI:** `LoudnessJob.selectLoudnessCandidates` continua a escolher só
+  ficheiros locais, mas a UI de Definições já não expõe a ação "Analisar loudness"; resta uma
+  nota curta de que a normalização "corre automaticamente". O bulk é manutenção opcional e
+  não é necessário para medir streams.
 - **Capacidade por plataforma:** `Platform.supportsLoudnessAnalysis` (default `false`);
   `AndroidPlatform` devolve `true`. Desktop/servidor não criam linhas on-demand.
 
@@ -301,7 +314,7 @@ ganho** (path-independent) da **medição** (on-demand, só ficheiros completos)
 
 ### 10.4 Testes
 
-533 testes de desktop, **0 falhas**. Suites relevantes:
+539 testes de desktop, **0 falhas**. Suites relevantes:
 
 | Suite | Testes |
 |---|---|
@@ -311,8 +324,56 @@ ganho** (path-independent) da **medição** (on-demand, só ficheiros completos)
 | `LoudnessPolicyTest` | 13 |
 | `LoudnessStoreTest` | 8 |
 | `LoudnessSourceTest` | 4 |
+| `LoudnessModeMigrationTest` | 6 |
 
 `LoudnessOnDemandTest` cobre cache completa analisada/ligada/deduplicada, cache parcial
 rejeitada, reutilização de `READY`, `fk:` sem mtime, modo ReplayGain sem análise, bulk sem
 starvation de stream e plataforma sem capacidade. `LoudnessSourceTest` cobre a escolha local vs
 cache completa vs parcial.
+
+---
+
+## 11. Normalização automática (0.1.65, não lançada)
+
+A 0.1.65 torna a normalização automática quando ligada, sem pedir ao utilizador que corra uma
+análise em massa. Não houve alteração à fórmula de ganho, ao medidor BS.1770 nem à cache.
+
+### 11.1 Modo efetivo e migração
+
+- Em Android, `MEASURED` é o modo **efetivo** e automático: usa as tags ReplayGain quando
+  presentes e mede ficheiros locais/cache completos on-demand em segundo plano. Não é
+  necessária uma tarefa de análise para toda a biblioteca nem qualquer ação manual.
+- `REPLAYGAIN` é legacy/desktop. Em hosts com análise medida (`supportsLoudnessAnalysis`,
+  Android) migra para `MEASURED`; o desktop mantém tags-only.
+- `SpotygramApp.changeNormalizeVolume(true)` seleciona `MEASURED` no Android e `REPLAYGAIN` no
+  desktop (`migrateLoudnessMode` em `LoudnessPolicy.kt`).
+- Sem `loudness_mode` gravado, a definição antiga `normalize_volume` ligada resolve para o
+  modo automático efetivo (`SpotygramApp.storedLoudnessMode`).
+
+### 11.2 UI de Definições
+
+- A UI já **não** expõe a ação em massa "Analisar loudness" (progresso/cancelamento/contagens).
+  Permanece uma nota curta de que a normalização "corre automaticamente durante a reprodução".
+- O diálogo de modo no Android oferece `MEASURED` (apresentado como automático) e Desligado;
+  no desktop, Desligado e Tags ReplayGain.
+
+### 11.3 Reprodução e upgrade
+
+- A primeira reprodução de uma faixa em streaming ainda não analisada começa no fallback
+  **não positivo** (`fallbackGainTarget`, só pré-amplificação ≤ 0 dB), sem bloqueio.
+- Quando a cache TDLib fica completa e é medida, o ganho é re-resolvido e **atualizado** para o
+  alvo medido, sem ação do utilizador.
+- O crossfade **não** é desativado: o fallback resolvido permite a sobreposição enquanto a
+  medição decorre.
+
+### 11.4 Testes
+
+539 testes de desktop, **0 falhas**; `LoudnessModeMigrationTest` cobre os 6 casos de migração
+(replaygain→measured com/sem suporte, off/measured preservados, modo em falta com/sem
+normalização).
+
+### 11.5 Residual (inalterado)
+
+Sem rampa de ganho; ganho de álbum por usar; parser ReplayGain limitado a ID3v2 TXXX (MP3) e
+Vorbis comment (FLAC); sem limiter dinâmico true-peak; validação em dispositivo/Android Auto
+continua pendente.

@@ -10,6 +10,23 @@ enum class LoudnessMode { OFF, REPLAYGAIN, MEASURED }
 enum class GainSource { MEASURED, REPLAYGAIN, NEUTRAL, FALLBACK }
 
 /**
+ * Chooses the effective mode. ReplayGain-only is a legacy/desktop mode: on a host with
+ * measured analysis it migrates to MEASURED, which prefers measured data and falls back
+ * to ReplayGain tags.
+ */
+fun migrateLoudnessMode(
+    stored: LoudnessMode?,
+    normalizeVolume: Boolean,
+    measuredSupported: Boolean,
+): LoudnessMode = when {
+    stored == LoudnessMode.REPLAYGAIN && measuredSupported -> LoudnessMode.MEASURED
+    stored != null -> stored
+    normalizeVolume && measuredSupported -> LoudnessMode.MEASURED
+    normalizeVolume -> LoudnessMode.REPLAYGAIN
+    else -> LoudnessMode.OFF
+}
+
+/**
  * Loudness policy settings. [albumMode] is carried for future album-gain support;
  * the functions in this file currently operate on the supplied track-level values.
  *

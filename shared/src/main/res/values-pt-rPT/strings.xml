@@ -657,12 +657,13 @@
     <string name="equalizer_android_auto">Android Auto</string>
     <string name="equalizer_targets_help">Configura definições de equalizador separadas para este dispositivo e o Android Auto.</string>
     <string name="volume_normalization">Normalização de volume</string>
-    <string name="volume_normalization_help">Usa análise de loudness local medida ou etiquetas ReplayGain neste dispositivo. Não é sincronizado.</string>
+    <string name="volume_normalization_help">Normaliza automaticamente: etiquetas ReplayGain quando disponíveis, loudness medida a pedido para faixas em streaming/cache. Sem análise manual. Não é sincronizado.</string>
     <string name="volume_normalization_off">Desligada</string>
     <string name="volume_normalization_replaygain">Tags ReplayGain</string>
-    <string name="volume_normalization_measured">Loudness medida</string>
-    <string name="volume_normalization_mode_help">A loudness medida analisa ficheiros locais para atingir um alvo LUFS e recorre às etiquetas ReplayGain quando não há medição. As tags ReplayGain usam apenas os valores já presentes.</string>
+    <string name="volume_normalization_measured">Automático (recomendado)</string>
+    <string name="volume_normalization_mode_help">O modo automático usa etiquetas ReplayGain quando presentes e mede o ficheiro completo em cache em segundo plano quando necessário. Não é necessária uma tarefa para toda a biblioteca.</string>
     <string name="volume_normalization_android_only">A loudness medida está disponível apenas no Android.</string>
+    <string name="loudness_auto_help">A normalização é executada automaticamente durante a reprodução; não é necessária nenhuma tarefa de análise.</string>
     <string name="volume_target_lufs">Loudness alvo</string>
     <string name="volume_target_lufs_value">%1$s LUFS</string>
     <string name="volume_target_lufs_help">Alvo de loudness integrada usado pela normalização medida.</string>

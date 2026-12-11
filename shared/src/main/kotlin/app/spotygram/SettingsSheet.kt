@@ -112,10 +112,9 @@ fun SettingsSheet(
     val loudnessMode by app.loudnessMode.collectAsStateWithLifecycle()
     val loudnessTargetLufs by app.loudnessTargetLufs.collectAsStateWithLifecycle()
     val loudnessCeilingDbtp by app.loudnessCeilingDbtp.collectAsStateWithLifecycle()
-    val loudnessJob by app.loudnessJob.collectAsStateWithLifecycle()
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
     val crossfadeSupported = !app.platform.isDesktop
-    val measuredLoudnessSupported = !app.platform.isDesktop
+    val measuredLoudnessSupported = app.platform.supportsLoudnessAnalysis
     var editingResume by rememberSaveable { mutableStateOf(false) }
     var editingSyncKey by rememberSaveable { mutableStateOf(false) }
     var repairSync by rememberSaveable { mutableStateOf(false) }
@@ -201,6 +200,12 @@ fun SettingsSheet(
                     modifier = Modifier.clickable { loudnessModeDialog = true },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
+                Text(
+                    tr(R.string.loudness_auto_help),
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (measuredLoudnessSupported && loudnessMode == LoudnessMode.MEASURED) {
                     ListItem(
                         headlineContent = { Text(tr(R.string.volume_target_lufs)) },
@@ -262,105 +267,6 @@ fun SettingsSheet(
                         },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
-                if (measuredLoudnessSupported) {
-                    val counts by
-                        produceState<Map<LoudnessStatus, Int>?>(
-                            null,
-                            loudnessJob is LoudnessJobState.Running,
-                        ) {
-                            value =
-                                withContext(Dispatchers.IO) {
-                                    runCatching { app.library.loudnessCounts() }.getOrNull()
-                                }
-                        }
-                    val running = loudnessJob as? LoudnessJobState.Running
-                    ListItem(
-                        headlineContent = { Text(tr(R.string.loudness_analyze)) },
-                        supportingContent = {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    when (val state = loudnessJob) {
-                                        LoudnessJobState.Idle ->
-                                            tr(R.string.loudness_analyze_not_measured)
-                                        is LoudnessJobState.Running ->
-                                            if (state.currentTitle.isBlank())
-                                                tr(
-                                                    R.string.loudness_analyze_running,
-                                                    state.done,
-                                                    state.total,
-                                                )
-                                            else
-                                                tr(
-                                                    R.string.loudness_job_analyzing,
-                                                    state.currentTitle,
-                                                    state.done,
-                                                    state.total,
-                                                )
-                                        is LoudnessJobState.Done ->
-                                            tr(
-                                                R.string.loudness_job_done_counts,
-                                                state.analyzed,
-                                                state.failed,
-                                            )
-                                        is LoudnessJobState.Failed ->
-                                            tr(
-                                                R.string.loudness_analyze_failed,
-                                                state.message,
-                                            )
-                                    }
-                                )
-                                counts?.let { values ->
-                                    Text(
-                                        tr(
-                                            R.string.loudness_analyze_counts,
-                                            values[LoudnessStatus.READY] ?: 0,
-                                            values[LoudnessStatus.UNSUPPORTED] ?: 0,
-                                            values[LoudnessStatus.PENDING] ?: 0,
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        },
-                        leadingContent = { Icon(Icons.Rounded.Analytics, null) },
-                        trailingContent = {
-                            IconButton(
-                                onClick = {
-                                    if (running != null) app.cancelLoudnessJob()
-                                    else app.startLoudnessJob()
-                                }
-                            ) {
-                                Icon(
-                                    if (running != null) Icons.Rounded.Stop
-                                    else Icons.Rounded.PlayArrow,
-                                    tr(
-                                        if (running != null) R.string.loudness_job_cancel
-                                        else R.string.loudness_analyze_start
-                                    ),
-                                )
-                            }
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    if (running != null) {
-                        LinearProgressIndicator(
-                            progress = {
-                                if (running.total > 0)
-                                    (running.done.toFloat() / running.total).coerceIn(0f, 1f)
-                                else 0f
-                            },
-                            modifier =
-                                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        )
-                    }
-                    Text(
-                        tr(R.string.loudness_analyze_help),
-                        Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
             item(key = "health") {
                 val unavailable =
@@ -1490,14 +1396,19 @@ fun SettingsSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     val options =
-                        mutableListOf(
-                            LoudnessMode.OFF to R.string.volume_normalization_off,
-                            LoudnessMode.REPLAYGAIN to
-                                R.string.volume_normalization_replaygain,
-                        )
-                    if (measuredLoudnessSupported)
-                        options +=
-                            LoudnessMode.MEASURED to R.string.volume_normalization_measured
+                        buildList {
+                            if (measuredLoudnessSupported)
+                                add(
+                                    LoudnessMode.MEASURED to
+                                        R.string.volume_normalization_measured
+                                )
+                            add(LoudnessMode.OFF to R.string.volume_normalization_off)
+                            if (!measuredLoudnessSupported)
+                                add(
+                                    LoudnessMode.REPLAYGAIN to
+                                        R.string.volume_normalization_replaygain
+                                )
+                        }
                     options.forEach { (mode, label) ->
                         val selected = mode == loudnessMode
                         TextButton(
@@ -1860,7 +1771,9 @@ private fun formatPreamp(value: Float): String {
 private fun loudnessModeLabel(mode: LoudnessMode, measuredSupported: Boolean): String =
     when (mode) {
         LoudnessMode.OFF -> tr(R.string.volume_normalization_off)
-        LoudnessMode.REPLAYGAIN -> tr(R.string.volume_normalization_replaygain)
+        LoudnessMode.REPLAYGAIN ->
+            if (measuredSupported) tr(R.string.volume_normalization_measured)
+            else tr(R.string.volume_normalization_replaygain)
         LoudnessMode.MEASURED ->
             if (measuredSupported) tr(R.string.volume_normalization_measured)
             else tr(R.string.volume_normalization_replaygain)

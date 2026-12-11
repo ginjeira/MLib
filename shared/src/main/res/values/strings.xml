@@ -652,12 +652,13 @@
     <string name="equalizer_android_auto">Android Auto</string>
     <string name="equalizer_targets_help">Configure separate equalizer settings for this device and Android Auto.</string>
     <string name="volume_normalization">Volume normalization</string>
-    <string name="volume_normalization_help">Uses local measured loudness analysis or ReplayGain tags on this device. Not synced.</string>
+    <string name="volume_normalization_help">Normalizes automatically: ReplayGain tags when available, measured loudness on demand for streamed/cached tracks. No manual analysis. Not synced.</string>
     <string name="volume_normalization_off">Off</string>
     <string name="volume_normalization_replaygain">ReplayGain tags</string>
-    <string name="volume_normalization_measured">Measured loudness</string>
-    <string name="volume_normalization_mode_help">Measured loudness analyzes local files to reach a LUFS target and falls back to ReplayGain tags when a measurement is missing. ReplayGain tags only uses tag values.</string>
+    <string name="volume_normalization_measured">Automatic (recommended)</string>
+    <string name="volume_normalization_mode_help">Automatic uses ReplayGain tags when present and measures the complete cached file in the background when needed. No library-wide task is required.</string>
     <string name="volume_normalization_android_only">Measured loudness is available on Android only.</string>
+    <string name="loudness_auto_help">Normalization runs automatically while you play; no analysis task is needed.</string>
     <string name="volume_target_lufs">Target loudness</string>
     <string name="volume_target_lufs_value">%1$s LUFS</string>
     <string name="volume_target_lufs_help">Integrated loudness target used by measured normalization.</string>
