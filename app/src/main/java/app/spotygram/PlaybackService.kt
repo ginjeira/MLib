@@ -109,9 +109,12 @@ class PlaybackService : MediaLibraryService() {
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
             ) {
-                app.setCarSession(
+                val carActive =
                     session.connectedControllers.any { isCarHostPackage(it.packageName) }
-                )
+                app.setCarSession(carActive)
+                if (carActive && app.androidAutoAutoplay.value) {
+                    app.playback?.resumeForCar()
+                }
             }
 
             override fun onDisconnected(

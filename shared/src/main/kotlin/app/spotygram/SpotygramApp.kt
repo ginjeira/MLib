@@ -108,6 +108,7 @@ class SpotygramApp(val platform: Platform) {
     }
     val carCustomEqualizer by lazy { MutableStateFlow(storedCarCustomEqualizer()) }
     val carSession = MutableStateFlow(false)
+    val androidAutoAutoplay = MutableStateFlow(prefs.getBoolean("android_auto_autoplay", false))
 
     fun setCarSession(active: Boolean) {
         if (carSession.value != active) carSession.value = active
@@ -227,6 +228,7 @@ class SpotygramApp(val platform: Platform) {
                 prefs.getString("equalizer_preset_car", null),
             )
         carCustomEqualizer.value = storedCarCustomEqualizer()
+        androidAutoAutoplay.value = prefs.getBoolean("android_auto_autoplay", false)
         normalizeVolume.value = prefs.getBoolean("normalize_volume", false)
         normalizePreampDb.value =
             prefs.getFloat("normalize_preamp_db", 0f).coerceIn(-12f, 12f)
@@ -365,6 +367,11 @@ class SpotygramApp(val platform: Platform) {
         if (value < 1) return
         playback?.savePosition()
         changeSetting("resume_minutes", value)
+    }
+
+    fun changeAndroidAutoAutoplay(value: Boolean) {
+        prefs.edit().putBoolean("android_auto_autoplay", value).apply()
+        androidAutoAutoplay.value = value
     }
 
     fun equalizerCurve(): EqualizerCurve =

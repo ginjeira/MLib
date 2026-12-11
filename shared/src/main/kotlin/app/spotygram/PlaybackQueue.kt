@@ -485,6 +485,27 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         changed()
     }
 
+    fun resumeForCar() {
+        if (!scope.isActive) return
+        scope.launch {
+            restoringJob?.join()
+            if (!scope.isActive) return@launch
+            if (ids.isEmpty() || exo.mediaItemCount == 0) return@launch
+            val resume =
+                shouldAutoResumeOnCarConnection(
+                    enabled = app.androidAutoAutoplay.value,
+                    carActive = app.carSession.value,
+                    isPlaying = exo.isPlaying,
+                    hasQueue = ids.isNotEmpty(),
+                    restoring = restoring,
+                )
+            if (!resume) return@launch
+            if (exo.playbackState == Player.STATE_ENDED) return@launch
+            if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
+            exo.play()
+        }
+    }
+
     private fun permutation(): List<Int> {
         if (mode.order == PlaybackOrder.REVERSED) return ids.indices.reversed().toList()
         val result = ids.indices.toMutableList()

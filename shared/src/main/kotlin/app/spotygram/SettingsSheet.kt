@@ -103,6 +103,7 @@ fun SettingsSheet(
     var appLock by remember { mutableStateOf(app.prefs.getBoolean("app_lock", false)) }
     val resumeLongAudio by app.resumeLongAudio.collectAsStateWithLifecycle()
     val resumeMinutes by app.resumeMinutes.collectAsStateWithLifecycle()
+    val androidAutoAutoplay by app.androidAutoAutoplay.collectAsStateWithLifecycle()
     val currentEqualizer by app.equalizerPreset.collectAsStateWithLifecycle()
     val currentCustom by app.customEqualizer.collectAsStateWithLifecycle()
     val currentCarEqualizer by app.carEqualizerPreset.collectAsStateWithLifecycle()
@@ -467,6 +468,32 @@ fun SettingsSheet(
                     modifier = Modifier.clickable { editingResume = true },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
+                HorizontalDivider(
+                    Modifier.padding(vertical = 16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                )
+            }
+            item(key = "android_auto") {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .toggleable(
+                            value = androidAutoAutoplay,
+                            role = Role.Switch,
+                            onValueChange = app::changeAndroidAutoAutoplay,
+                        )
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(tr(R.string.android_auto_autoplay))
+                        Text(
+                            tr(R.string.android_auto_autoplay_help),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    GlassSwitch(checked = androidAutoAutoplay, onCheckedChange = null)
+                }
                 HorizontalDivider(
                     Modifier.padding(vertical = 16.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
