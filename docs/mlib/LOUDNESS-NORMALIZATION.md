@@ -5,8 +5,9 @@
 **Âmbito:** normalização de loudness medida por faixa no Android, para ficheiros locais e
 para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. A Fase 1a
 acrescenta tags de álbum (ID3v2/FLAC) e modo álbum automático; a Fase 1c acrescenta o **álbum
-medido** (agregado energy-weighted + fingerprint). Não cobre limiter dinâmico, ganho medido no
-desktop, análise remota no servidor nem validação em dispositivo.
+medido** (agregado energy-weighted + fingerprint); a Fase 2 acrescenta a **rampa de ganho**
+(250 ms lineares em dB). Não cobre limiter dinâmico, ganho medido no desktop, análise remota no
+servidor nem validação em dispositivo.
 
 > **Natureza:** este documento descreve o que a 0.1.65 (não lançada) **realmente** faz,
 > mantendo o histórico da 0.1.64/0.1.60. O que não está implementado está listado explicitamente em
@@ -220,7 +221,7 @@ podem mostrar o impulso habitual do filtro.
 | `PlaybackGainResolverTest` | Medido → ReplayGain → neutro, validação de tamanho/mtime/versão. |
 | `ReplayGainReadinessTest` | Contrato de prontidão de ganho no crossfade com o novo resolver. |
 
-Contagem local no branch da 0.1.65 (não lançada): **52 testes de servidor + 592 de desktop, 0 falhas**. O
+Contagem local no branch da 0.1.65 (não lançada): **52 testes de servidor + 599 de desktop, 0 falhas**. O
 baseline Android (assemble/lint) corre em CI; a validação de áudio em dispositivo não é feita
 por estes testes. A lista de suites da normalização está na secção
 [10.4](#104-testes).
@@ -318,8 +319,8 @@ ganho** (path-independent) da **medição** (on-demand, só ficheiros completos)
 
 ### 10.3 Residual
 
-- **Sem rampa de ganho:** quando o fallback `pending` é substituído pela medição, ou quando o
-  ganho chega depois do handoff, o nível muda em degrau a meio da faixa; não há rampa.
+- **Rampa de ganho:** a Fase 2 (§15) substituiu o degrau por uma rampa linear de 250 ms em dB,
+  pelo que o upgrade do fallback para a medição e o ganho pós-handoff deixam de mudar em degrau.
 - **Álbum medido:** implementado na Fase 1c (agregado energy-weighted + fingerprint); residual
   de staleness de membership até ao refresh (§14.5).
 - **ReplayGain limitado:** o parser de tags continua limitado a ID3v2 TXXX (MP3) e Vorbis
@@ -396,9 +397,9 @@ normalização e default-on: Android novo liga `MEASURED`, escolha explícita/de
 
 ### 11.5 Residual (inalterado)
 
-Sem rampa de ganho; álbum medido implementado na Fase 1c (residual de staleness de membership);
-parser ReplayGain limitado a ID3v2 TXXX (MP3) e Vorbis comment (FLAC); sem limiter dinâmico
-true-peak; validação em dispositivo/Android Auto continua pendente.
+Rampa de ganho implementada na Fase 2 (§15); álbum medido implementado na Fase 1c (residual de
+staleness de membership); parser ReplayGain limitado a ID3v2 TXXX (MP3) e Vorbis comment (FLAC);
+sem limiter dinâmico true-peak; validação em dispositivo/Android Auto continua pendente.
 
 ---
 
@@ -448,7 +449,8 @@ reprodução. Não altera o medidor BS.1770, a fórmula de ganho medida nem a ca
 
 - Tags de álbum ainda só em ID3v2/FLAC; Ogg/Opus/MP4/M4A não são lidos.
 - Álbum **medido** (agregação por álbum) é tratado na Fase 1c (§14).
-- Sem rampa de ganho nem limiter dinâmico; validação em dispositivo/Android Auto pendente.
+- Rampa de ganho implementada na Fase 2 (§15); sem limiter dinâmico; validação em
+  dispositivo/Android Auto pendente.
 
 ## 13. Fase 1b — tags Ogg/Opus e MP4 (não lançada)
 
@@ -501,7 +503,8 @@ on-demand continua a ter prioridade sobre as tags.
 - MP4 com `moov` além dos 8 MiB não é lido.
 - `meta` QuickTime legacy não-full-box não é suportado.
 - Álbum **medido** é tratado na Fase 1c (§14).
-- Sem rampa de ganho nem limiter dinâmico; validação em dispositivo/Android 15 pendente.
+- Rampa de ganho implementada na Fase 2 (§15); sem limiter dinâmico; validação em
+  dispositivo/Android 15 pendente.
 
 ---
 
@@ -565,5 +568,63 @@ invalidação da memoização por `analyzedAt`/fingerprint.
   o fingerprint ficam estale até ao próximo `refreshAlbumLoudness`; o resolver não deteta a
   mudança por si.
 - `iTunNORM` continua por converter.
-- Sem rampa de ganho nem limiter dinâmico true-peak; validação em dispositivo/Android 15
-  pendente.
+- Rampa de ganho implementada na Fase 2 (§15); sem limiter dinâmico true-peak; validação em
+  dispositivo/Android 15 pendente.
+
+---
+
+## 15. Fase 2 — rampa de ganho (não lançada)
+
+A Fase 2 elimina os degraus audíveis na aplicação do ganho medido/ReplayGain. Não altera a
+fórmula de ganho, o medidor BS.1770, a cache nem a resolução: o alvo resolvido passa a ser
+alcançado por uma rampa em vez de aplicado de uma vez.
+
+### 15.1 Rampa
+
+- **Duração e passo:** rampa **linear em dB** de **250 ms** (`GAIN_RAMP_MS`), atualizada a cada
+  **20 ms** (`GAIN_RAMP_STEP_MS`). O ganho aplicado nunca ultrapassa os extremos
+  (`rampGainDb` faz clamp) e um endpoint não finito é tratado como neutro (0 dB).
+- **Helpers puros:** `GainRamp.kt` expõe `rampGainDb(startDb, targetDb, elapsedMs)` e
+  `dbToVolumeFactor(db)` (atenuação `10^(db/20)`, sem boost; positivo devolve 1,0). São testáveis
+  sem Android/engine.
+- **Cancelamento:** `AudioEffects` corre a rampa no looper do `ExoPlayer` com um `generation`
+  incremental e callbacks (`Handler.postDelayed` + `removeCallbacks`). Um novo alvo, o disable ou
+  o release incrementam a geração e removem o tick pendente, pelo que um tick antigo nunca
+  escreve depois de cancelado.
+
+### 15.2 Positivo vs negativo
+
+- **Ganho negativo (≤ 0 dB):** atenuado pelo **volume do motor** (`volumeFactor = 10^(db/20)`,
+  `dbToVolumeFactor`), sem depender do boost negativo do OEM.
+- **Ganho positivo (> 0 dB):** aplicado pelo **`LoudnessEnhancer`**
+  (`setTargetGain(db*100 mB)`); o `volumeFactor` fica em 1,0. Cada passo positivo/negativo é
+  composto sem duplicar ganho.
+- `onVolumeFactorChanged` é chamado a cada passo. `CrossfadePlayer` reaplica
+  `userVolume * crossfadeGain * volumeFactor` por motor (`applyVolumes`); `AndroidPlayer`
+  reaplica `baseVolume * volumeFactor` (`applyVolume`). O **envelope de crossfade não muda**:
+  a rampa só multiplica o fator de normalização por cima do ganho de fade existente.
+
+### 15.3 Ciclo de vida
+
+- **Reattach de sessão:** ao reattachar (mudança de `audioSessionId`, novo equalizador/enhancer),
+  a rampa é retomada a partir do **ganho já aplicado** (`appliedGainDb`) até ao alvo guardado,
+  em vez de saltar ou reiniciar de zero.
+- **Release:** `AudioEffects.release()` cancela a rampa e remove todos os callbacks do handler;
+  nenhum tick tenta escrever num efeito/sessão já libertado.
+- **Disable/neutro:** desligar o modo medido cancela a rampa, limpa o alvo, repõe
+  `volumeFactor = 1` e notifica o motor para recompor o volume.
+
+### 15.4 Testes
+
+**599 testes de desktop, 0 falhas.** `GainRampTest` (7) cobre endpoints exatos, interpolação
+linear em dB, não-overshoot, slope simétrico positivo/negativo, sanitização de `NaN`/infinito e
+`dbToVolumeFactor` (atenuação, sem boost).
+
+### 15.5 Residual
+
+- **Sem limiter dinâmico/true-peak:** mantém-se apenas o teto estático de true peak; não há
+  limiter sample-accurate.
+- **Boost positivo depende do OEM:** o ganho positivo usa o `LoudnessEnhancer` do dispositivo;
+  um OEM sem boost fiável degrada o ganho positivo (o negativo continua pelo volume).
+- **Validação em dispositivo pendente:** falta validar a rampa, o boost OEM, Bluetooth e Android
+  Auto/Android 15 em hardware real.

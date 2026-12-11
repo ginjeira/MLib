@@ -74,6 +74,8 @@ class CrossfadePlayer(
         }
 
     init {
+        effectsA.onVolumeFactorChanged = { applyVolumes() }
+        effectsB.onVolumeFactorChanged = { applyVolumes() }
         applyEngineRepeat()
         applyVolumes()
     }

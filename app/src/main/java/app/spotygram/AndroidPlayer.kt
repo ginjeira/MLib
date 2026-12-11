@@ -22,6 +22,7 @@ class AndroidPlayer(
     private var baseVolume = runCatching { native.volume }.getOrDefault(1f).coerceIn(0f, 1f)
 
     init {
+        effects?.onVolumeFactorChanged = { applyVolume() }
         crossfadePlayer?.setHandoffListener { item ->
             listeners.keys.toList().forEach { listener ->
                 runCatching { listener.onCrossfadeHandoff(item?.shared()) }

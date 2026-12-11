@@ -2,10 +2,11 @@ package app.spotygram
 
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.media3.exoplayer.ExoPlayer
-import kotlin.math.pow
-import kotlin.math.roundToInt
 import androidx.media3.common.Player as NativePlayer
 
 /**
@@ -29,11 +30,20 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
     // by the engine volume so attenuation does not depend on OEM negative-boost support.
     private var measuredEnabled = false
     private var measuredGainDb: Float? = null
-    private var appliedMeasuredMb: Int? = null
-    private var appliedMeasuredEnabled = false
+    // Measured gain is ramped instead of stepped. targetGainDb is the destination (null means
+    // neutral/clear) and appliedGainDb is the value currently reflected in the effects.
+    private var targetGainDb: Float? = null
+    @Volatile private var appliedGainDb: Float = 0f
+    private var rampGeneration = 0
+    private var rampStartDb = 0f
+    private var rampTargetDb = 0f
+    private var rampStartedAtMs = 0L
+    private var rampTick: Runnable? = null
+    private val handler = Handler(exo.applicationLooper)
     @Volatile var volumeFactor: Float = 1f
         private set
-    private var released = false
+    var onVolumeFactorChanged: (() -> Unit)? = null
+    @Volatile private var released = false
     private val sessionListener =
         object : NativePlayer.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -111,10 +121,20 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
     /** Enables the measured/ReplayGain path; disabling restores unity engine volume. */
     fun setGainEnabled(enabled: Boolean) {
         if (released) return
+        runOnAudioLooper { setGainEnabledOnLooper(enabled) }
+    }
+
+    private fun setGainEnabledOnLooper(enabled: Boolean) {
+        if (released) return
         measuredEnabled = enabled
         if (!enabled) {
+            cancelGainRamp()
+            measuredGainDb = null
+            targetGainDb = null
+            appliedGainDb = 0f
             volumeFactor = 1f
             disableMeasuredLoudness()
+            onVolumeFactorChanged?.invoke()
             Log.d(TAG, "[$label] measured gain off session=${sessionOf()}")
             return
         }
@@ -123,23 +143,28 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
     }
 
     /**
-     * Stores the final policy gain (preamp and ceiling already applied). Positive gain is
-     * boosted with the enhancer; negative gain attenuates through the engine volume factor.
+     * Stores the final policy gain (preamp and ceiling already applied) and ramps to it.
+     * Positive gain is boosted with the enhancer; negative gain attenuates through the engine
+     * volume factor. A null target means neutral/clear.
      */
     fun setTrackGain(gainDb: Float?) {
         if (released) return
+        val sanitized = if (gainDb != null && gainDb.isFinite()) gainDb else 0f
+        runOnAudioLooper { setTrackGainOnLooper(sanitized) }
+    }
+
+    private fun setTrackGainOnLooper(gainDb: Float) {
+        if (released) return
         measuredGainDb = gainDb
+        targetGainDb = gainDb
         Log.d(
             TAG,
             "[$label] measured track gain=$gainDb enabled=$measuredEnabled " +
                 "session=${sessionOf()}"
         )
-        if (!measuredEnabled) {
-            volumeFactor = 1f
-            disableMeasuredLoudness()
-            return
-        }
-        applyMeasuredGain()
+        // Keep the target so enabling later can apply it, but the disabled policy stays neutral.
+        if (!measuredEnabled) return
+        startGainRamp(gainDb)
     }
 
     private fun attachEqualizer() {
@@ -189,9 +214,13 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
     private fun releaseEqualizer() {
         val current = equalizer ?: return
         equalizer = null
+        // Cancel smoothing before the effect/session goes away, then resume afterwards so a
+        // curve or session change can never freeze the gain mid-ramp.
+        cancelGainRamp()
         runCatching { current.setEnabled(false) }
         runCatching { current.release() }
         Log.d(TAG, "[$label] equalizer released session=${sessionOf()}")
+        resumeGainRampIfNeeded()
     }
 
     private fun attachLoudness() {
@@ -201,11 +230,12 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
         applyLoudness()
     }
 
-    /** Legacy normalization always wanted an enhancer; measured mode only for positive gain. */
+    /** Legacy normalization always wanted an enhancer; measured mode only while gain is positive. */
     private fun loudnessNeeded(): Boolean =
         if (measuredEnabled) {
-            val gain = measuredGainDb
-            gain != null && gain.isFinite() && gain > GAIN_EPS_DB
+            // A ramp can still be boosting while the destination is already negative, so keep
+            // the enhancer until both the target and the applied value are neutral.
+            maxOf(appliedGainDb, targetGainDb ?: 0f) > GAIN_EPS_DB
         } else {
             normalizationEnabled
         }
@@ -221,8 +251,6 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
                 .getOrNull() ?: return null
         loudness = created
         appliedLoudness = null
-        appliedMeasuredMb = null
-        appliedMeasuredEnabled = false
         Log.d(TAG, "[$label] loudness attached session=$session")
         return created
     }
@@ -232,66 +260,117 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
     }
 
     /**
-     * Applies a final measured target. Positive gain is boosted by the enhancer; negative gain
-     * is attenuation through [volumeFactor], so it does not rely on OEM negative-mB support.
+     * Starts (or resumes) the ramp towards the stored target. Called when the measured path is
+     * enabled, when the audio session reattaches and when the target changes.
      */
     private fun applyMeasuredGain() {
         if (released) return
-        val gain = measuredGainDb
-        when {
-            !measuredEnabled || gain == null || !gain.isFinite() -> {
-                volumeFactor = 1f
-                disableMeasuredLoudness()
+        if (!measuredEnabled) {
+            cancelGainRamp()
+            appliedGainDb = 0f
+            volumeFactor = 1f
+            disableMeasuredLoudness()
+            onVolumeFactorChanged?.invoke()
+            return
+        }
+        startGainRamp(targetGainDb ?: measuredGainDb ?: 0f)
+    }
+
+    /** Starts a smooth dB ramp from [appliedGainDb] to [targetDb] on the audio looper. */
+    private fun startGainRamp(targetDb: Float) {
+        if (released) return
+        val target = if (targetDb.isFinite()) targetDb else 0f
+        targetGainDb = target
+        rampGeneration++
+        val generation = rampGeneration
+        rampTick?.let { handler.removeCallbacks(it) }
+        rampTick = null
+        rampStartDb = appliedGainDb
+        rampTargetDb = target
+        rampStartedAtMs = SystemClock.uptimeMillis()
+        // Positive gain needs the enhancer; create it before the ramp so every step can boost.
+        if (target > GAIN_EPS_DB) ensureLoudness()
+        // Reflect the starting value immediately, especially after a fresh enhancer attach.
+        applyGainValue(rampStartDb)
+        if (rampStartDb == target) return
+        scheduleRampTick(generation, GAIN_RAMP_STEP_MS.toLong())
+    }
+
+    private fun scheduleRampTick(generation: Int, delayMs: Long) {
+        val tick =
+            object : Runnable {
+                override fun run() {
+                    if (released || generation != rampGeneration) return
+                    rampTick = null
+                    val elapsed = (SystemClock.uptimeMillis() - rampStartedAtMs).coerceAtLeast(0L)
+                    applyGainValue(rampGainDb(rampStartDb, rampTargetDb, elapsed))
+                    val total = GAIN_RAMP_MS.toLong()
+                    if (elapsed < total) {
+                        scheduleRampTick(
+                            generation,
+                            (total - elapsed).coerceAtMost(GAIN_RAMP_STEP_MS.toLong()),
+                        )
+                    }
+                }
             }
-            gain > GAIN_EPS_DB -> {
-                volumeFactor = 1f
-                val effect = ensureLoudness() ?: return
-                val millibels = (gain * 100f).roundToInt()
-                if (appliedMeasuredMb == millibels && appliedMeasuredEnabled) return
-                val session = sessionOf()
+        rampTick = tick
+        handler.postDelayed(tick, delayMs)
+    }
+
+    private fun cancelGainRamp() {
+        rampGeneration++
+        rampTick?.let { handler.removeCallbacks(it) }
+        rampTick = null
+    }
+
+    private fun resumeGainRampIfNeeded() {
+        if (released || !measuredEnabled) return
+        val target = targetGainDb ?: return
+        if (target != appliedGainDb) startGainRamp(target)
+    }
+
+    private fun runOnAudioLooper(block: () -> Unit) {
+        if (Looper.myLooper() == handler.looper) {
+            block()
+        } else {
+            handler.post { if (!released) block() }
+        }
+    }
+
+    /**
+     * Publishes one ramp step: attenuation through [volumeFactor], boost through the enhancer.
+     * The callback lets the crossfade composite re-compose each engine's volume.
+     */
+    private fun applyGainValue(db: Float) {
+        if (released) return
+        appliedGainDb = db
+        volumeFactor = dbToVolumeFactor(db.coerceAtMost(0f))
+        val positive = db.coerceAtLeast(0f)
+        val effect = loudness
+        if (effect != null) {
+            val millibels = (positive * 100f).toInt()
+            if (millibels > 0) {
                 runCatching {
                         effect.setTargetGain(millibels)
                         effect.setEnabled(true)
-                    }
-                    .onSuccess {
-                        appliedMeasuredMb = millibels
-                        appliedMeasuredEnabled = true
-                        Log.d(
-                            TAG,
-                            "[$label] measured gain target=${millibels}mB " +
-                                "volumeFactor=$volumeFactor applied session=$session"
-                        )
                     }
                     .onFailure {
                         Log.w(
                             TAG,
                             "[$label] measured gain target=${millibels}mB failed " +
-                                "session=$session applied=${appliedMeasuredMb}",
+                                "session=${sessionOf()}",
                             it,
                         )
                     }
-            }
-            gain <= -GAIN_EPS_DB -> {
-                volumeFactor = 10.0.pow(gain.toDouble() / 20.0).toFloat()
-                disableMeasuredLoudness()
-                Log.d(
-                    TAG,
-                    "[$label] measured attenuation gain=$gain " +
-                        "volumeFactor=$volumeFactor session=${sessionOf()}"
-                )
-            }
-            else -> {
-                volumeFactor = 1f
-                disableMeasuredLoudness()
-                Log.d(TAG, "[$label] measured gain neutral gain=$gain")
+            } else {
+                runCatching { effect.setEnabled(false) }
             }
         }
+        onVolumeFactorChanged?.invoke()
     }
 
     private fun disableMeasuredLoudness() {
         runCatching { loudness?.setEnabled(false) }
-        appliedMeasuredMb = null
-        appliedMeasuredEnabled = false
     }
 
     private fun updateLoudness() {
@@ -333,8 +412,6 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
 
     private fun releaseLoudness() {
         appliedLoudness = null
-        appliedMeasuredMb = null
-        appliedMeasuredEnabled = false
         val current = loudness ?: return
         loudness = null
         runCatching { current.setEnabled(false) }
@@ -345,6 +422,8 @@ class AudioEffects(private val exo: ExoPlayer, private val label: String = "sing
     fun release() {
         if (released) return
         released = true
+        cancelGainRamp()
+        handler.removeCallbacksAndMessages(null)
         exo.removeListener(sessionListener)
         releaseEqualizer()
         releaseLoudness()
