@@ -333,15 +333,22 @@ class RadioRepository(
      * Toggles a favorite. Non-HTTPS stations are rejected unless an existing favorite is
      * being removed, so an unplayable snapshot can always be cleaned up.
      */
-    fun toggleFavorite(station: RadioStation): Boolean {
+    fun toggleFavorite(station: RadioStation): Boolean =
+        when (toggleFavoriteResult(station)) {
+            RadioFavoriteResult.ADDED -> true
+            else -> false
+        }
+
+    /** Detailed result so the UI can tell the 200 cap from a failed store commit. */
+    fun toggleFavoriteResult(station: RadioStation): RadioFavoriteResult {
         val id = station.uuid.trim()
-        if (id.isEmpty()) return false
+        if (id.isEmpty()) return RadioFavoriteResult.INVALID
         val current = store.isFavorite(id)
-        if (!current && !station.isHttpsPlayable) return false
-        val favorite = store.toggleFavorite(station)
+        if (!current && !station.isHttpsPlayable) return RadioFavoriteResult.HTTPS_ONLY
+        val result = store.toggleFavoriteResult(station)
         _favorites.value = store.favorites()
-        if (favorite) indexStations(listOf(station))
-        return favorite
+        if (result == RadioFavoriteResult.ADDED) indexStations(listOf(station))
+        return result
     }
 
     private fun cachedStation(uuid: String): RadioStation? {

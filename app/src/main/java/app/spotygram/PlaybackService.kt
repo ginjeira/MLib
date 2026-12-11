@@ -79,8 +79,7 @@ class PlaybackService : MediaLibraryService() {
 
         private const val MAX_PAGE = 10_000
         private const val MAX_PAGE_SIZE = 200
-        private const val MAX_ITEM_ARTWORK_BYTES = 512 * 1024
-        private const val MAX_RESPONSE_ARTWORK_BYTES = 768 * 1024
+        private const val MAX_ITEM_ARTWORK_BYTES = AutoLibrary.ITEM_ARTWORK_LIMIT
         private const val MAX_ARTWORK_URI_CHARS = 4 * 1024
     }
 
@@ -189,9 +188,10 @@ class PlaybackService : MediaLibraryService() {
                             AutoRecommendations.LIMIT,
                             if (pageSize > 0) pageSize else AutoRecommendations.LIMIT,
                         )
+                    val artworkBudget = AutoLibrary.ArtworkBudget()
                     val suggested =
                         app.recommendations(limit)
-                            .mapNotNull(::recommendationMediaItem)
+                            .mapNotNull { recommendationMediaItem(it, artworkBudget) }
                     return Futures.immediateFuture(
                         LibraryResult.ofItemList(ImmutableList.copyOf(suggested), params)
                     )
@@ -357,7 +357,15 @@ class PlaybackService : MediaLibraryService() {
                             item.mediaId.startsWith(AutoLibrary.RADIO_PREFIX) ->
                                 listOfNotNull(radioMediaItemForId(item.mediaId))
                             item.isExternalStreamItem() -> listOf(item.asExternalStreamItem())
-                            else -> listOfNotNull(playableMediaItem(item))
+                            else -> {
+                                // Play-all may add a playable collection node directly.
+                                val collection = collectionTracks(item)
+                                if (collection.isNotEmpty()) {
+                                    collection.map(::trackMediaItem)
+                                } else {
+                                    listOfNotNull(playableMediaItem(item))
+                                }
+                            }
                         }
                     }
                 )
@@ -583,6 +591,18 @@ class PlaybackService : MediaLibraryService() {
             MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
         )
 
+    /**
+     * Returning an empty list here would be applied with Player.setMediaItems() and would stop
+     * playback. A failed future instead surfaces SessionError.ERROR_NOT_SUPPORTED to the
+     * controller (Media3 1.8.0 MediaSessionStub maps failures to a recoverable SessionResult)
+     * and never touches the current player queue.
+     */
+    private fun unavailableSetMediaItems():
+        ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
+        Futures.immediateFailedFuture<MediaSession.MediaItemsWithStartPosition>(
+            UnsupportedOperationException("No playable media items for this request")
+        )
+
     private fun isRadioCollectionId(id: String): Boolean =
         id == AutoLibrary.RADIO_FAVORITES || id == AutoLibrary.RADIO_RECENTS
 
@@ -614,7 +634,10 @@ class PlaybackService : MediaLibraryService() {
      * Builds a playable, non-browsable recommendation leaf. Playlists stay playable so the
      * car starts them; only their expansion in onSetMediaItems/onAddMediaItems exposes tracks.
      */
-    private fun recommendationMediaItem(item: RecommendationItem): androidx.media3.common.MediaItem? {
+    private fun recommendationMediaItem(
+        item: RecommendationItem,
+        artworkBudget: AutoLibrary.ArtworkBudget,
+    ): androidx.media3.common.MediaItem? {
         val node = AutoRecommendations.node(item) ?: return null
         val subtitle = node.artist.takeIf { it.isNotBlank() }
         val metadata =
@@ -631,11 +654,12 @@ class PlaybackService : MediaLibraryService() {
                         else -> MediaMetadata.MEDIA_TYPE_MUSIC
                     }
                 )
-        val artworkUri = safeArtworkUri(node.artworkUrl)
+        val artworkUri = safeRecommendationArtworkUri(node.artworkUrl)
         when {
             artworkUri != null -> metadata.setArtworkUri(artworkUri)
-            node.artworkData != null && node.artworkData.size <= MAX_ITEM_ARTWORK_BYTES ->
-                metadata.setArtworkData(node.artworkData)
+            else -> artworkBudget.take(node.artworkData)?.let { data ->
+                metadata.setArtworkData(data)
+            }
         }
         return androidx.media3.common.MediaItem.Builder()
             .setMediaId(node.id)
@@ -667,11 +691,21 @@ class PlaybackService : MediaLibraryService() {
         mediaId: String,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         val tracks = AutoRecommendations.playlistTracks(mediaId, app.library.state.value)
-        if (tracks.isEmpty()) return emptySetMediaItems()
+        // An empty expansion must not clear the current queue. A failed future is reported
+        // to the controller as a recoverable SessionError and leaves playback untouched.
+        if (tracks.isEmpty()) return unavailableSetMediaItems()
         // A recommendation is an explicit normal-order playlist start. The queue owns the
-        // persisted playback mode; force this start ordered and clear the engine shuffle flag.
+        // persisted mode, so this start is transient: it does not overwrite the user's saved
+        // shuffle preference, and repeat is forced off so REPEAT_MODE_ONE cannot loop track 0.
+        val mode = recommendationStartMode()
         session.player.shuffleModeEnabled = false
-        queue.start(tracks, 0, PlaybackOrder.ORDERED)
+        queue.start(
+            tracks,
+            0,
+            order = mode.order,
+            repeat = mode.repeat,
+            persistMode = false,
+        )
         val items = tracks.map(::trackMediaItem)
         return Futures.immediateFuture(
             MediaSession.MediaItemsWithStartPosition(items, 0, 0L)
@@ -685,16 +719,16 @@ class PlaybackService : MediaLibraryService() {
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         // A collection id is a folder, not a playable timeline. Only station leaves play.
         val selectedId = mediaItems.getOrNull(startIndex)?.mediaId
-        if (selectedId == null || isRadioCollectionId(selectedId)) return emptySetMediaItems()
+        if (selectedId == null || isRadioCollectionId(selectedId)) return unavailableSetMediaItems()
         val expanded = mutableListOf<androidx.media3.common.MediaItem>()
         for (item in mediaItems) {
             if (item.mediaId.startsWith(AutoLibrary.RADIO_PREFIX)) {
                 radioMediaItemForId(item.mediaId)?.let(expanded::add)
             }
         }
-        if (expanded.isEmpty()) return emptySetMediaItems()
+        if (expanded.isEmpty()) return unavailableSetMediaItems()
         val selected = expanded.indexOfFirst { it.mediaId == selectedId }
-        if (selected < 0) return emptySetMediaItems()
+        if (selected < 0) return unavailableSetMediaItems()
         val position = if (startPositionMs >= 0) startPositionMs else 0
         val station =
             selectedId
@@ -782,11 +816,9 @@ class PlaybackService : MediaLibraryService() {
         val safeSize = pageSize.coerceIn(1, MAX_PAGE_SIZE)
         val start = (safePage.toLong() * safeSize).coerceAtMost(nodes.size.toLong()).toInt()
         val end = (start.toLong() + safeSize).coerceAtMost(nodes.size.toLong()).toInt()
-        var artworkBudget = MAX_RESPONSE_ARTWORK_BYTES
+        val artworkBudget = AutoLibrary.ArtworkBudget()
         return nodes.subList(start, end).map { node ->
-            val data = node.artworkData?.takeIf { it.size <= minOf(MAX_ITEM_ARTWORK_BYTES, artworkBudget) }
-            if (data != null) artworkBudget -= data.size
-            toMediaItem(node, data)
+            toMediaItem(node, artworkBudget.take(node.artworkData))
         }
     }
 
@@ -800,6 +832,24 @@ class PlaybackService : MediaLibraryService() {
             else -> null
         }
 
+    /** Recommendation artwork is stricter: HTTPS only (data URIs are handled separately). */
+    private fun safeRecommendationArtworkUri(url: String): Uri? =
+        when {
+            url.startsWith("https://", ignoreCase = true) ->
+                url.takeIf { it.length <= MAX_ARTWORK_URI_CHARS }?.let(Uri::parse)
+            else -> null
+        }
+
+    private fun mediaKind(node: AutoNode): Int? =
+        when (node.mediaKind()) {
+            AutoMediaKind.TRACK -> MediaMetadata.MEDIA_TYPE_MUSIC
+            AutoMediaKind.PLAYLIST -> MediaMetadata.MEDIA_TYPE_PLAYLIST
+            AutoMediaKind.ALBUM -> MediaMetadata.MEDIA_TYPE_ALBUM
+            AutoMediaKind.ARTIST -> MediaMetadata.MEDIA_TYPE_ARTIST
+            AutoMediaKind.RADIO -> MediaMetadata.MEDIA_TYPE_RADIO_STATION
+            AutoMediaKind.FOLDER -> null
+        }
+
     private fun toMediaItem(
         node: AutoNode,
         artworkData: ByteArray? = node.artworkData,
@@ -809,8 +859,11 @@ class PlaybackService : MediaLibraryService() {
                 .setTitle(node.title)
                 .setArtist(node.artist.takeIf { it.isNotBlank() })
                 .setAlbumTitle(node.album.takeIf { it.isNotBlank() })
+                // Playable collection nodes stay browsable but also advertise playability so
+                // the host can offer play-all. Plain folders remain browse-only.
                 .setIsBrowsable(!node.playable)
-                .setIsPlayable(node.playable)
+                .setIsPlayable(node.isPlayableNode())
+        mediaKind(node)?.let { type -> metadata.setMediaType(type) }
         val artworkUri = safeArtworkUri(node.artworkUrl)
         when {
             artworkUri != null -> metadata.setArtworkUri(artworkUri)

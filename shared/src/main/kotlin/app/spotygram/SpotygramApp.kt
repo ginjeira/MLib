@@ -164,7 +164,10 @@ class SpotygramApp(val platform: Platform) {
     val recommendationEngine by lazy {
         RecommendationEngine(
             listOf(
-                MyPlaylistsSource { library.state.value.playlists },
+                MyPlaylistsSource(
+                    { library.state.value.playlists },
+                    { id -> library.state.value.byId[id] },
+                ),
                 FavoriteRadiosSource { radio.favorites.value },
             )
         )

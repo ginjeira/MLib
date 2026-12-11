@@ -318,6 +318,54 @@ class AutoLibraryTest {
     }
 
     @Test
+    fun collectionNodesAdvertisePlayableAlbumAndPlaylistKinds() {
+        val state =
+            library(
+                tracks = listOf(track("1", artist = "Daft Punk")),
+                playlists = listOf(Playlist(id = 7, name = "Road trip", tracks = listOf("1"))),
+                albums =
+                    listOf(
+                        Album(
+                            id = "a",
+                            title = "Discovery",
+                            artist = "Daft Punk",
+                            tracks = listOf("1"),
+                            createdAt = 1,
+                            updatedAt = 2,
+                        )
+                    ),
+            )
+        val playlist = AutoLibrary.children(AutoLibrary.PLAYLISTS, state, labels).single()
+        val album = AutoLibrary.children(AutoLibrary.ALBUMS, state, labels).single()
+        val track = AutoLibrary.children(AutoLibrary.ALL_TRACKS, state, labels).single()
+        val folder = AutoLibrary.item(AutoLibrary.PLAYLISTS, state, labels)!!
+
+        assertTrue(playlist.isPlayableNode())
+        assertEquals(AutoMediaKind.PLAYLIST, playlist.mediaKind())
+        assertTrue(album.isPlayableNode())
+        assertEquals(AutoMediaKind.ALBUM, album.mediaKind())
+        assertTrue(track.isPlayableNode())
+        assertEquals(AutoMediaKind.TRACK, track.mediaKind())
+        assertFalse(folder.isPlayableNode())
+        assertEquals(AutoMediaKind.FOLDER, folder.mediaKind())
+    }
+
+    @Test
+    fun artworkBudgetCapsPerItemAndWholePage() {
+        val budget = AutoLibrary.ArtworkBudget()
+        assertNull(budget.take(ByteArray(AutoLibrary.ITEM_ARTWORK_LIMIT + 1)))
+
+        val chunk = ByteArray(100 * 1024)
+        var embedded = 0
+        repeat(10) {
+            if (budget.take(chunk) != null) embedded++
+        }
+
+        assertEquals(7, embedded)
+        assertEquals(AutoLibrary.RESPONSE_ARTWORK_LIMIT - 700 * 1024, budget.remainingBytes)
+    }
+
+    @Test
     fun albumAndPlaylistArtworkFallBackToTrackArt() {
         val artwork = "data:image/jpeg;base64,QQ=="
         val state =

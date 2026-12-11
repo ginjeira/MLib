@@ -84,6 +84,11 @@ enum class RadioTab {
     SEARCH,
 }
 
+private data class FavoriteFailure(
+    val station: RadioStation,
+    val result: RadioFavoriteResult,
+)
+
 @Composable
 fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
     val favorites by app.radio.favorites.collectAsStateWithLifecycle()
@@ -102,7 +107,7 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
     var topFailed by remember { mutableStateOf(false) }
     var topAttempt by remember { mutableIntStateOf(0) }
     var playFailure by remember { mutableStateOf<RadioStation?>(null) }
-    var favoriteFailure by remember { mutableStateOf<RadioStation?>(null) }
+    var favoriteFailure by remember { mutableStateOf<FavoriteFailure?>(null) }
     var showFilters by remember { mutableStateOf(false) }
     val hasQuery = query.isNotBlank()
     val focusRequester = remember { FocusRequester() }
@@ -241,9 +246,14 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
     }
 
     fun toggleFavorite(station: RadioStation) {
-        val wasFavorite = favoritesById.containsKey(station.uuid)
-        val favorite = app.radio.toggleFavorite(station)
-        favoriteFailure = if (!wasFavorite && !favorite) station else null
+        val result = app.radio.toggleFavoriteResult(station)
+        favoriteFailure =
+            when (result) {
+                RadioFavoriteResult.ADDED,
+                RadioFavoriteResult.REMOVED,
+                RadioFavoriteResult.INVALID -> null
+                else -> FavoriteFailure(station, result)
+            }
     }
 
     fun applyFilters(filters: RadioFilters) {
@@ -291,19 +301,23 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                 )
             }
         }
-        favoriteFailure?.let {
+        favoriteFailure?.let { failure ->
             item(key = "favoriteFailure") {
+                val title =
+                    when (failure.result) {
+                        RadioFavoriteResult.LIMIT -> R.string.radio_favorite_limit
+                        RadioFavoriteResult.HTTPS_ONLY -> R.string.radio_https_only
+                        else -> R.string.radio_favorite_failed
+                    }
+                val help =
+                    when (failure.result) {
+                        RadioFavoriteResult.LIMIT -> R.string.radio_favorite_limit_help
+                        RadioFavoriteResult.HTTPS_ONLY -> R.string.radio_https_only_help
+                        else -> R.string.radio_favorite_failed_help
+                    }
                 RadioNotice(
-                    title =
-                        tr(
-                            if (it.isHttpsPlayable) R.string.radio_favorite_limit
-                            else R.string.radio_https_only
-                        ),
-                    help =
-                        tr(
-                            if (it.isHttpsPlayable) R.string.radio_favorite_limit_help
-                            else R.string.radio_https_only_help
-                        ),
+                    title = tr(title),
+                    help = tr(help),
                     onDismiss = { favoriteFailure = null },
                 )
             }

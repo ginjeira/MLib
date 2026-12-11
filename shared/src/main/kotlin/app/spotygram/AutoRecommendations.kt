@@ -37,17 +37,18 @@ object AutoRecommendations {
         return library.playlists.firstOrNull { it.id == id }
     }
 
-    /** Stored playlist order, skipping track ids that no longer exist in the library. */
+    /** Stored playlist order, skipping track ids that no longer exist or cannot play. */
     fun playlistTracks(mediaId: String, library: LibraryState): List<Track> =
-        playlist(mediaId, library)?.tracks.orEmpty().mapNotNull(library.byId::get)
+        playableTracks(mediaId, library)
 
     fun playlistNode(mediaId: String, library: LibraryState): AutoNode? {
         val playlist = playlist(mediaId, library) ?: return null
-        val artwork = safeArtwork(playlist.coverUrl)
+        val tracks = playableTracks(mediaId, library)
+        val artwork = playlistArtwork(playlist, tracks)
         return AutoNode(
             id = mediaId,
             title = playlist.name,
-            artist = playlistTrackCount(playlist.tracks.size),
+            artist = playlistTrackCount(tracks.size),
             artworkUrl = artwork.first,
             artworkData = artwork.second,
             playable = true,
@@ -57,7 +58,13 @@ object AutoRecommendations {
     fun node(item: RecommendationItem): AutoNode? =
         when (item.kind) {
             RecommendationKind.PLAYLIST, RecommendationKind.RADIO -> {
-                val artwork = safeArtwork(item.artworkUri.orEmpty())
+                val limit =
+                    if (item.kind == RecommendationKind.PLAYLIST) {
+                        AutoLibrary.COLLECTION_ART_LIMIT
+                    } else {
+                        AutoLibrary.TRACK_ART_LIMIT
+                    }
+                val artwork = safeArtwork(item.artworkUri.orEmpty(), limit)
                 AutoNode(
                     id = item.mediaId,
                     title = item.title,
@@ -70,11 +77,39 @@ object AutoRecommendations {
             else -> null
         }
 
-    private fun safeArtwork(value: String): Pair<String, ByteArray?> {
+    private fun playableTracks(mediaId: String, library: LibraryState): List<Track> =
+        playlist(mediaId, library)
+            ?.tracks.orEmpty()
+            .mapNotNull(library.byId::get)
+            .filter { it.local || it.available }
+
+    /**
+     * Recommendation artwork is limited to HTTPS/data. A blank playlist cover falls back to
+     * the first playable track's artwork, matching the normal playlist nodes.
+     */
+    private fun playlistArtwork(
+        playlist: Playlist,
+        tracks: List<Track>,
+    ): Pair<String, ByteArray?> {
+        safeArtwork(playlist.coverUrl, AutoLibrary.COLLECTION_ART_LIMIT).let {
+            if (it.first.isNotBlank() || it.second != null) return it
+        }
+        for (track in tracks) {
+            safeArtwork(track.art, AutoLibrary.COLLECTION_ART_LIMIT).let {
+                if (it.first.isNotBlank() || it.second != null) return it
+            }
+        }
+        return "" to null
+    }
+
+    private fun safeArtwork(
+        value: String,
+        dataLimit: Int,
+    ): Pair<String, ByteArray?> {
         val url = value.trim()
         return when {
             url.startsWith("data:image/", ignoreCase = true) ->
-                "" to AutoLibrary.decodeDataUri(url, AutoLibrary.TRACK_ART_LIMIT)
+                "" to AutoLibrary.decodeDataUri(url, dataLimit)
             url.startsWith("https://", ignoreCase = true) -> url to null
             else -> "" to null
         }

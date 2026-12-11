@@ -127,7 +127,9 @@ fun SpotygramUI(
     var radioTab by rememberSaveable {
         mutableIntStateOf(app.prefs.getInt("last_radio_tab", 0).takeIf { it in 0..2 } ?: 0)
     }
-    var lastRadioDestination by rememberSaveable { mutableIntStateOf(radioTab) }
+    var lastRadioDestination by remember {
+        mutableIntStateOf(app.prefs.getInt("last_radio_tab", 0).coerceIn(0, 2))
+    }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     var browse by rememberSaveable { mutableStateOf(false) }
     var metadata by rememberSaveable { mutableStateOf(false) }
@@ -250,10 +252,16 @@ fun SpotygramUI(
     }
     LaunchedEffect(section) {
         app.prefs.edit().putString("last_section", if (section == SECTION_RADIO) "RADIO" else "MUSIC").apply()
+        // Entering Radio must never reopen Settings; restore the last real radio tab.
+        if (section == SECTION_RADIO && radioTab !in 0..2) {
+            radioTab = lastRadioDestination.coerceIn(0, 2)
+        }
     }
     LaunchedEffect(radioTab) {
         if (radioTab in 0..2) lastRadioDestination = radioTab
-        app.prefs.edit().putInt("last_radio_tab", lastRadioDestination).apply()
+        app.prefs.edit()
+            .putInt("last_radio_tab", lastRadioDestination.coerceIn(0, 2))
+            .apply()
     }
     LaunchedEffect(auth.type) { if (auth.type == "authorizationStateReady") connect = false }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -363,6 +371,7 @@ fun SpotygramUI(
         if (index == SECTION_RADIO) {
             browse = false
             metadata = false
+            if (radioTab !in 0..2) radioTab = lastRadioDestination.coerceIn(0, 2)
         }
         section = index
     }
@@ -597,7 +606,7 @@ fun SpotygramUI(
         when {
             fullPlayer -> fullPlayer = false
             section == SECTION_RADIO && radioTab == 3 -> {
-                radioTab = 0
+                radioTab = lastRadioDestination.coerceIn(0, 2)
                 browse = false
                 metadata = false
             }
@@ -1104,8 +1113,8 @@ fun SpotygramUI(
                                                     else ->
                                                         Column(Modifier.fillMaxSize()) {
                                                             settingsPane(
-                                                                { radioTab = 0 },
-                                                                { radioTab = 0 },
+                                                                { radioTab = lastRadioDestination.coerceIn(0, 2) },
+                                                                { radioTab = lastRadioDestination.coerceIn(0, 2) },
                                                                 {
                                                                     metadata = true
                                                                     browse = false

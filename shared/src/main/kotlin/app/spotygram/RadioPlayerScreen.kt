@@ -214,17 +214,17 @@ internal fun RadioPlayerScreen(
 
     fun toggleFavorite() {
         val target = station ?: return
-        val wasFavorite = favorites.any { it.uuid == target.uuid }
-        if (wasFavorite) {
-            app.radio.toggleFavorite(target)
-            return
+        when (app.radio.toggleFavoriteResult(target)) {
+            RadioFavoriteResult.ADDED,
+            RadioFavoriteResult.REMOVED,
+            RadioFavoriteResult.INVALID -> Unit
+            RadioFavoriteResult.LIMIT ->
+                app.notices.tryEmit(tr(R.string.radio_favorite_limit))
+            RadioFavoriteResult.HTTPS_ONLY ->
+                app.notices.tryEmit(tr(R.string.radio_https_only))
+            RadioFavoriteResult.FAILED ->
+                app.notices.tryEmit(tr(R.string.radio_favorite_failed))
         }
-        if (!target.isHttpsPlayable) {
-            app.notices.tryEmit(tr(R.string.radio_https_only))
-            return
-        }
-        if (!app.radio.toggleFavorite(target))
-            app.notices.tryEmit(tr(R.string.radio_favorite_limit))
     }
 
     val details: @Composable () -> Unit = {

@@ -44,6 +44,13 @@ data class PlaybackMode(
         get() = order == PlaybackOrder.RANDOM
 }
 
+/**
+ * Android Auto recommendation starts are explicit normal-order playlist starts. They also
+ * force repeat off so REPEAT_MODE_ONE cannot loop the first recommended track.
+ */
+fun recommendationStartMode(): PlaybackMode =
+    PlaybackMode(order = PlaybackOrder.ORDERED, repeat = Player.REPEAT_MODE_OFF)
+
 data class QueueSnapshot(
     val ids: List<String>,
     val order: List<Int>,
@@ -93,8 +100,16 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private val progressUpdates = mutableMapOf<String, PlaybackProgress?>()
     private var observedDuration = 0L
     private lateinit var writer: Job
-    private val mode
+    /**
+     * A one-queue override that changes order/repeat without touching the saved playback
+     * preference. Android Auto recommendation starts use it so an ORDERED start does not
+     * clobber the user's persisted shuffle mode.
+     */
+    private var transientMode: PlaybackMode? = null
+    private val savedMode: PlaybackMode
         get() = app.playbackMode.value
+    private val mode: PlaybackMode
+        get() = transientMode ?: savedMode
 
     private val current
         get() = path.getOrNull(cursor) ?: -1
@@ -463,7 +478,13 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         }
     }
 
-    fun start(tracks: List<Track>, index: Int, order: PlaybackOrder = mode.order) {
+    fun start(
+        tracks: List<Track>,
+        index: Int,
+        order: PlaybackOrder = savedMode.order,
+        repeat: Int = savedMode.repeat,
+        persistMode: Boolean = true,
+    ) {
         if (app.startupError.value.isNotEmpty()) return
         if (blockedByCleanup()) return
         if (index !in tracks.indices) return
@@ -471,7 +492,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             pendingStart?.cancel()
             pendingStart = scope.launch {
                 restoringJob?.join()
-                start(tracks, index, order)
+                start(tracks, index, order, repeat, persistMode)
             }
             return
         }
@@ -481,10 +502,15 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         generation++
         restoring = false
         ids = tracks.map { it.id }
-        val updatedMode = mode.copy(order = order, repeat = normalizedRepeat(order, mode.repeat))
-        if (updatedMode != mode) {
-            app.persistPlaybackMode(updatedMode)
-            gainResolver.invalidate()
+        val desiredMode = PlaybackMode(order, normalizedRepeat(order, repeat))
+        if (persistMode) {
+            transientMode = null
+            if (desiredMode != savedMode) {
+                app.persistPlaybackMode(desiredMode)
+                gainResolver.invalidate()
+            }
+        } else {
+            transientMode = desiredMode
         }
         resetOrder(index)
         window()
@@ -1094,15 +1120,18 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     }
 
     fun setMode(
-        order: PlaybackOrder = mode.order,
-        repeat: Int = mode.repeat,
+        order: PlaybackOrder = savedMode.order,
+        repeat: Int = savedMode.repeat,
     ) {
         if (blockedByCleanup()) return
+        val previousOrder = mode.order
+        val hadTransient = transientMode != null
         val updated = PlaybackMode(order, normalizedRepeat(order, repeat))
-        if (updated == mode) return
+        if (updated == savedMode && !hadTransient) return
         cancelCrossfadeTransition()
         val selected = current
-        val reshuffle = mode.order != order
+        val reshuffle = previousOrder != updated.order
+        transientMode = null
         app.persistPlaybackMode(updated)
         if (reshuffle) resetOrder(selected)
         window(preserve = true)

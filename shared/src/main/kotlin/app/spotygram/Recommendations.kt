@@ -144,6 +144,7 @@ class RecommendationEngine(
 
 class MyPlaylistsSource(
     private val provider: () -> List<Playlist>,
+    private val trackProvider: (String) -> Track? = { null },
 ) : RecommendationSource {
     override val category: RecommendationCategory = RecommendationCategory.MY_PLAYLISTS
 
@@ -157,7 +158,11 @@ class MyPlaylistsSource(
         return playlists
             .asSequence()
             .mapIndexedNotNull { index, playlist ->
-                if (playlist.tracks.isEmpty()) {
+                val playableTracks =
+                    playlist.tracks
+                        .mapNotNull(trackProvider)
+                        .filter { it.local || it.available }
+                if (playableTracks.isEmpty()) {
                     null
                 } else {
                     val mediaId = AutoRecommendations.playlistMediaId(playlist.id)
@@ -167,8 +172,12 @@ class MyPlaylistsSource(
                         kind = RecommendationKind.PLAYLIST,
                         mediaId = mediaId,
                         title = playlist.name,
-                        subtitle = playlistTrackCount(playlist.tracks.size),
-                        artworkUri = recommendationArtwork(playlist.coverUrl),
+                        subtitle = playlistTrackCount(playableTracks.size),
+                        artworkUri =
+                            recommendationArtwork(playlist.coverUrl)
+                                ?: playableTracks.asSequence()
+                                    .mapNotNull { recommendationArtwork(it.art) }
+                                    .firstOrNull(),
                         rank = index.toFloat(),
                     )
                 }

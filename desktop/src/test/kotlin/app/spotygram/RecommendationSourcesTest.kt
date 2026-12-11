@@ -19,6 +19,30 @@ class RecommendationSourcesTest {
         coverUrl = coverUrl,
     )
 
+    private fun track(
+        id: String,
+        available: Boolean = true,
+        localPath: String = "",
+        art: String = "",
+    ) = Track(
+        id = id,
+        chatId = 1,
+        messageId = id.hashCode().toLong(),
+        fileId = 0,
+        title = "Track $id",
+        artist = "Artist",
+        duration = 200,
+        size = 1_000,
+        source = "GinjMusic",
+        date = 0,
+        art = art,
+        path = localPath,
+        available = available,
+    )
+
+    private fun source(provider: () -> List<Playlist>) =
+        MyPlaylistsSource(provider) { id -> track(id) }
+
     private fun station(
         uuid: String,
         url: String = "https://stream.example/$uuid",
@@ -46,7 +70,7 @@ class RecommendationSourcesTest {
     @Test
     fun myPlaylistsMapFieldsAndPreserveLibraryOrder() {
         val source =
-            MyPlaylistsSource {
+            source {
                 listOf(
                     playlist(7, "Road trip", 3, "https://images.example/road.jpg"),
                     playlist(8, "Single", 1),
@@ -73,7 +97,7 @@ class RecommendationSourcesTest {
     @Test
     fun myPlaylistsSkipEmptyPlaylistsButKeepLibraryRanks() {
         val source =
-            MyPlaylistsSource {
+            source {
                 listOf(
                     playlist(1, "Empty", 0),
                     playlist(2, "Two", 2),
@@ -90,7 +114,7 @@ class RecommendationSourcesTest {
     @Test
     fun myPlaylistsKeepOnlySafeArtwork() {
         val source =
-            MyPlaylistsSource {
+            source {
                 listOf(
                     playlist(1, "Http", 1, "http://images.example/a.jpg"),
                     playlist(2, "Data", 1, "data:image/png;base64,abc"),
@@ -111,7 +135,7 @@ class RecommendationSourcesTest {
     fun myPlaylistsHonorLimitAndProviderFailure() {
         var called = false
         var source =
-            MyPlaylistsSource {
+            source {
                 called = true
                 listOf(playlist(1, "One", 1), playlist(2, "Two", 2), playlist(3, "Three", 3))
             }
@@ -122,8 +146,53 @@ class RecommendationSourcesTest {
         assertEquals(0, source.recommendations(0).size)
         assertFalse(called)
 
-        val failing = MyPlaylistsSource { throw IllegalStateException("boom") }
+        val failing = source { throw IllegalStateException("boom") }
         assertTrue(failing.recommendations(5).isEmpty())
+    }
+
+    @Test
+    fun myPlaylistsRequireAtLeastOnePlayableTrackAndCountOnlyPlayableOnes() {
+        val tracks =
+            mapOf(
+                "track-1-1" to track("track-1-1", available = false),
+                "track-2-1" to track("track-2-1", available = true),
+                "track-2-2" to track("track-2-2", available = false),
+                "track-2-3" to track("track-2-3", available = false, localPath = "/music/3.mp3"),
+            )
+        val source =
+            MyPlaylistsSource(
+                { listOf(playlist(1, "Dead", 1), playlist(2, "Alive", 3)) },
+                { tracks[it] },
+            )
+
+        val items = source.recommendations(10)
+
+        assertEquals(listOf("rec:playlist:2"), items.map { it.mediaId })
+        assertEquals("2 tracks", items.single().subtitle)
+        assertEquals(1f, items.single().rank)
+    }
+
+    @Test
+    fun myPlaylistsFallBackToPlayableTrackArtwork() {
+        val tracks =
+            mapOf(
+                "track-3-1" to track(
+                    "track-3-1",
+                    available = false,
+                    art = "https://images.example/dead.jpg",
+                ),
+                "track-3-2" to track(
+                    "track-3-2",
+                    art = "https://images.example/live.jpg",
+                ),
+            )
+        val source =
+            MyPlaylistsSource({ listOf(playlist(3, "Art", 2)) }) { tracks[it] }
+
+        assertEquals(
+            "https://images.example/live.jpg",
+            source.recommendations(10).single().artworkUri,
+        )
     }
 
     @Test

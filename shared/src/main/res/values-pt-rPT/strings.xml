@@ -963,6 +963,8 @@
     <string name="radio_open_homepage">Abrir página inicial</string>
     <string name="radio_favorite_limit">A lista de favoritos está cheia.</string>
     <string name="radio_favorite_limit_help">Remova um favorito antes de adicionar outra estação.</string>
+    <string name="radio_favorite_failed">Não foi possível guardar o favorito.</string>
+    <string name="radio_favorite_failed_help">A estação não foi alterada. Tente novamente.</string>
     <string name="radio_https_only">Apenas transmissões HTTPS são suportadas.</string>
     <string name="radio_https_only_help">Esta estação usa um endereço HTTP não seguro e não pode ser reproduzida nem guardada nos favoritos. Tente novamente mais tarde ou escolha outra estação.</string>
     <string name="radio_unsupported_desktop">A reprodução de rádio não está disponível no computador.</string>

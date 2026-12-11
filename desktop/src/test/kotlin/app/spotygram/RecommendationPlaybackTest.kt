@@ -39,10 +39,14 @@ class RecommendationPlaybackTest {
     fun playlistExpansionKeepsStoredOrderAndSkipsUnknownTracks() {
         val state =
             LibraryState(
-                tracks = listOf(track("a"), track("b"), track("c")),
+                tracks = listOf(track("a"), track("b"), track("c"), track("d").copy(available = false)),
                 playlists =
                     listOf(
-                        Playlist(id = 7, name = "Road trip", tracks = listOf("c", "missing", "a", "b"))
+                        Playlist(
+                            id = 7,
+                            name = "Road trip",
+                            tracks = listOf("c", "missing", "a", "d", "b"),
+                        )
                     ),
             )
 
@@ -52,6 +56,26 @@ class RecommendationPlaybackTest {
         )
         assertTrue(AutoRecommendations.playlistTracks("rec:playlist:8", state).isEmpty())
         assertTrue(AutoRecommendations.playlistTracks("track:1", state).isEmpty())
+    }
+
+    @Test
+    fun playlistExpansionIsEmptyWhenNoTrackCanPlay() {
+        val state =
+            LibraryState(
+                tracks = listOf(track("a").copy(available = false)),
+                playlists = listOf(Playlist(id = 7, name = "Dead", tracks = listOf("a"))),
+            )
+
+        assertTrue(AutoRecommendations.playlistTracks("rec:playlist:7", state).isEmpty())
+    }
+
+    @Test
+    fun recommendationStartIsNormalOrderWithRepeatOff() {
+        val mode = recommendationStartMode()
+
+        assertEquals(PlaybackOrder.ORDERED, mode.order)
+        assertEquals(Player.REPEAT_MODE_OFF, mode.repeat)
+        assertFalse(mode.shuffle)
     }
 
     @Test
@@ -78,6 +102,30 @@ class RecommendationPlaybackTest {
         assertTrue(node?.playable == true)
         assertFalse(node?.playableCollection == true)
         assertNull(AutoRecommendations.playlistNode("rec:playlist:8", state))
+    }
+
+    @Test
+    fun playlistNodeCountsPlayableTracksAndFallsBackToTrackArt() {
+        val state =
+            LibraryState(
+                tracks =
+                    listOf(
+                        track("a").copy(available = false, art = "https://images.example/dead.jpg"),
+                        track("b").copy(art = "https://images.example/live.jpg"),
+                    ),
+                playlists =
+                    listOf(
+                        Playlist(
+                            id = 7,
+                            name = "Road trip",
+                            tracks = listOf("a", "b", "missing"),
+                        )
+                    ),
+            )
+
+        val node = AutoRecommendations.playlistNode("rec:playlist:7", state)
+        assertEquals("1 track", node?.artist)
+        assertEquals("https://images.example/live.jpg", node?.artworkUrl)
     }
 
     @Test

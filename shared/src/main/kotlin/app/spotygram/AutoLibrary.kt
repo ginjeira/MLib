@@ -31,6 +31,28 @@ class AutoNode(
             (artworkData?.contentHashCode() ?: 0)
 }
 
+enum class AutoMediaKind {
+    TRACK,
+    PLAYLIST,
+    ALBUM,
+    ARTIST,
+    RADIO,
+    FOLDER,
+}
+
+/** A collection node is both browsable and playable as a whole. */
+fun AutoNode.isPlayableNode(): Boolean = playable || playableCollection
+
+fun AutoNode.mediaKind(): AutoMediaKind =
+    when {
+        id.startsWith(AutoLibrary.TRACK_PREFIX) -> AutoMediaKind.TRACK
+        id.startsWith(AutoLibrary.PLAYLIST_PREFIX) -> AutoMediaKind.PLAYLIST
+        id.startsWith(AutoLibrary.ALBUM_PREFIX) -> AutoMediaKind.ALBUM
+        id.startsWith(AutoLibrary.ARTIST_PREFIX) -> AutoMediaKind.ARTIST
+        id.startsWith(AutoLibrary.RADIO_PREFIX) -> AutoMediaKind.RADIO
+        else -> AutoMediaKind.FOLDER
+    }
+
 /**
  * Pure Android Auto browse model. Keeping it out of the service makes the tree,
  * the filters and the search testable without an Android runtime.
@@ -61,10 +83,25 @@ object AutoLibrary {
     const val TRACK_ART_LIMIT = 512 * 1024
     const val COLLECTION_ART_LIMIT = 2 * 1024 * 1024
     const val MAX_DATA_URI_BYTES = COLLECTION_ART_LIMIT
+    const val ITEM_ARTWORK_LIMIT = 512 * 1024
+    const val RESPONSE_ARTWORK_LIMIT = 768 * 1024
     private const val MAX_ARTWORK_URL_CHARS = 4 * 1024
     private const val ARTWORK_CACHE_MAX_ENTRIES = 64
     internal const val ARTWORK_CACHE_MAX_BYTES = 8 * 1024 * 1024
     private val WINDOWS_ABSOLUTE = Regex("^[A-Za-z]:[\\\\/].*")
+
+    /** Per-item and whole-page embedded-artwork budgets shared by browse and SUGGESTED. */
+    class ArtworkBudget(private var remaining: Int = RESPONSE_ARTWORK_LIMIT) {
+        val remainingBytes: Int
+            get() = remaining
+
+        fun take(data: ByteArray?): ByteArray? {
+            val bytes =
+                data?.takeIf { it.size <= minOf(ITEM_ARTWORK_LIMIT, remaining) } ?: return null
+            remaining -= bytes.size
+            return bytes
+        }
+    }
 
     /**
      * Local artwork is read only from these app-owned roots. Hosts set this once

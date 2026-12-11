@@ -87,6 +87,10 @@ class RadioStoreTest {
         }
         repeat(5) {
             assertFalse(store.toggleFavorite(station((RadioStore.FAVORITES_CAP + it).toString())))
+            assertEquals(
+                RadioFavoriteResult.LIMIT,
+                store.toggleFavoriteResult(station((RadioStore.FAVORITES_CAP + it).toString())),
+            )
         }
 
         val favorites = store.favorites()
@@ -145,6 +149,7 @@ class RadioStoreTest {
         assertFalse(store.reorderFavorites(0, 2))
         assertEquals(original, store.favorites().map { it.uuid })
         assertFalse(store.toggleFavorite(station("d")))
+        assertEquals(RadioFavoriteResult.FAILED, store.toggleFavoriteResult(station("d")))
         assertFalse(store.isFavorite("d"))
 
         prefs.failCommits = false

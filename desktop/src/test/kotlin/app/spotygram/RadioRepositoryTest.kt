@@ -63,6 +63,23 @@ class RadioRepositoryTest {
     }
 
     @Test
+    fun favoriteResultDistinguishesHttpAndCap() = runBlocking {
+        val store = RadioStore(RepoPreferences())
+        repeat(RadioStore.FAVORITES_CAP) { store.toggleFavorite(station(it.toString(), https)) }
+        val repository = repository(RoutingTransport(), store = store)
+
+        assertEquals(
+            RadioFavoriteResult.HTTPS_ONLY,
+            repository.toggleFavoriteResult(station("plain", "http://plain.example/stream")),
+        )
+        assertEquals(
+            RadioFavoriteResult.LIMIT,
+            repository.toggleFavoriteResult(station("new", https)),
+        )
+        assertEquals(RadioStore.FAVORITES_CAP, repository.favorites.value.size)
+    }
+
+    @Test
     fun byUuidFallbackRefreshesCachedFavoritesAndRecents() = runBlocking {
         val prefs = RepoPreferences()
         val store = RadioStore(prefs)

@@ -3,6 +3,15 @@ package app.spotygram
 import org.json.JSONArray
 import org.json.JSONObject
 
+enum class RadioFavoriteResult {
+    ADDED,
+    REMOVED,
+    LIMIT,
+    FAILED,
+    INVALID,
+    HTTPS_ONLY,
+}
+
 /**
  * Persistent radio favorites and recents backed by [Preferences].
  *
@@ -25,17 +34,36 @@ class RadioStore(private val prefs: Preferences) {
      * state. A blank UUID is ignored and reported as not favorite; adding beyond
      * [FAVORITES_CAP] is rejected instead of silently truncating the list.
      */
-    fun toggleFavorite(station: RadioStation): Boolean {
-        if (station.uuid.isBlank()) return false
+    fun toggleFavorite(station: RadioStation): Boolean =
+        when (toggleFavoriteResult(station)) {
+            RadioFavoriteResult.ADDED -> true
+            else -> false
+        }
+
+    /**
+     * Detailed toggle used by the UI so a full list, an HTTPS rejection and a failed commit
+     * are not all reported as the same state.
+     */
+    fun toggleFavoriteResult(station: RadioStation): RadioFavoriteResult {
+        if (station.uuid.isBlank()) return RadioFavoriteResult.INVALID
         val current = favorites()
         val existing = current.any { it.uuid == station.uuid }
         if (!existing) {
             val updated = dedupe(current + station)
-            if (updated.size > FAVORITES_CAP) return false
-            return save(FAVORITES_KEY, updated, FAVORITES_CAP)
+            if (updated.size > FAVORITES_CAP) return RadioFavoriteResult.LIMIT
+            return if (save(FAVORITES_KEY, updated, FAVORITES_CAP)) {
+                RadioFavoriteResult.ADDED
+            } else {
+                RadioFavoriteResult.FAILED
+            }
         }
-        save(FAVORITES_KEY, current.filterNot { it.uuid == station.uuid }, FAVORITES_CAP)
-        return false
+        return if (
+            save(FAVORITES_KEY, current.filterNot { it.uuid == station.uuid }, FAVORITES_CAP)
+        ) {
+            RadioFavoriteResult.REMOVED
+        } else {
+            RadioFavoriteResult.FAILED
+        }
     }
 
     fun isFavorite(uuid: String): Boolean =
