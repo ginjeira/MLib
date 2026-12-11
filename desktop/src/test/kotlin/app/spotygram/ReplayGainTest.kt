@@ -54,13 +54,90 @@ class ReplayGainTest {
     }
 
     @Test
+    fun readsId3v23TrackAndAlbumGainAndPeak() {
+        val file =
+            temporary.write(
+                "album-track.mp3",
+                id3(
+                    3,
+                    txxx("REPLAYGAIN_TRACK_GAIN", "-7.23 dB"),
+                    txxx("REPLAYGAIN_TRACK_PEAK", "0.987"),
+                    txxx("REPLAYGAIN_ALBUM_GAIN", "-5.5 dB"),
+                    txxx("REPLAYGAIN_ALBUM_PEAK", "0.876"),
+                ),
+            )
+        val info = ReplayGain.read(file)!!
+        assertEquals(-7.23f, info.gainDb, 0.001f)
+        assertEquals(0.987f, info.peak!!, 0.001f)
+        assertEquals(-5.5f, info.albumGainDb!!, 0.001f)
+        assertEquals(0.876f, info.albumPeak!!, 0.001f)
+    }
+
+    @Test
+    fun readsId3v23AlbumOnlyTags() {
+        val file =
+            temporary.write(
+                "album-only.mp3",
+                id3(
+                    3,
+                    txxx("REPLAYGAIN_ALBUM_GAIN", "-4.5 dB"),
+                    txxx("REPLAYGAIN_ALBUM_PEAK", "0.75"),
+                ),
+            )
+        val info = ReplayGain.read(file)!!
+        assertEquals(-4.5f, info.gainDb, 0.001f)
+        assertEquals(-4.5f, info.albumGainDb!!, 0.001f)
+        assertNull(info.peak)
+        assertEquals(0.75f, info.albumPeak!!, 0.001f)
+    }
+
+    @Test
+    fun readsFlacTrackAndAlbumTags() {
+        val file =
+            temporary.write(
+                "album-tags.flac",
+                flac(
+                    "REPLAYGAIN_TRACK_GAIN=-8.10 dB",
+                    "REPLAYGAIN_TRACK_PEAK=0.812",
+                    "REPLAYGAIN_ALBUM_GAIN=-6.40 dB",
+                    "REPLAYGAIN_ALBUM_PEAK=0.905",
+                ),
+            )
+        val info = ReplayGain.read(file)!!
+        assertEquals(-8.1f, info.gainDb, 0.001f)
+        assertEquals(0.812f, info.peak!!, 0.001f)
+        assertEquals(-6.4f, info.albumGainDb!!, 0.001f)
+        assertEquals(0.905f, info.albumPeak!!, 0.001f)
+    }
+
+    @Test
+    fun readsFlacAlbumOnlyTags() {
+        val file =
+            temporary.write(
+                "album-only.flac",
+                flac("REPLAYGAIN_ALBUM_GAIN=-3.25 dB", "REPLAYGAIN_ALBUM_PEAK=0.7"),
+            )
+        val info = ReplayGain.read(file)!!
+        assertEquals(-3.25f, info.gainDb, 0.001f)
+        assertEquals(-3.25f, info.albumGainDb!!, 0.001f)
+        assertNull(info.peak)
+        assertEquals(0.7f, info.albumPeak!!, 0.001f)
+    }
+
+    @Test
     fun missingTagsReturnNull() {
-        val id3 = temporary.write("album.mp3", id3(3, txxx("REPLAYGAIN_ALBUM_GAIN", "-3 dB")))
-        assertNull(ReplayGain.read(id3))
-        val flac = temporary.write("album.flac", flac("REPLAYGAIN_ALBUM_GAIN=-3 dB"))
-        assertNull(ReplayGain.read(flac))
         val empty = temporary.write("empty.flac", flac())
         assertNull(ReplayGain.read(empty))
+        val unrelated = temporary.write("unrelated.mp3", id3(3, txxx("ARTIST", "someone")))
+        assertNull(ReplayGain.read(unrelated))
+    }
+
+    @Test
+    fun malformedAlbumTagsDoNotThrow() {
+        val truncated = txxx("REPLAYGAIN_ALBUM_GAIN", "-3 dB").let { it.copyOf(it.size - 2) }
+        assertNull(ReplayGain.read(temporary.write("bad-album.mp3", id3(3, truncated))))
+        val badNumber = temporary.write("bad-number.flac", flac("REPLAYGAIN_ALBUM_GAIN=not-a-number"))
+        assertNull(ReplayGain.read(badNumber))
     }
 
     @Test

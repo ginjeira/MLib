@@ -462,7 +462,10 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         restoring = false
         ids = tracks.map { it.id }
         val updatedMode = mode.copy(order = order, repeat = normalizedRepeat(order, mode.repeat))
-        if (updatedMode != mode) app.persistPlaybackMode(updatedMode)
+        if (updatedMode != mode) {
+            app.persistPlaybackMode(updatedMode)
+            gainResolver.invalidate()
+        }
         resetOrder(index)
         window()
         applyFallbackTrackGain()
@@ -587,9 +590,10 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             return
         }
         app.platform.logCrossfade("next gain preload start id=${item.mediaId}")
+        val albumMode = applyAlbumMode()
         nextReplayGainJob =
             scope.launch {
-                val lookup = withContext(Dispatchers.IO) { gainResolver.load(item.mediaId) }
+                val lookup = withContext(Dispatchers.IO) { gainResolver.load(item.mediaId, albumMode) }
                 if (nextGain.id != item.mediaId) return@launch
                 when (lookup) {
                     is PlaybackGainLookup.Ready -> {
@@ -680,10 +684,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             return
         }
         val version = gainSettingsVersion
+        val albumMode = applyAlbumMode()
         app.platform.logCrossfade("reapply gain id=$id")
         replayGainJob =
             scope.launch {
-                when (val lookup = withContext(Dispatchers.IO) { gainResolver.load(id) }) {
+                when (val lookup = withContext(Dispatchers.IO) { gainResolver.load(id, albumMode) }) {
                     is PlaybackGainLookup.Ready -> {
                         // A newer settings change or track must win over this late result.
                         if (version != gainSettingsVersion) return@launch
@@ -804,9 +809,10 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         }
         app.platform.logCrossfade("apply gain async id=$id reason=$reason")
         val version = gainSettingsVersion
+        val albumMode = applyAlbumMode()
         replayGainJob =
             scope.launch {
-                when (val lookup = withContext(Dispatchers.IO) { gainResolver.load(id) }) {
+                when (val lookup = withContext(Dispatchers.IO) { gainResolver.load(id, albumMode) }) {
                     is PlaybackGainLookup.Ready -> {
                         if (version != gainSettingsVersion) return@launch
                         if (exo.currentMediaItem?.mediaId != id) return@launch
@@ -849,6 +855,24 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         path.getOrNull(cursor + 1)
             ?.let { index -> ids.getOrNull(index)?.let { app.track(it) } }
             ?.mediaItem()
+
+    private fun queueAlbumMode(): Boolean {
+        val state = app.library.state.value
+        val albumIds = ids.map { state.albumIdByTrack[it] }
+        return isAlbumPlayback(
+            albumIds,
+            mode.shuffle,
+            mode.order == PlaybackOrder.REVERSED,
+            mode.repeat,
+        )
+    }
+
+    /** Recomputes album mode and hands it to engines that read album ReplayGain tags. */
+    private fun applyAlbumMode(): Boolean {
+        val albumMode = queueAlbumMode()
+        exo.setReplayGainAlbum(albumMode)
+        return albumMode
+    }
 
     /**
      * Schedules the start of the overlap so it ends with the current track. The delay is the
@@ -1026,6 +1050,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         app.persistPlaybackMode(updated)
         if (reshuffle) resetOrder(selected)
         window(preserve = true)
+        onGainDataChanged()
         changed()
     }
 
@@ -1071,6 +1096,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             ids = ids.toMutableList().apply { add(selected + if (reverse) 0 else 1, track.id) }
             resetOrder(selected + if (reverse) 1 else 0)
             window(preserve = true)
+            onGainDataChanged()
             changed()
             return
         }
@@ -1079,6 +1105,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         if (mode.random) {
             path = path + ids.lastIndex
             window(preserve = true)
+            onGainDataChanged()
             changed()
             return
         }
@@ -1087,6 +1114,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         order.add(cursor + 1, ids.lastIndex)
         path = order
         window(preserve = true)
+        onGainDataChanged()
         changed()
     }
 
@@ -1111,6 +1139,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             retained.indexOf(if (selected in removed) replacement else selected).coerceAtLeast(0)
         )
         window(preserve = selected !in removed)
+        onGainDataChanged()
         changed()
     }
 

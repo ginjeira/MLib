@@ -34,8 +34,8 @@ fun defaultLoudnessEnabled(
 ): Boolean = measuredSupported && !hasStoredMode && !hasLegacyChoice
 
 /**
- * Loudness policy settings. [albumMode] is carried for future album-gain support;
- * the functions in this file currently operate on the supplied track-level values.
+ * Loudness policy settings. [albumMode] selects album ReplayGain tags when the queue is a
+ * sequential album; measured data stays track-level.
  *
  * [ceilingDbtp] is the true-peak ceiling. Non-finite values fall back to -1 dBTP.
  */
@@ -113,7 +113,9 @@ fun measuredGainTarget(analysis: LoudnessAnalysis, settings: LoudnessSettings): 
 
 /**
  * ReplayGain fallback. Composes the existing [ReplayGainInfo.gainDb] and linear
- * [ReplayGainInfo.peak] with the preamp and true-peak ceiling policy.
+ * [ReplayGainInfo.peak] with the preamp and true-peak ceiling policy. In album mode the
+ * [ReplayGainInfo.albumGainDb]/[ReplayGainInfo.albumPeak] pair is used when present;
+ * otherwise the track pair is used.
  *
  * A linear peak `p` maps to `20*log10(p)` dBTP. Missing or invalid peak data means
  * the result is not allowed to boost. Missing/invalid gain data is unresolved.
@@ -121,13 +123,23 @@ fun measuredGainTarget(analysis: LoudnessAnalysis, settings: LoudnessSettings): 
 fun replayGainTarget(info: ReplayGainInfo?, settings: LoudnessSettings): GainTarget {
     val ceiling = sanitizedCeiling(settings)
     if (settings.mode == LoudnessMode.OFF) return neutralGainTarget(settings)
-    if (info == null || !info.gainDb.isFinite()) {
+    if (info == null) {
+        return GainTarget(null, ceiling, GainSource.REPLAYGAIN, false)
+    }
+    val albumGain = info.albumGainDb
+    val selected =
+        if (settings.albumMode && albumGain != null) {
+            info.copy(gainDb = albumGain, peak = info.albumPeak)
+        } else {
+            info
+        }
+    if (!selected.gainDb.isFinite()) {
         return GainTarget(null, ceiling, GainSource.REPLAYGAIN, false)
     }
     val preamp = sanitizedPreamp(settings)
 
-    var gain = info.gainDb.toDouble() + preamp
-    val peak = info.peak
+    var gain = selected.gainDb.toDouble() + preamp
+    val peak = selected.peak
     if (peak != null && peak.isFinite() && peak > 0f) {
         val peakDbtp = 20.0 * log10(peak.toDouble())
         gain = min(gain, ceiling.toDouble() - peakDbtp)

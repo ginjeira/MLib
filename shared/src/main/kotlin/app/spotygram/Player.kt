@@ -47,6 +47,8 @@ interface Player {
     fun setPlaybackSpeed(speed: Float)
     fun setEqualizerCurve(curve: EqualizerCurve) {}
     fun setNormalization(enabled: Boolean, preampDb: Float) {}
+    /** Selects album vs track ReplayGain tags on engines that apply tags directly. */
+    fun setReplayGainAlbum(album: Boolean) {}
     fun setTrackReplayGain(gainDb: Float?, peak: Float?) {}
     /**
      * Enables measured/ReplayGain loudness on engines that apply it directly (Android).

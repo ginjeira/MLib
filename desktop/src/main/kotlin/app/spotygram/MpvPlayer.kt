@@ -23,6 +23,8 @@ class MpvPlayer(private val app: SpotygramApp) : Player {
     private var seeking = false
     private var state = Player.STATE_IDLE
     private var speed = 1f
+    private var replayGainEnabled = true
+    private var replayGainAlbum = false
     private val audioPreferences = app.getSharedPreferences("desktop_audio")
     private val volumeTasks = MainTasks(app.scope)
     private var baseVolume = audioPreferences.getFloat("volume", 1f).coerceIn(0f, 1f)
@@ -422,11 +424,21 @@ class MpvPlayer(private val app: SpotygramApp) : Player {
      */
     override fun setNormalization(enabled: Boolean, preampDb: Float) {
         if (released) return
+        replayGainEnabled = enabled
         runCatching {
-            Mpv.api.mpv_set_property_string(handle, "replaygain", if (enabled) "track" else "no")
+            applyReplayGainMode()
             Mpv.api.mpv_set_property_string(handle, "replaygain-preamp", preampDb.toString())
             Mpv.api.mpv_set_property_string(handle, "replaygain-clip", "yes")
         }
+    }
+    override fun setReplayGainAlbum(album: Boolean) {
+        if (released || replayGainAlbum == album) return
+        replayGainAlbum = album
+        if (replayGainEnabled) runCatching { applyReplayGainMode() }
+    }
+    private fun applyReplayGainMode() {
+        val mode = if (!replayGainEnabled) "no" else if (replayGainAlbum) "album" else "track"
+        check(Mpv.api.mpv_set_property_string(handle, "replaygain", mode) >= 0)
     }
     override fun setTrackReplayGain(gainDb: Float?, peak: Float?) {}
     override fun isCommandAvailable(command: Int) = !released

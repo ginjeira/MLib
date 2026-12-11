@@ -3,9 +3,10 @@
 **Data:** 11-12-2026
 **Versão:** 0.1.65 (não lançada) — normalização automática
 **Âmbito:** normalização de loudness medida por faixa no Android, para ficheiros locais e
-para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. Não cobre
-álbum, limiter dinâmico, ganho medido no desktop, análise remota no servidor nem validação
-em dispositivo.
+para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. A Fase 1a
+acrescenta tags de álbum (ID3v2/FLAC) e modo álbum automático; não cobre álbum **medido**,
+limiter dinâmico, ganho medido no desktop, análise remota no servidor nem validação em
+dispositivo.
 
 > **Natureza:** este documento descreve o que a 0.1.65 (não lançada) **realmente** faz,
 > mantendo o histórico da 0.1.64/0.1.60. O que não está implementado está listado explicitamente em
@@ -89,7 +90,8 @@ ficheiro local ou cache TDLib COMPLETA (nunca parcial)
 - `loudness_tracks` — resultado por payload (`content_key`, LUFS, true peak, sample peak,
   `analysis_version`, `analyzed_at`, `status`, `error`, tamanho/mtime da origem).
 - `loudness_links` — `track_id → content_key`.
-- `loudness_albums` — tabela reservada para álbum (ainda sem cálculo/UI; ver limitações).
+- `loudness_albums` — tabela reservada para álbum **medido** (a Fase 1a usa tags de álbum,
+  não esta tabela; ainda sem agregação/UI; ver limitações).
 
 A identidade do payload (`loudnessContentKey`) é `fk:<fileKey>` quando existe uma chave de
 ficheiro Telegram, senão `sha256:<hash>` do conteúdo.
@@ -243,8 +245,8 @@ por estes testes. A lista de suites da normalização está na secção
 
 **Ainda por fazer (não incluído):**
 
-1. **Ganho de álbum** — a tabela `loudness_albums` existe, mas não há cálculo nem UI de ganho
-   por álbum. A normalização é **track-level only**.
+1. **Ganho de álbum medido** — a Fase 1a aplica tags de álbum e modo álbum automático, mas a
+   tabela `loudness_albums` continua sem agregação medida nem UI. Não há álbum medido.
 2. **Limiter dinâmico / true-peak** — existe apenas o **teto estático** de true peak; não há
    limiter dinâmico nem processamento sample-accurate de limitação.
 3. **Ganho medido no desktop** — o desktop continua a depender das tags via mpv; não há
@@ -317,7 +319,8 @@ ganho** (path-independent) da **medição** (on-demand, só ficheiros completos)
 
 - **Sem rampa de ganho:** quando o fallback `pending` é substituído pela medição, ou quando o
   ganho chega depois do handoff, o nível muda em degrau a meio da faixa; não há rampa.
-- **Ganho de álbum por usar:** `loudness_albums` continua sem cálculo/UI.
+- **Álbum medido por usar:** tags de álbum e modo automático existem (Fase 1a), mas
+  `loudness_albums` continua sem agregação medida/UI.
 - **ReplayGain limitado:** o parser de tags continua limitado a ID3v2 TXXX (MP3) e Vorbis
   comment (FLAC); MP4/M4A/OGG/Opus/WAV dependem da medição.
 - **Sem limiter true-peak:** só há teto estático; não há limiter dinâmico.
@@ -392,6 +395,56 @@ normalização e default-on: Android novo liga `MEASURED`, escolha explícita/de
 
 ### 11.5 Residual (inalterado)
 
-Sem rampa de ganho; ganho de álbum por usar; parser ReplayGain limitado a ID3v2 TXXX (MP3) e
-Vorbis comment (FLAC); sem limiter dinâmico true-peak; validação em dispositivo/Android Auto
-continua pendente.
+Sem rampa de ganho; álbum medido por usar (tags de álbum + modo automático na Fase 1a);
+parser ReplayGain limitado a ID3v2 TXXX (MP3) e Vorbis comment (FLAC); sem limiter dinâmico
+true-peak; validação em dispositivo/Android Auto continua pendente.
+
+---
+
+## 12. Fase 1a — tags de álbum e modo álbum automático (não lançada)
+
+A Fase 1a acrescenta ganho de **álbum** a partir de tags e um modo álbum **automático** na
+reprodução. Não altera o medidor BS.1770, a fórmula de ganho medida nem a cache; o álbum
+**medido** (agregação de `loudness_albums`) continua por fazer.
+
+### 12.1 Tags de álbum
+
+- `ReplayGainInfo` passa a transportar `albumGainDb`/`albumPeak` além de `gainDb`/`peak`.
+- O parser lê `REPLAYGAIN_ALBUM_GAIN`/`REPLAYGAIN_ALBUM_PEAK` para ID3v2 TXXX (MP3) e Vorbis
+  comment (FLAC), a par das tags de faixa já existentes. Valores de álbum são usados apenas
+  quando presentes; caso contrário recorre-se às tags de faixa.
+- Só a presença de tags de **álbum** (sem tags de faixa) continua a resolver: o ganho efetivo
+  de faixa cai para o ganho de álbum (`gainDb = albumGain`). Um ficheiro sem qualquer
+  ReplayGain continua `null`/neutro.
+
+### 12.2 Modo álbum automático
+
+- `isAlbumPlayback` (`AlbumGain.kt`) considera modo álbum apenas quando a fila é **sequencial**
+  e homogénea: mesma `Album.id` (via `LibraryState.albumIdByTrack`), **sem** shuffle, **sem**
+  reverse, **sem** repeat-one, e com **≥2** faixas com álbum não vazio.
+- Em modo álbum, `replayGainTarget` usa o par `albumGainDb`/`albumPeak`; caso contrário usa o
+  par de faixa. A medição continua **track-level** e tem prioridade sobre as tags.
+- Edições e mudanças de modo da fila (adicionar/remover/mover, shuffle/reverse/repeat)
+  recalculam o modo e **reaplicam** o ganho atual. Durante um crossfade o refresh continua
+  **diferido** (`deferredGainRefresh`) até ao handoff/cancelamento, como na 0.1.64.
+- O resultado entra na chave de memoização do `PlaybackGainResolver` (`albumMode`), pelo que
+  alternar entre modo álbum e faixa não devolve um alvo estale.
+
+### 12.3 Motores
+
+- **Desktop (mpv):** `Player.setReplayGainAlbum` seleciona `replaygain=album` vs `track`
+  (respeitando `replaygain=no` quando a normalização está desligada); a pré-amplificação e o
+  clipping do mpv mantêm-se.
+- **Android:** aplica o **alvo resolvido** (álbum ou faixa) pelo caminho medido/Effects já
+  existente; não lê tags de álbum diretamente no motor.
+
+### 12.4 Testes
+
+559 testes de desktop, **0 falhas**. Suites relevantes: `AlbumGainTest` (5),
+`ReplayGainTest` (13), `PlaybackGainResolverTest` (17), `LoudnessPolicyTest` (17).
+
+### 12.5 Residual
+
+- Tags de álbum ainda só em ID3v2/FLAC; Ogg/Opus/MP4/M4A não são lidos.
+- Álbum **medido** (agregação de loudness/peak por álbum) continua por fazer.
+- Sem rampa de ganho nem limiter dinâmico; validação em dispositivo/Android Auto pendente.

@@ -172,6 +172,49 @@ class LoudnessPolicyTest {
         assertEquals(-4f, target.gainDb!!, 0.001f)
     }
 
+    @Test
+    fun albumModeUsesAlbumTagsWhenPresent() {
+        val info = ReplayGainInfo(-7f, 0.9f, albumGainDb = -3f, albumPeak = 0.5f)
+        for (mode in listOf(LoudnessMode.REPLAYGAIN, LoudnessMode.MEASURED)) {
+            val target = resolveGainTarget(null, info, settings.copy(mode = mode, albumMode = true))
+            assertEquals(GainSource.REPLAYGAIN, target.source)
+            assertEquals(-3f, target.gainDb!!, 0.001f)
+        }
+
+        val peakLimited =
+            resolveGainTarget(
+                null,
+                ReplayGainInfo(-7f, 0.1f, albumGainDb = 3f, albumPeak = 0.9f),
+                settings.copy(albumMode = true),
+            )
+        assertEquals(-0.0849f, peakLimited.gainDb!!, 0.01f)
+    }
+
+    @Test
+    fun albumModeWithoutAlbumTagsFallsBackToTrackTags() {
+        val info = ReplayGainInfo(-7f, 0.9f)
+        val target = resolveGainTarget(null, info, settings.copy(albumMode = true))
+        assertEquals(GainSource.REPLAYGAIN, target.source)
+        assertEquals(-7f, target.gainDb!!, 0.001f)
+    }
+
+    @Test
+    fun nonAlbumModeUsesTrackTags() {
+        val info = ReplayGainInfo(-7f, 0.9f, albumGainDb = -3f, albumPeak = 0.5f)
+        val target = resolveGainTarget(null, info, settings.copy(albumMode = false))
+        assertEquals(GainSource.REPLAYGAIN, target.source)
+        assertEquals(-7f, target.gainDb!!, 0.001f)
+    }
+
+    @Test
+    fun albumModeDoesNotOverrideMeasuredTrackData() {
+        val analysis = LoudnessAnalysis(-20.0, -2.0, -3.0, 10, 48_000, 2)
+        val info = ReplayGainInfo(-7f, 0.9f, albumGainDb = -3f, albumPeak = 0.5f)
+        val target = resolveGainTarget(analysis, info, settings.copy(albumMode = true))
+        assertEquals(GainSource.MEASURED, target.source)
+        assertEquals(1f, target.gainDb!!, 0.001f)
+    }
+
     private fun assertUnresolved(target: GainTarget, source: GainSource) {
         assertNull(target.gainDb)
         assertFalse(target.resolved)

@@ -174,6 +174,12 @@ data class LibraryState(
     val albumCounts by lazy {
         albums.associate { album -> album.id to album.tracks.count { it in byId } }
     }
+    /** Album id for tracks that belong to an Album row; first association wins. */
+    val albumIdByTrack: Map<String, String> by lazy {
+        buildMap {
+            albums.forEach { album -> album.tracks.forEach { trackId -> putIfAbsent(trackId, album.id) } }
+        }
+    }
     internal val albumYearByTrack by lazy {
         buildMap {
             albums.forEach { album ->

@@ -42,6 +42,7 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
         val hasFile: Boolean,
         val size: Long,
         val mtime: Long,
+        val albumMode: Boolean,
         val settings: LoudnessSettings,
     )
 
@@ -49,15 +50,25 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
     private var cacheValue: PlaybackGainLookup? = null
 
     @Synchronized
-    fun load(trackId: String): PlaybackGainLookup {
+    fun load(trackId: String, albumMode: Boolean = false): PlaybackGainLookup {
         val track = app.track(trackId) ?: return PlaybackGainLookup.NotReady
         val file = track.path.takeIf { it.isNotEmpty() }?.let(::File)?.takeIf { it.isFile }
         val size = file?.length() ?: track.size.toLong().takeIf { it > 0 } ?: 0L
         val mtime = file?.lastModified() ?: 0L
 
-        val settings = app.loudnessSettings()
+        val settings = app.loudnessSettings().copy(albumMode = albumMode)
         return try {
-            val key = CacheKey(trackId, track.path, track.fileKey, file != null, size, mtime, settings)
+            val key =
+                CacheKey(
+                    trackId,
+                    track.path,
+                    track.fileKey,
+                    file != null,
+                    size,
+                    mtime,
+                    albumMode,
+                    settings,
+                )
             if (key == cacheKey) cacheValue?.let { return it }
 
             val lookup = resolve(track, file, size, mtime, settings)

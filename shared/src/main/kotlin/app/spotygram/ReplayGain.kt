@@ -8,7 +8,12 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** ReplayGain values stored in a local audio file's tags. */
-data class ReplayGainInfo(val gainDb: Float, val peak: Float?)
+data class ReplayGainInfo(
+    val gainDb: Float,
+    val peak: Float?,
+    val albumGainDb: Float? = null,
+    val albumPeak: Float? = null,
+)
 
 /**
  * Outcome of a local ReplayGain lookup. [Ready] with a null info means "resolved, no tags";
@@ -199,10 +204,14 @@ private fun parseId3Frames(body: ByteArray, version: Int, flags: Int): ReplayGai
     }
     var gain: Float? = null
     var peak: Float? = null
+    var albumGain: Float? = null
+    var albumPeak: Float? = null
     fun accept(key: String, value: String) {
         when (key.trim().uppercase()) {
             "REPLAYGAIN_TRACK_GAIN" -> if (gain == null) gain = parseNumber(value)
             "REPLAYGAIN_TRACK_PEAK" -> if (peak == null) peak = parseNumber(value)
+            "REPLAYGAIN_ALBUM_GAIN" -> if (albumGain == null) albumGain = parseNumber(value)
+            "REPLAYGAIN_ALBUM_PEAK" -> if (albumPeak == null) albumPeak = parseNumber(value)
         }
     }
     while (pos < body.size) {
@@ -227,7 +236,8 @@ private fun parseId3Frames(body: ByteArray, version: Int, flags: Int): ReplayGai
             pos = end
         }
     }
-    return gain?.let { ReplayGainInfo(it, peak) }
+    val effectiveGain = gain ?: albumGain ?: return null
+    return ReplayGainInfo(effectiveGain, peak, albumGain, albumPeak)
 }
 
 /** Parses a TXXX frame, returning the description/value pair. */
@@ -318,6 +328,8 @@ private fun parseVorbisComment(block: ByteArray): ReplayGainInfo? {
     val count = readLittleEndian() ?: return null
     var gain: Float? = null
     var peak: Float? = null
+    var albumGain: Float? = null
+    var albumPeak: Float? = null
     var index = 0L
     while (index < count && index < MAX_VORBIS_COMMENTS) {
         val length = readLittleEndian() ?: return null
@@ -331,12 +343,15 @@ private fun parseVorbisComment(block: ByteArray): ReplayGainInfo? {
             when (key) {
                 "REPLAYGAIN_TRACK_GAIN" -> if (gain == null) gain = parseNumber(value)
                 "REPLAYGAIN_TRACK_PEAK" -> if (peak == null) peak = parseNumber(value)
+                "REPLAYGAIN_ALBUM_GAIN" -> if (albumGain == null) albumGain = parseNumber(value)
+                "REPLAYGAIN_ALBUM_PEAK" -> if (albumPeak == null) albumPeak = parseNumber(value)
             }
         }
         pos = end
         index++
     }
-    return gain?.let { ReplayGainInfo(it, peak) }
+    val effectiveGain = gain ?: albumGain ?: return null
+    return ReplayGainInfo(effectiveGain, peak, albumGain, albumPeak)
 }
 
 private fun parseNumber(value: String): Float? {

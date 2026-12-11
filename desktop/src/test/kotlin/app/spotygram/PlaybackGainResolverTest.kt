@@ -383,6 +383,38 @@ class PlaybackGainResolverTest {
         }
     }
 
+    @Test
+    fun albumModeSelectsAlbumTagsAndIsPartOfTheMemoKey() {
+        withApp { app, root ->
+            val file =
+                File(root, "album-tags.mp3").apply {
+                    writeBytes(
+                        id3v23(
+                            txxx("REPLAYGAIN_TRACK_GAIN", "-7.00 dB"),
+                            txxx("REPLAYGAIN_TRACK_PEAK", "0.9"),
+                            txxx("REPLAYGAIN_ALBUM_GAIN", "-3.00 dB"),
+                            txxx("REPLAYGAIN_ALBUM_PEAK", "0.5"),
+                        )
+                    )
+                }
+            app.changeLoudnessMode(LoudnessMode.REPLAYGAIN)
+            val track = track("album-tags", file.path)
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            val resolver = PlaybackGainResolver(app)
+
+            val trackTarget = resolver.load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.REPLAYGAIN, trackTarget.target.source)
+            assertEquals(-7f, trackTarget.target.gainDb!!, 0.001f)
+
+            val albumTarget = resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.REPLAYGAIN, albumTarget.target.source)
+            assertEquals(-3f, albumTarget.target.gainDb!!, 0.001f)
+
+            val trackAgain = resolver.load(track.id) as PlaybackGainLookup.Ready
+            assertEquals(-7f, trackAgain.target.gainDb!!, 0.001f)
+        }
+    }
+
     private fun linkRecord(
         app: SpotygramApp,
         trackId: String,
