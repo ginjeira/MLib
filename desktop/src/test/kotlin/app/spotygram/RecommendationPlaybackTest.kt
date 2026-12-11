@@ -1,0 +1,120 @@
+package app.spotygram
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RecommendationPlaybackTest {
+    private fun track(id: String, title: String = "Track $id") =
+        Track(
+            id = id,
+            chatId = 1,
+            messageId = id.hashCode().toLong(),
+            fileId = 0,
+            title = title,
+            artist = "Artist",
+            duration = 200,
+            size = 1_000,
+            source = "GinjMusic",
+            date = 0,
+        )
+
+    @Test
+    fun recommendationMediaIdsRoundTripWithoutCollidingWithTracks() {
+        assertEquals("rec:playlist:7", AutoRecommendations.playlistMediaId(7))
+        assertEquals("radio:uuid-1", AutoRecommendations.radioMediaId("uuid-1"))
+        assertEquals(7L, AutoRecommendations.playlistId("rec:playlist:7"))
+        assertEquals("uuid-1", AutoRecommendations.radioUuid("radio:uuid-1"))
+        assertNull(AutoRecommendations.playlistId("rec:playlist:not-a-number"))
+        assertNull(AutoRecommendations.playlistId("track:7"))
+        assertNull(AutoRecommendations.radioUuid("radio:"))
+        assertTrue(AutoRecommendations.isRecommendation("rec:playlist:7"))
+        assertTrue(AutoRecommendations.isRecommendation("radio:uuid-1"))
+        assertFalse(AutoRecommendations.isRecommendation("track:1"))
+    }
+
+    @Test
+    fun playlistExpansionKeepsStoredOrderAndSkipsUnknownTracks() {
+        val state =
+            LibraryState(
+                tracks = listOf(track("a"), track("b"), track("c")),
+                playlists =
+                    listOf(
+                        Playlist(id = 7, name = "Road trip", tracks = listOf("c", "missing", "a", "b"))
+                    ),
+            )
+
+        assertEquals(
+            listOf("c", "a", "b"),
+            AutoRecommendations.playlistTracks("rec:playlist:7", state).map { it.id },
+        )
+        assertTrue(AutoRecommendations.playlistTracks("rec:playlist:8", state).isEmpty())
+        assertTrue(AutoRecommendations.playlistTracks("track:1", state).isEmpty())
+    }
+
+    @Test
+    fun playlistNodeIsAPlayableLeafWithSafeArtwork() {
+        val state =
+            LibraryState(
+                tracks = listOf(track("a")),
+                playlists =
+                    listOf(
+                        Playlist(
+                            id = 7,
+                            name = "Road trip",
+                            tracks = listOf("a"),
+                            coverUrl = "https://images.example/road.jpg",
+                        )
+                    ),
+            )
+
+        val node = AutoRecommendations.playlistNode("rec:playlist:7", state)
+        assertEquals("rec:playlist:7", node?.id)
+        assertEquals("Road trip", node?.title)
+        assertEquals("1 track", node?.artist)
+        assertEquals("https://images.example/road.jpg", node?.artworkUrl)
+        assertTrue(node?.playable == true)
+        assertFalse(node?.playableCollection == true)
+        assertNull(AutoRecommendations.playlistNode("rec:playlist:8", state))
+    }
+
+    @Test
+    fun recommendationItemNodeOnlyAcceptsTheSupportedKinds() {
+        val playlist =
+            RecommendationItem(
+                id = "rec:playlist:7",
+                category = RecommendationCategory.MY_PLAYLISTS,
+                kind = RecommendationKind.PLAYLIST,
+                mediaId = "rec:playlist:7",
+                title = "Road trip",
+                subtitle = "3 tracks",
+                artworkUri = "https://images.example/road.jpg",
+            )
+        val radio =
+            RecommendationItem(
+                id = "radio:uuid-1",
+                category = RecommendationCategory.FAVORITE_RADIOS,
+                kind = RecommendationKind.RADIO,
+                mediaId = "radio:uuid-1",
+                title = "Jazz FM",
+                subtitle = "PT",
+                artworkUri = null,
+            )
+        val track =
+            RecommendationItem(
+                id = "track:1",
+                category = RecommendationCategory.RECENTLY_PLAYED,
+                kind = RecommendationKind.TRACK,
+                mediaId = "track:1",
+                title = "Song",
+                subtitle = "Artist",
+                artworkUri = null,
+            )
+
+        assertEquals("https://images.example/road.jpg", AutoRecommendations.node(playlist)?.artworkUrl)
+        assertEquals("PT", AutoRecommendations.node(radio)?.artist)
+        assertNull(AutoRecommendations.node(track))
+    }
+}

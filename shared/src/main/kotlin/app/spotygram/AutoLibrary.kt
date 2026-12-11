@@ -38,6 +38,7 @@ class AutoNode(
 object AutoLibrary {
     const val ROOT = "mlib:root"
     const val HOME = "mlib:home"
+    const val SUGGESTED = "mlib:suggested"
     const val LIBRARY = "mlib:library"
     const val RADIO = "mlib:radio"
     const val RADIO_FAVORITES = "mlib:radio_favorites"
@@ -89,6 +90,7 @@ object AutoLibrary {
         val radio: String = "",
         val radioFavorites: String = "",
         val radioRecents: String = "",
+        val suggested: String = "For you",
     )
 
     fun root(labels: Labels): List<AutoNode> =
@@ -109,6 +111,7 @@ object AutoLibrary {
             ROOT -> root(labels)
             HOME ->
                 listOf(
+                    folder(SUGGESTED, labels.suggested),
                     collection(RECENT, labels.recent),
                     collection(FAVORITES, labels.favorites),
                     collection(OFFLINE, labels.offline),
@@ -162,6 +165,7 @@ object AutoLibrary {
         when {
             id == ROOT -> folder(ROOT, labels.home)
             id == HOME -> folder(HOME, labels.home)
+            id == SUGGESTED -> folder(SUGGESTED, labels.suggested)
             id == LIBRARY -> folder(LIBRARY, labels.library)
             id == RADIO -> folder(RADIO, labels.radio)
             id == RADIO_FAVORITES -> folder(RADIO_FAVORITES, labels.radioFavorites)

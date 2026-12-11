@@ -252,10 +252,11 @@ class AutoLibraryTest {
     }
 
     @Test
-    fun homeGroupsRecentFavoritesOfflineAndPlaylists() {
+    fun homeGroupsSuggestedRecentFavoritesOfflineAndPlaylists() {
         val ids = AutoLibrary.children(AutoLibrary.HOME, library(), labels).map { it.id }
         assertEquals(
             listOf(
+                AutoLibrary.SUGGESTED,
                 AutoLibrary.RECENT,
                 AutoLibrary.FAVORITES,
                 AutoLibrary.OFFLINE,
@@ -263,6 +264,25 @@ class AutoLibraryTest {
             ),
             ids,
         )
+    }
+
+    @Test
+    fun homeOffersSuggestedAsABrowsableFolder() {
+        val suggested =
+            AutoLibrary.children(AutoLibrary.HOME, library(), labels)
+                .single { it.id == AutoLibrary.SUGGESTED }
+        assertFalse(suggested.playable)
+        assertFalse(suggested.playableCollection)
+        assertEquals("For you", suggested.title)
+        assertEquals(
+            AutoLibrary.SUGGESTED,
+            AutoLibrary.item(AutoLibrary.SUGGESTED, library(), labels)?.id,
+        )
+        assertEquals(
+            listOf(AutoLibrary.HOME, AutoLibrary.LIBRARY, AutoLibrary.RADIO),
+            AutoLibrary.root(labels).map { it.id },
+        )
+        assertTrue(AutoLibrary.children(AutoLibrary.SUGGESTED, library(), labels).isEmpty())
     }
 
     @Test

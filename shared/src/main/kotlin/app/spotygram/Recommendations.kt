@@ -160,7 +160,7 @@ class MyPlaylistsSource(
                 if (playlist.tracks.isEmpty()) {
                     null
                 } else {
-                    val mediaId = "rec:playlist:${playlist.id}"
+                    val mediaId = AutoRecommendations.playlistMediaId(playlist.id)
                     RecommendationItem(
                         id = mediaId,
                         category = category,
@@ -196,7 +196,7 @@ class FavoriteRadiosSource(
                 if (!station.isHttpsPlayable) {
                     null
                 } else {
-                    val mediaId = "radio:${station.uuid}"
+                    val mediaId = AutoRecommendations.radioMediaId(station.uuid)
                     RecommendationItem(
                         id = mediaId,
                         category = category,

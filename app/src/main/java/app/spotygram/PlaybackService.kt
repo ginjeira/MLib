@@ -147,6 +147,18 @@ class PlaybackService : MediaLibraryService() {
                 browser: MediaSession.ControllerInfo,
                 params: LibraryParams?,
             ): ListenableFuture<LibraryResult<androidx.media3.common.MediaItem>> {
+                if (params?.isSuggested == true) {
+                    // Android Auto's Official "For you" root. It is a browsable fallback folder;
+                    // its children are filled by onGetChildren without touching the network.
+                    val labels = labels()
+                    val node =
+                        AutoLibrary.item(AutoLibrary.SUGGESTED, app.library.state.value, labels)
+                            ?: AutoNode(AutoLibrary.SUGGESTED, labels.suggested)
+                    val suggestedParams = LibraryParams.Builder().setSuggested(true).build()
+                    return Futures.immediateFuture(
+                        LibraryResult.ofItem(toMediaItem(node), suggestedParams)
+                    )
+                }
                 val root = toMediaItem(AutoNode(AutoLibrary.ROOT, "MLib"))
                 return Futures.immediateFuture(LibraryResult.ofItem(root, params))
             }
@@ -159,6 +171,31 @@ class PlaybackService : MediaLibraryService() {
                 pageSize: Int,
                 params: LibraryParams?,
             ): ListenableFuture<LibraryResult<ImmutableList<androidx.media3.common.MediaItem>>> {
+                if (parentId == AutoLibrary.SUGGESTED) {
+                    // Single flat list, no categories or sections. Hosts request the first page;
+                    // the list is deliberately capped so it never depends on pagination.
+                    if (page > 0) {
+                        return Futures.immediateFuture(
+                            LibraryResult.ofItemList(
+                                ImmutableList.copyOf(
+                                    emptyList<androidx.media3.common.MediaItem>()
+                                ),
+                                params,
+                            )
+                        )
+                    }
+                    val limit =
+                        minOf(
+                            AutoRecommendations.LIMIT,
+                            if (pageSize > 0) pageSize else AutoRecommendations.LIMIT,
+                        )
+                    val suggested =
+                        app.recommendations(limit)
+                            .mapNotNull(::recommendationMediaItem)
+                    return Futures.immediateFuture(
+                        LibraryResult.ofItemList(ImmutableList.copyOf(suggested), params)
+                    )
+                }
                 val children =
                     AutoLibrary.children(
                         parentId,
@@ -180,13 +217,14 @@ class PlaybackService : MediaLibraryService() {
                 mediaId: String,
             ): ListenableFuture<LibraryResult<androidx.media3.common.MediaItem>> {
                 val node =
-                    AutoLibrary.item(
-                        mediaId,
-                        app.library.state.value,
-                        labels(),
-                        app.radio.favorites.value,
-                        app.radio.recents.value,
-                    )
+                    AutoRecommendations.playlistNode(mediaId, app.library.state.value)
+                        ?: AutoLibrary.item(
+                            mediaId,
+                            app.library.state.value,
+                            labels(),
+                            app.radio.favorites.value,
+                            app.radio.recents.value,
+                        )
                 return Futures.immediateFuture(
                     if (node != null)
                         LibraryResult.ofItem(toMediaItem(node, cappedArtwork(node)), null)
@@ -228,6 +266,13 @@ class PlaybackService : MediaLibraryService() {
                 startPositionMs: Long,
             ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
                 val selectedIndex = if (startIndex in mediaItems.indices) startIndex else 0
+                val recommendedPlaylist =
+                    mediaItems.getOrNull(selectedIndex)
+                        ?.mediaId
+                        ?.takeIf { AutoRecommendations.isPlaylist(it) }
+                if (recommendedPlaylist != null) {
+                    return recommendedPlaylistSetMediaItems(recommendedPlaylist)
+                }
                 if (mediaItems.any { isRadioMediaId(it.mediaId) }) {
                     // Checkpoint the music position before the stream takes the engine.
                     if (mediaItems.any { it.mediaId.startsWith(AutoLibrary.RADIO_PREFIX) }) {
@@ -300,6 +345,13 @@ class PlaybackService : MediaLibraryService() {
                 Futures.immediateFuture(
                     mediaItems.flatMap { item ->
                         when {
+                            // A recommended playlist is a playable leaf that expands to its
+                            // tracks in stored order; it is never browsable in the car.
+                            AutoRecommendations.isPlaylist(item.mediaId) ->
+                                AutoRecommendations.playlistTracks(
+                                    item.mediaId,
+                                    app.library.state.value,
+                                ).map(::trackMediaItem)
                             // Collections are browsable folders; only station leaves resolve.
                             isRadioCollectionId(item.mediaId) -> emptyList()
                             item.mediaId.startsWith(AutoLibrary.RADIO_PREFIX) ->
@@ -336,6 +388,7 @@ class PlaybackService : MediaLibraryService() {
                 listOf(
                     AutoLibrary.ROOT,
                     AutoLibrary.HOME,
+                    AutoLibrary.SUGGESTED,
                     AutoLibrary.LIBRARY,
                     AutoLibrary.RADIO,
                     AutoLibrary.RADIO_FAVORITES,
@@ -375,6 +428,7 @@ class PlaybackService : MediaLibraryService() {
         radioObserver = app.scope.launch {
             combine(app.radio.favorites, app.radio.recents) { _, _ -> Unit }.collect {
                 listOf(
+                    AutoLibrary.SUGGESTED,
                     AutoLibrary.RADIO,
                     AutoLibrary.RADIO_FAVORITES,
                     AutoLibrary.RADIO_RECENTS,
@@ -556,6 +610,74 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
+    /**
+     * Builds a playable, non-browsable recommendation leaf. Playlists stay playable so the
+     * car starts them; only their expansion in onSetMediaItems/onAddMediaItems exposes tracks.
+     */
+    private fun recommendationMediaItem(item: RecommendationItem): androidx.media3.common.MediaItem? {
+        val node = AutoRecommendations.node(item) ?: return null
+        val subtitle = node.artist.takeIf { it.isNotBlank() }
+        val metadata =
+            MediaMetadata.Builder()
+                .setTitle(node.title)
+                .setArtist(subtitle)
+                .setSubtitle(subtitle)
+                .setIsPlayable(true)
+                .setIsBrowsable(false)
+                .setMediaType(
+                    when (item.kind) {
+                        RecommendationKind.PLAYLIST -> MediaMetadata.MEDIA_TYPE_PLAYLIST
+                        RecommendationKind.RADIO -> MediaMetadata.MEDIA_TYPE_RADIO_STATION
+                        else -> MediaMetadata.MEDIA_TYPE_MUSIC
+                    }
+                )
+        val artworkUri = safeArtworkUri(node.artworkUrl)
+        when {
+            artworkUri != null -> metadata.setArtworkUri(artworkUri)
+            node.artworkData != null && node.artworkData.size <= MAX_ITEM_ARTWORK_BYTES ->
+                metadata.setArtworkData(node.artworkData)
+        }
+        return androidx.media3.common.MediaItem.Builder()
+            .setMediaId(node.id)
+            .setMediaMetadata(metadata.build())
+            .build()
+    }
+
+    private fun trackMediaItem(track: Track): androidx.media3.common.MediaItem =
+        androidx.media3.common.MediaItem.Builder()
+            .setMediaId("${AutoLibrary.TRACK_PREFIX}${track.id}")
+            .setUri(Uri.parse("mlib://track/${Uri.encode(track.id)}"))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artist.takeIf { it.isNotBlank() })
+                    .setIsPlayable(true)
+                    .setIsBrowsable(false)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                    .build()
+            )
+            .build()
+
+    /**
+     * Starts a recommended playlist from its first track in stored order. The returned future
+     * contains the full expanded timeline at index 0; PlaybackQueue still owns the real queue
+     * bookkeeping, persistence and listening history.
+     */
+    private fun recommendedPlaylistSetMediaItems(
+        mediaId: String,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        val tracks = AutoRecommendations.playlistTracks(mediaId, app.library.state.value)
+        if (tracks.isEmpty()) return emptySetMediaItems()
+        // A recommendation is an explicit normal-order playlist start. The queue owns the
+        // persisted playback mode; force this start ordered and clear the engine shuffle flag.
+        session.player.shuffleModeEnabled = false
+        queue.start(tracks, 0, PlaybackOrder.ORDERED)
+        val items = tracks.map(::trackMediaItem)
+        return Futures.immediateFuture(
+            MediaSession.MediaItemsWithStartPosition(items, 0, 0L)
+        )
+    }
+
     private fun radioSetMediaItems(
         mediaItems: List<androidx.media3.common.MediaItem>,
         startIndex: Int,
@@ -648,6 +770,7 @@ class PlaybackService : MediaLibraryService() {
             radio = tr(R.string.radio),
             radioFavorites = tr(R.string.radio_favorites),
             radioRecents = tr(R.string.radio_recent),
+            suggested = tr(R.string.suggested),
         )
 
     private fun pageMediaItems(
@@ -698,7 +821,7 @@ class PlaybackService : MediaLibraryService() {
             androidx.media3.common.MediaItem.Builder()
                 .setMediaId(node.id)
                 .setMediaMetadata(metadata.build())
-        if (node.playable && !node.id.startsWith(AutoLibrary.RADIO_PREFIX)) {
+        if (node.playable && node.id.startsWith(AutoLibrary.TRACK_PREFIX)) {
             val trackId = node.id.removePrefix(AutoLibrary.TRACK_PREFIX)
             builder.setUri(Uri.parse("mlib://track/${Uri.encode(trackId)}"))
         }
