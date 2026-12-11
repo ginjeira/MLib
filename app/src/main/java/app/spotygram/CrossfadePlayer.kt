@@ -320,7 +320,6 @@ class CrossfadePlayer(
     ): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
         if (mediaItems.isEmpty()) {
-            externalMode = false
             clearEverything()
             return Futures.immediateVoidFuture()
         }
@@ -948,7 +947,6 @@ class CrossfadePlayer(
     private fun clearEverything() {
         cancelCrossfade()
         machine.reset()
-        externalMode = false
         logicalItems = emptyList()
         currentIndex = 0
         normalAdvanceArmed = false
@@ -961,6 +959,7 @@ class CrossfadePlayer(
             engineB.playWhenReady = false
         }
         applyVolumes()
+        externalMode = false
         invalidateState()
     }
 
