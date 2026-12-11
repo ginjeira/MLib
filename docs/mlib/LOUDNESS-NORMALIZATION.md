@@ -7,8 +7,9 @@ para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. 
 acrescenta tags de álbum (ID3v2/FLAC) e modo álbum automático; a Fase 1c acrescenta o **álbum
 medido** (agregado energy-weighted + fingerprint); a Fase 2 acrescenta a **rampa de ganho**
 (250 ms lineares em dB); a Fase 3 acrescenta um **limiter de segurança** inter-sample
-(`DynamicsProcessing`, API 28+). Não cobre um limiter true-peak sample-accurate, ganho medido no
-desktop, análise remota no servidor nem validação em dispositivo.
+(`DynamicsProcessing`, API 28+); a Fase 4 documenta o **CTA-2075 automático** no Android 15
+(via Media3 1.8.0), **sem alteração de código**. Não cobre um limiter true-peak sample-accurate,
+ganho medido no desktop, análise remota no servidor nem validação em dispositivo.
 
 > **Natureza:** este documento descreve o que a 0.1.65 (não lançada) **realmente** faz,
 > mantendo o histórico da 0.1.64/0.1.60. O que não está implementado está listado explicitamente em
@@ -707,3 +708,74 @@ fronteiras 0 e -6 dBTP e `threshold < limit` em todos os tetos testados.
 - **Validação do effect chain em dispositivo:** falta confirmar a ordem/eficácia real com
   `LoudnessEnhancer`/`Equalizer` por OEM, Bluetooth e Android Auto/DHU.
 - **Android 15:** validação em hardware real continua pendente.
+
+---
+
+## 17. Fase 4 — CTA-2075 / Android 15 (não lançada)
+
+A Fase 4 **não introduz alteração de código**. No **Android 15 (API 35+)** o Media3 **1.8.0**
+passa a oferecer a normalização **CTA-2075** do sistema de forma automática, pelo que o MLib a
+herda apenas por usar o caminho padrão de renderers.
+
+### 17.1 Ativação automática (Media3 1.8.0)
+
+- O `MediaCodecAudioRenderer` do Media3 **1.8.0** cria/utiliza automaticamente o
+  `androidx.media3.exoplayer.mediacodec.LoudnessCodecController` em **API 35+**. Esse controlador
+  aplica o `LoudnessCodecController`/`MediaCodec` com os parâmetros de loudness publicados pela
+  plataforma (CTA-2075).
+- A app usa os **renderers por omissão** (`DefaultRenderersFactory`), **sem** um
+  `RenderersFactory` personalizado. Por isso o controlador é criado e ativo **sem qualquer código
+  de aplicação**.
+- Não existe interruptor a nível da app para ligar/desligar o CTA-2075 sem substituir o renderer;
+  o comportamento segue a plataforma e o codec.
+
+### 17.2 Suporte da plataforma
+
+| Situação | CTA-2075 (plataforma) | Comportamento do MLib |
+|---|---|---|
+| **AAC / xHE-AAC com metadados de loudness embutidos** | Aplicado pela plataforma (API 35+) | Ganho da app (medido/tags) **também** pode aplicar — risco de stacking a validar |
+| **AC-4** | **Não** aceite no caminho de plataforma API 35/36 | Recai em tags/medido da app |
+| **MP3, FLAC, Opus, PCM** (sem metadados de codec) | Não aplicável | Tags ReplayGain / medição como hoje |
+| **AAC/xHE-AAC sem metadados** | Sem efeito | Tags/medido da app |
+
+- Só **AAC/xHE-AAC com metadados de loudness embutidos** beneficiam do CTA-2075 da plataforma.
+  **AC-4 não é aceite** no caminho de plataforma da API 35/36.
+- Para MP3/FLAC/Opus/PCM (e AAC sem metadados) o resultado mantém-se o atual: tags ReplayGain ou
+  loudness medida; sem dados, ganho neutro.
+- **Stacking:** numa faixa com metadados, o CTA-2075 da plataforma e o ganho da app podem somar-se.
+  Não há, sem renderer personalizado, forma de desligar o CTA-2075 a nível da app; validar
+  audivelmente o resultado em **modo Off vs Medido**.
+
+### 17.3 Âmbito e fallback
+
+- **Sem alteração de código** nesta fase: mantêm-se a fórmula de ganho, o medidor BS.1770, a
+  cache, a rampa e o limiter das fases anteriores.
+- As **tags e a medição** continuam a ser o fallback para **AAC sem metadados**, **não-AAC**
+  (MP3/FLAC/Opus/PCM), **AC-4** e **API < 35**.
+- O desktop (mpv) e o caminho de análise não são afetados.
+
+### 17.4 Testes e validação
+
+- **API 35+**, AAC/xHE-AAC **com metadados**: reprodução local e cache Telegram; confirmar
+  playback e ausência de crash.
+- **Sem metadados** e **MP3/FLAC/Opus**: fallback de tags/medido inalterado.
+- **API 26–34**: sem class-load nem crash do caminho CTA-2075.
+- **Crossfade A/B**: validar ambos os motores; o motor pré-carregado não deve duplicar a aplicação
+  nem crashar.
+- **App Off vs Medido**: documentar se o CTA-2075 da plataforma é audível e/ou se empilha com o
+  ganho da app.
+
+### 17.5 Evidência de pesquisa (breve)
+
+- **Release note do Media3 1.5.0** anunciou o suporte de loudness CTA-2075 no renderer de áudio de
+  MediaCodec para Android 15.
+- **Código-fonte do Media3 1.8.0**: o `MediaCodecAudioRenderer` instancia/usa o
+  `LoudnessCodecController` quando a plataforma o suporta (API 35+), no caminho padrão de
+  renderers que a app já usa.
+
+### 17.6 Residual
+
+- **Validação em dispositivo pendente:** stacking CTA-2075 + ganho da app, ausência de crash em
+  API 26–34 e comportamento em crossfade A/B por confirmar (ver
+  [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md)).
+- **Sem controlo a nível da app** sobre o CTA-2075 sem um `RenderersFactory` personalizado.

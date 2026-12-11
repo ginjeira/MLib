@@ -1,7 +1,7 @@
-# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.64)
+# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.65)
 
 **Data:** 11-12-2026
-**Versão:** 0.1.64 (versionCode 1064), publicada em 11-12-2026 (run 48680057806). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado) e a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming.
+**Versão:** 0.1.64 (versionCode 1064), publicada em 11-12-2026 (run 48680057806). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, e a 0.1.65 (não lançada) a da Fase 4 (CTA-2075/Android 15).
 **Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade, os duplicados, o equalizador personalizado/por superfície e a normalização de streaming, e as regressões de metadata/serviço.
 **Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (52 testes de servidor + 533 de desktop = 585), mas não substitui saída de áudio física nem uma head-unit.
 
@@ -42,6 +42,19 @@
 - [ ] **Fallback ReplayGain**: faixa local MP3/FLAC com tags e sem medição usa as tags; faixa sem tags e sem medição fica neutra.
 - [ ] Faixa **M4A/MP4/OGG/Opus/WAV** local é medida diretamente no modo medido.
 - [ ] Modo **Desligado** e **Tags ReplayGain** comportam-se como descrito (sem regressão).
+
+### 3.1 Fase 4 — CTA-2075 / Android 15 (0.1.65, não lançada)
+
+> Verificação da normalização CTA-2075 automática do Android 15 (API 35+) via Media3 1.8.0,
+> sem alteração de código. Detalhe em
+> [`LOUDNESS-NORMALIZATION.md`](LOUDNESS-NORMALIZATION.md#17-fase-4--cta-2075--android-15-não-lançada).
+
+- [ ] **[0.1.65] API 35+ com AAC/xHE-AAC e metadados de loudness embutidos, ficheiro local: reprodução sem crash e áudio coerente.**
+- [ ] **[0.1.65] API 35+ com AAC/xHE-AAC e metadados, faixa em cache Telegram: reprodução sem crash e áudio coerente.**
+- [ ] **[0.1.65] AAC/xHE-AAC sem metadados e MP3/FLAC/Opus: fallback de tags/medido inalterado (sem regressão).**
+- [ ] **[0.1.65] API 26–34: sem class-load nem crash do caminho CTA-2075.**
+- [ ] **[0.1.65] Crossfade A/B com CTA-2075: ambos os motores; o motor pré-carregado não duplica a aplicação nem crasha.**
+- [ ] **[0.1.65] Normalização da app Off vs Medido: documentar se o CTA-2075 da plataforma é audível e/ou se empilha com o ganho da app.**
 
 ## 4. Crossfade
 
@@ -122,6 +135,7 @@
 | Latch de crossfade (0.1.62) | PENDENTE | — |
 | Lote 1+2 (0.1.63) | PENDENTE | — |
 | Lote 3 + normalização (0.1.64) | PENDENTE | — |
+| CTA-2075/Android 15 (0.1.65) | PENDENTE | — |
 | Metadata/serviço | PENDENTE | — |
 
 **Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade, a 0.1.63 acrescenta Lote 1+2 (duplicados e EQ personalizado) e a 0.1.64 acrescenta Lote 3 (EQ por superfície) e a normalização de streaming, todos por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
