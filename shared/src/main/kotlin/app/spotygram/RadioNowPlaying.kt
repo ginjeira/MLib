@@ -38,26 +38,57 @@ private const val ARTWORK_USER_AGENT = "MLib/1.0 (https://github.com/ginjeira/ML
 
 private val icySeparator = Regex("\\s+[\\-\\u2013\\u2014]\\s+")
 private val icyUnknown =
-    setOf("unknown", "unknown artist", "unknown title", "n/a", "na", "null", "-", "--", "\u2013", "\u2014")
+    setOf(
+        "unknown",
+        "unknown artist",
+        "unknown title",
+        "unknown - unknown",
+        "unknown artist - unknown",
+        "unknown artist - unknown title",
+        "unknown - unknown title",
+        "n/a",
+        "na",
+        "null",
+        "-",
+        "--",
+        "\u2013",
+        "\u2014",
+    )
 private val icyWhitespace = Regex("\\s+")
-private val icyStreamTitle = Regex("StreamTitle\\s*=\\s*'([^']*)'", RegexOption.IGNORE_CASE)
+
+/** Accepts double, single and unquoted `StreamTitle` values, with or without `;`. */
+private val icyStreamTitle =
+    Regex(
+        """StreamTitle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\r\n]*))""",
+        RegexOption.IGNORE_CASE,
+    )
 
 /**
  * Parses the `StreamTitle` carried by an ICY metadata block. The stream convention is
  * `Artist - Title`; both ASCII hyphens and Unicode en/em dashes surrounded by spaces are
- * accepted. A bare title keeps the whole text as [IcyTrack.title]. Empty or placeholder
- * values return null so the caller keeps the current station state.
+ * accepted. A no-space hyphen (`Artist-Title`) is not a separator and stays a bare title.
+ * A bare title keeps the whole text as [IcyTrack.title]. Empty or placeholder values return
+ * null so the caller keeps the current station state.
  */
 internal fun parseIcyNowPlaying(raw: String?): IcyTrack? {
-    var text =
-        raw.orEmpty()
-            .filterNot(Char::isISOControl)
-            .trim()
-            .take(MAX_ICY_TITLE_CHARS)
+    var text = raw.orEmpty().filterNot(Char::isISOControl).trim()
     if (text.isEmpty()) return null
-    icyStreamTitle.find(text)?.let { match -> text = match.groupValues[1].trim() }
+    val streamTitle = icyStreamTitle.findAll(text).lastOrNull()
+    if (streamTitle != null) {
+        text =
+            streamTitle.groupValues
+                .drop(1)
+                .firstOrNull(String::isNotEmpty)
+                .orEmpty()
+    }
+    text = text.trim().trim('\uFEFF', '\u0000').trim().take(MAX_ICY_TITLE_CHARS)
     if (text.isEmpty()) return null
-    if (icyWhitespace.replace(text.lowercase(), " ").trim() in icyUnknown) return null
+    val unknownKey =
+        icyWhitespace.replace(
+            text.lowercase().filterNot { it == '\uFEFF' || it == '\u0000' },
+            " ",
+        ).trim()
+    if (unknownKey in icyUnknown) return null
     val separator = icySeparator.find(text)
     if (separator != null) {
         val artist = text.substring(0, separator.range.first).trim()
@@ -87,6 +118,69 @@ internal fun normalizedRadioArtwork(value: String?): String {
         url.startsWith("data:image/", ignoreCase = true) -> url
         else -> ""
     }
+}
+
+private val radioFaviconScheme = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
+
+/** Parses an HTTPS-capable homepage or stream base, upgrading cleartext URLs. */
+private fun radioFaviconBase(value: String?): URL? {
+    val trimmed = value?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    val upgraded =
+        when {
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("http://", ignoreCase = true) -> "https://" + trimmed.substring(7)
+            trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            else -> return null
+        }
+    return runCatching { URL(upgraded) }
+        .getOrNull()
+        ?.takeIf { it.protocol.equals("https", ignoreCase = true) && it.host.isNotBlank() }
+}
+
+/** Host-derived favicon used when a station has no usable logo of its own. */
+private fun radioFaviconFallback(homepage: String?, streamUrl: String?): String {
+    val host =
+        radioFaviconBase(homepage)?.host?.takeIf(String::isNotBlank)
+            ?: radioFaviconBase(streamUrl)?.host?.takeIf(String::isNotBlank)
+            ?: return ""
+    return "https://$host/favicon.ico"
+}
+
+/**
+ * Normalizes a station favicon into an HTTPS (or data) URL the loaders can render.
+ * Cleartext and protocol-relative URLs are upgraded, relative paths are resolved against
+ * the homepage/stream, and a missing or unsupported value falls back to the site's
+ * `favicon.ico`. The persisted raw [RadioStation.favicon] is never mutated.
+ */
+internal fun normalizedRadioFavicon(
+    favicon: String?,
+    homepage: String?,
+    streamUrl: String?,
+): String {
+    val fallback = radioFaviconFallback(homepage, streamUrl)
+    val raw = favicon?.trim().orEmpty()
+    if (raw.isEmpty()) return fallback
+    if (raw.startsWith("data:image/", ignoreCase = true)) {
+        return if (raw.length <= MAX_RADIO_ARTWORK_URI_CHARS) raw else fallback
+    }
+    val candidate =
+        when {
+            raw.startsWith("//") -> "https:$raw"
+            raw.startsWith("http://", ignoreCase = true) -> "https://" + raw.substring(7)
+            raw.startsWith("https://", ignoreCase = true) -> raw
+            radioFaviconScheme.containsMatchIn(raw) -> return fallback
+            else -> {
+                val base = radioFaviconBase(homepage) ?: radioFaviconBase(streamUrl)
+                    ?: return fallback
+                runCatching { URL(base, raw).toString() }.getOrNull() ?: return fallback
+            }
+        }
+    val parsed = runCatching { URL(candidate) }.getOrNull() ?: return fallback
+    if (!parsed.protocol.equals("https", ignoreCase = true) || parsed.host.isBlank()) {
+        return fallback
+    }
+    return if (candidate.length <= MAX_RADIO_ARTWORK_URI_CHARS) candidate else fallback
 }
 
 /** Applies the now-playing → station logo → caller fallback order. */

@@ -448,13 +448,13 @@ class SpotygramApp(val platform: Platform) {
                     uri = station.urlResolved,
                     title = station.name,
                     artist = station.tags.ifBlank { null },
-                    artworkUri = station.favicon.ifBlank { null },
+                    artworkUri = station.logoUrl.ifBlank { null },
                     mimeType = if (station.hls) EXTERNAL_HLS_MIME_TYPE else null,
                     isLive = true,
                     mediaId = "radio:${station.uuid}",
                 )
             if (started) {
-                radio.beginNowPlaying(station.uuid, station.name, station.favicon)
+                radio.beginNowPlaying(station.uuid, station.name)
             } else {
                 platform.logPlaybackError("radio-start:${station.uuid}")
             }

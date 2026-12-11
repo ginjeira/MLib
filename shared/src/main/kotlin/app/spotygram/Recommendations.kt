@@ -213,7 +213,7 @@ class FavoriteRadiosSource(
                         mediaId = mediaId,
                         title = station.name,
                         subtitle = radioRecommendationSubtitle(station),
-                        artworkUri = recommendationArtwork(station.favicon),
+                        artworkUri = recommendationArtwork(station.logoUrl),
                         rank = index.toFloat(),
                     )
                 }

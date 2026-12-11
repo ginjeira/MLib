@@ -67,6 +67,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -832,7 +833,7 @@ private fun RadioStationRow(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StationArtwork(station.favicon, 52.dp)
+        StationArtwork(station.logoUrl, 52.dp, label = station.name)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -940,24 +941,45 @@ private fun FavoriteStationRow(
     }
 }
 
+private fun stationInitials(label: String): String =
+    label.trim()
+        .split(Regex("\\s+"))
+        .asSequence()
+        .filter(String::isNotBlank)
+        .take(2)
+        .map { it.first().uppercaseChar() }
+        .joinToString("")
+
 @Composable
 internal fun StationArtwork(
     url: String,
     size: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
+    label: String = "",
 ) {
+    val initials = stationInitials(label)
     Box(
         modifier.size(size)
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            Icons.Rounded.Radio,
-            null,
-            Modifier.size(size * 0.45f),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (initials.isEmpty()) {
+            Icon(
+                Icons.Rounded.Radio,
+                null,
+                Modifier.size(size * 0.45f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Text(
+                initials,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = with(LocalDensity.current) { (size * 0.4f).toSp() },
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
         safeArtwork(url)?.let { artwork ->
             AsyncImage(
                 model = artwork,

@@ -260,7 +260,7 @@ class RecommendationSourcesTest {
             }
 
         val items = source.recommendations(10)
-        assertNull(items[0].artworkUri)
+        assertEquals("https://images.example/a.png", items[0].artworkUri)
         assertEquals("data:image/png;base64,abc", items[1].artworkUri)
         assertEquals("https://images.example/b.png", items[2].artworkUri)
         assertEquals(1, source.recommendations(1).size)

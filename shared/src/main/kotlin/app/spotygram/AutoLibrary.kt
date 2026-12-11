@@ -368,7 +368,7 @@ object AutoLibrary {
     }
 
     private fun stationNode(station: RadioStation): AutoNode {
-        val artwork = stationArtwork(station.favicon)
+        val artwork = stationArtwork(station.logoUrl)
         return AutoNode(
             id = "$RADIO_PREFIX${station.uuid}",
             title = station.name,

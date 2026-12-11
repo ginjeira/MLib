@@ -475,25 +475,19 @@ class RadioRepository(
 
     /**
      * Starts a fresh now-playing session for [stationUuid]. A different station replaces the
-     * current song/artwork; the same station keeps an already received ICY title so duplicate
-     * playlist transitions do not flicker the metadata.
+     * current song and cover; the same station keeps an already received ICY title and song
+     * cover so duplicate playlist transitions do not flicker the metadata.
      */
-    fun beginNowPlaying(
-        stationUuid: String,
-        stationName: String,
-        artworkUri: String = "",
-    ) {
+    fun beginNowPlaying(stationUuid: String, stationName: String) {
         val id = stationUuid.trim()
         if (id.isEmpty()) return
         val name = stationName.trim().take(200)
-        val artwork = normalizedRadioArtwork(artworkUri)
         val current = _nowPlaying.value
         if (current.stationUuid == id) {
-            if (current.stationName == name && current.artworkUri == artwork) return
+            if (current.stationName == name) return
             _nowPlaying.value =
                 current.copy(
                     stationName = name.ifBlank { current.stationName },
-                    artworkUri = current.artworkUri.ifBlank { artwork },
                     updatedAt = nowMillis(),
                 )
             return
@@ -504,28 +498,32 @@ class RadioRepository(
             RadioNowPlaying(
                 stationUuid = id,
                 stationName = name,
-                artworkUri = artwork,
                 updatedAt = nowMillis(),
             )
     }
 
     /**
-     * Applies an ICY `StreamTitle` to the active station. The station favicon is used until a
-     * provider cover arrives, and the cover lookup runs off the caller/UI thread.
+     * Applies an ICY `StreamTitle` to the active station. A song text update initializes the
+     * now-playing state when it is still missing (an early ICY event or a transient clear),
+     * and the artwork stays empty until a provider cover is found; the UI uses the station
+     * logo as the fallback in the meantime. The cover lookup runs off the caller/UI thread.
      */
     fun updateNowPlayingTitle(rawTitle: String, stationUuid: String? = null) {
-        val current = _nowPlaying.value
-        if (current.stationUuid.isEmpty()) return
+        var current = _nowPlaying.value
         val expected = stationUuid?.trim().orEmpty()
+        if (current.stationUuid.isEmpty()) {
+            beginNowPlaying(expected, station(expected)?.name.orEmpty())
+            current = _nowPlaying.value
+            if (expected.isEmpty()) return
+        }
         if (expected.isNotEmpty() && expected != current.stationUuid) return
         val parsed = parseIcyNowPlaying(rawTitle) ?: return
         if (current.songTitle == parsed.title && current.artist == parsed.artist) return
-        val fallback = normalizedRadioArtwork(station(current.stationUuid)?.favicon)
         _nowPlaying.value =
             current.copy(
                 songTitle = parsed.title,
                 artist = parsed.artist,
-                artworkUri = fallback,
+                artworkUri = "",
                 updatedAt = nowMillis(),
             )
         scheduleArtwork(current.stationUuid, parsed.artist, parsed.title)

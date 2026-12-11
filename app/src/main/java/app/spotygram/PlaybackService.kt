@@ -14,6 +14,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.metadata.icy.IcyInfo
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
@@ -462,22 +463,91 @@ class PlaybackService : MediaLibraryService() {
                     if (isPlaying) beginRadioItem(player.currentMediaItem)
                 }
 
+                // HLS stations do not carry ICY; their timed ID3 arrives as
+                // TextInformationFrame. ICY can also race the item transition, so the title
+                // is applied even when the now-playing state is still empty.
                 override fun onMetadata(metadata: Metadata) {
                     val item = player.currentMediaItem ?: return
                     val uuid = item.radioStationUuid() ?: return
                     if (!item.isExternalStreamItem()) return
+                    if (app.radio.nowPlaying.value.stationUuid != uuid) {
+                        beginRadioItem(item)
+                    }
+                    var txxxStreamTitle = ""
+                    var icyTitle = ""
+                    var id3Title = ""
+                    var id3Artist = ""
                     for (index in 0 until metadata.length()) {
-                        val entry = metadata.get(index)
-                        if (entry is IcyInfo) {
-                            entry.title
-                                ?.takeIf(String::isNotBlank)
-                                ?.let { app.radio.updateNowPlayingTitle(it, uuid) }
-                            return
+                        when (val entry = metadata.get(index)) {
+                            is IcyInfo -> {
+                                val text = icyText(entry)
+                                if (text.isNotBlank()) icyTitle = text
+                            }
+                            is TextInformationFrame -> {
+                                val value = entry.values.firstOrNull()?.trim()
+                                if (!value.isNullOrBlank()) {
+                                    when (entry.id) {
+                                        "TXXX" ->
+                                            when {
+                                                entry.description.equals(
+                                                    "StreamTitle",
+                                                    ignoreCase = true,
+                                                ) -> txxxStreamTitle = value
+                                                entry.description.equals(
+                                                    "title",
+                                                    ignoreCase = true,
+                                                ) ||
+                                                    entry.description.equals(
+                                                        "songtitle",
+                                                        ignoreCase = true,
+                                                    ) ||
+                                                    entry.description.equals(
+                                                        "nowplaying",
+                                                        ignoreCase = true,
+                                                    ) ||
+                                                    entry.description.equals(
+                                                        "now_playing",
+                                                        ignoreCase = true,
+                                                    ) -> id3Title = value
+                                                entry.description.equals(
+                                                    "artist",
+                                                    ignoreCase = true,
+                                                ) -> id3Artist = value
+                                            }
+                                        "TIT2", "TT2" -> id3Title = value
+                                        "TPE1", "TP1" -> id3Artist = value
+                                    }
+                                }
+                            }
                         }
                     }
+                    val title =
+                        when {
+                            txxxStreamTitle.isNotBlank() -> txxxStreamTitle
+                            icyTitle.isNotBlank() -> icyTitle
+                            id3Title.isNotBlank() && id3Artist.isNotBlank() ->
+                                "$id3Artist - $id3Title"
+                            id3Title.isNotBlank() -> id3Title
+                            else -> return
+                        }
+                    app.radio.updateNowPlayingTitle(title, uuid)
                 }
             }
         )
+    }
+
+    /**
+     * Reads an ICY entry as text. Media3's [IcyInfo.title] is null for nonstandard metadata,
+     * so the raw block is decoded as UTF-8 and retried as ISO-8859-1 when it is invalid.
+     */
+    private fun icyText(entry: IcyInfo): String {
+        entry.title?.trim()?.takeIf(String::isNotBlank)?.let { return it }
+        var text = entry.rawMetadata.decodeToString(throwOnInvalidSequence = false)
+            .trimEnd('\u0000')
+        if (text.contains('\uFFFD')) {
+            text = entry.rawMetadata.toString(Charsets.ISO_8859_1).trimEnd('\u0000')
+        }
+        return text.trim()
     }
 
     private fun beginRadioItem(item: androidx.media3.common.MediaItem?) {
@@ -491,8 +561,6 @@ class PlaybackService : MediaLibraryService() {
         app.radio.beginNowPlaying(
             stationUuid = uuid,
             stationName = station?.name ?: item.mediaMetadata.title?.toString().orEmpty(),
-            artworkUri =
-                station?.favicon ?: item.mediaMetadata.artworkUri?.toString().orEmpty(),
         )
     }
 
@@ -616,10 +684,7 @@ class PlaybackService : MediaLibraryService() {
     private fun radioMediaItem(station: RadioStation): androidx.media3.common.MediaItem? {
         // Never expose an OPML/Tune.ashx placeholder (or a plain HTTP URL) to ExoPlayer.
         if (!station.isHttpsPlayable || station.isTuneInPlaceholder) return null
-        val artwork =
-            station.favicon.trim().takeIf {
-                it.startsWith("https://") || it.startsWith("data:image/")
-            }
+        val artwork = station.logoUrl.takeIf(String::isNotBlank)
         return radioNativeMediaItem(
             uri = station.urlResolved,
             title = station.name,

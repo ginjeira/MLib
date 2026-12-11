@@ -186,7 +186,7 @@ class AutoLibraryTest {
     }
 
     @Test
-    fun radioFaviconAcceptsOnlyHttpsOrData() {
+    fun radioFaviconNormalizesHttpsOrData() {
         val http = station("http", favicon = "http://stream.example/cover.png")
         val data = station("data", favicon = "data:image/png;base64,QQ==")
         val nodes =
@@ -196,7 +196,7 @@ class AutoLibraryTest {
                 labels,
                 radioFavorites = listOf(http, data),
             )
-        assertEquals("", nodes[0].artworkUrl)
+        assertEquals("https://stream.example/cover.png", nodes[0].artworkUrl)
         assertNull(nodes[0].artworkData)
         assertEquals("", nodes[1].artworkUrl)
         assertArrayEquals(byteArrayOf('A'.code.toByte()), nodes[1].artworkData)

@@ -64,7 +64,7 @@ internal fun RadioMiniPlayer(
     val artwork =
         radioArtworkChain(
             activeNow?.artworkUri.orEmpty(),
-            station?.favicon.orEmpty(),
+            station?.logoUrl.orEmpty(),
             item.artwork,
         )
     val position = favoritePosition(favorites, station?.uuid ?: radioStationId(item))
@@ -90,6 +90,7 @@ internal fun RadioMiniPlayer(
             StationArtwork(
                 artwork,
                 if (narrow) 36.dp else 44.dp,
+                label = stationName,
             )
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 Text(
@@ -194,7 +195,7 @@ internal fun RadioPlayerScreen(
     val artwork =
         radioArtworkChain(
             activeNow?.artworkUri.orEmpty(),
-            station?.favicon.orEmpty(),
+            station?.logoUrl.orEmpty(),
             item.artwork,
         )
 
@@ -347,6 +348,7 @@ internal fun RadioPlayerScreen(
                 artwork,
                 ambientSize,
                 Modifier.blur(80.dp, BlurredEdgeTreatment.Unbounded).alpha(0.3f),
+                label = stationName,
             )
         }
         Box(
@@ -371,6 +373,7 @@ internal fun RadioPlayerScreen(
                 artwork,
                 160.dp,
                 Modifier.blur(48.dp, BlurredEdgeTreatment.Unbounded).alpha(0.18f),
+                label = stationName,
             )
         }
         Column(
@@ -415,7 +418,12 @@ internal fun RadioPlayerScreen(
                     Modifier.then(if (wide) Modifier else Modifier.weight(1f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    StationArtwork(artwork, cover, Modifier.glassContent())
+                    StationArtwork(
+                        artwork,
+                        cover,
+                        Modifier.glassContent(),
+                        label = stationName,
+                    )
                 }
                 if (wide)
                     Column(Modifier.weight(1f)) {

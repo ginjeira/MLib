@@ -69,7 +69,7 @@ private fun radioSessionMetadata(
         }
     val artwork =
         safeExternalArtworkUri(now.artworkUri)
-            ?: safeExternalArtworkUri(station?.favicon)
+            ?: safeExternalArtworkUri(station?.logoUrl)
             ?: safeExternalArtworkUri(base.artworkUri?.toString())
     return base.buildUpon()
         .setTitle(title)

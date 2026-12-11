@@ -886,12 +886,56 @@ class RadioRepositoryTest {
         assertEquals("New", repository.recents.value.single().name)
     }
 
+    @Test
+    fun nowPlayingStartsWithoutStationArtworkAndPreservesSameStationSong() = runBlocking {
+        val repository = repository(RoutingTransport())
+
+        repository.beginNowPlaying("u1", "Station")
+        assertEquals("", repository.nowPlaying.value.artworkUri)
+        assertEquals("Station", repository.nowPlaying.value.stationName)
+
+        repository.updateNowPlayingTitle("Artist - Song", "u1")
+        assertEquals("Artist", repository.nowPlaying.value.artist)
+        assertEquals("Song", repository.nowPlaying.value.songTitle)
+        assertEquals("", repository.nowPlaying.value.artworkUri)
+
+        repository.beginNowPlaying("u1", "Renamed")
+        assertEquals("Artist", repository.nowPlaying.value.artist)
+        assertEquals("Song", repository.nowPlaying.value.songTitle)
+        assertEquals("Renamed", repository.nowPlaying.value.stationName)
+        assertEquals("u1", repository.nowPlaying.value.stationUuid)
+        assertEquals("", repository.nowPlaying.value.artworkUri)
+
+        repository.updateNowPlayingTitle("Unknown", "u1")
+        assertEquals("Artist", repository.nowPlaying.value.artist)
+        assertEquals("Song", repository.nowPlaying.value.songTitle)
+
+        repository.beginNowPlaying("u2", "Other")
+        assertEquals("u2", repository.nowPlaying.value.stationUuid)
+        assertTrue(repository.nowPlaying.value.songTitle.isEmpty())
+        assertTrue(repository.nowPlaying.value.artist.isEmpty())
+        assertEquals("", repository.nowPlaying.value.artworkUri)
+    }
+
+    @Test
+    fun updateNowPlayingTitleInitializesMissingState() = runBlocking {
+        val repository = repository(RoutingTransport())
+
+        repository.updateNowPlayingTitle("Artist - Song", "u1")
+
+        assertEquals("u1", repository.nowPlaying.value.stationUuid)
+        assertEquals("Artist", repository.nowPlaying.value.artist)
+        assertEquals("Song", repository.nowPlaying.value.songTitle)
+        assertTrue(repository.nowPlaying.value.artworkUri.isEmpty())
+    }
+
     private fun repository(
         transport: RadioBrowserTransport,
         played: MutableList<RadioStation> = mutableListOf(),
         available: () -> Boolean = { true },
         store: RadioStore = RadioStore(RepoPreferences()),
         onLastRadio: (String) -> Unit = {},
+        artworkLookup: RadioArtworkLookup = RadioArtworkLookup(fetcher = { null }, sleep = {}),
         nowMillis: () -> Long = System::currentTimeMillis,
         probe: RadioProbe = healthyProbe(),
         healthStore: RadioHealthStore = RadioHealthStore(nowMillis = nowMillis),
@@ -923,6 +967,7 @@ class RadioRepositoryTest {
                 }
             },
             onLastRadio = onLastRadio,
+            artworkLookup = artworkLookup,
             nowMillis = nowMillis,
             probe = probe,
             healthStore = healthStore,

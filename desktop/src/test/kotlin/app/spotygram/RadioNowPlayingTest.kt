@@ -55,6 +55,58 @@ class RadioNowPlayingTest {
     }
 
     @Test
+    fun parsesDoubleQuotedStreamTitleWithoutTrailingSemicolon() {
+        assertEquals(
+            IcyTrack("Daft Punk", "Get Lucky"),
+            parseIcyNowPlaying("StreamTitle=\"Daft Punk - Get Lucky\""),
+        )
+    }
+
+    @Test
+    fun parsesUnquotedStreamTitleWithSemicolon() {
+        assertEquals(
+            IcyTrack("Daft Punk", "Get Lucky"),
+            parseIcyNowPlaying("StreamTitle=Daft Punk - Get Lucky;"),
+        )
+    }
+
+    @Test
+    fun parsesUnquotedStreamTitleWithoutSemicolon() {
+        assertEquals(
+            IcyTrack("Daft Punk", "Get Lucky"),
+            parseIcyNowPlaying("StreamTitle=Daft Punk - Get Lucky"),
+        )
+    }
+
+    @Test
+    fun lastStreamTitleWins() {
+        assertEquals(
+            IcyTrack("Artist", "Title"),
+            parseIcyNowPlaying("StreamTitle='First - One';StreamTitle=\"Artist - Title\""),
+        )
+    }
+
+    @Test
+    fun nulPaddingAndBomAreIgnored() {
+        assertEquals(
+            IcyTrack("Daft Punk", "Get Lucky"),
+            parseIcyNowPlaying("\uFEFF\u0000Daft Punk - Get Lucky\u0000"),
+        )
+    }
+
+    @Test
+    fun unknownDashUnknownIsRejected() {
+        assertNull(parseIcyNowPlaying("unknown - unknown"))
+        assertNull(parseIcyNowPlaying("Unknown Artist - Unknown"))
+        assertNull(parseIcyNowPlaying("unknown - unknown title"))
+    }
+
+    @Test
+    fun noSpaceHyphenStaysABareTitle() {
+        assertEquals(IcyTrack("", "Artist-Title"), parseIcyNowPlaying("Artist-Title"))
+    }
+
+    @Test
     fun artworkKeyNormalizesCaseAccentsAndPunctuation() {
         assertEquals(
             radioArtworkKey("Beyonc\u00e9", "Halo"),
@@ -113,6 +165,80 @@ class RadioNowPlayingTest {
             radioArtworkChain("http://cdn.example/cover.jpg", "https://cdn.example/logo.png"),
         )
         assertEquals("", radioArtworkChain("", "http://cdn.example/logo.png"))
+    }
+
+    @Test
+    fun faviconUpgradesCleartextAndProtocolRelativeUrls() {
+        assertEquals(
+            "https://cdn.example/a.png",
+            normalizedRadioFavicon("http://cdn.example/a.png", null, null),
+        )
+        assertEquals(
+            "https://cdn.example/a.png",
+            normalizedRadioFavicon("//cdn.example/a.png", null, null),
+        )
+    }
+
+    @Test
+    fun faviconResolvesRelativePathsAgainstHomepage() {
+        assertEquals(
+            "https://cdn.example/icon.png",
+            normalizedRadioFavicon("/icon.png", "https://cdn.example/page", null),
+        )
+        assertEquals(
+            "https://cdn.example/icon.png",
+            normalizedRadioFavicon("icon.png", "https://cdn.example/page", null),
+        )
+    }
+
+    @Test
+    fun faviconFallsBackToHomepageOrStreamHost() {
+        assertEquals(
+            "https://cdn.example/favicon.ico",
+            normalizedRadioFavicon("", "https://cdn.example/page", null),
+        )
+        assertEquals(
+            "https://stream.example/favicon.ico",
+            normalizedRadioFavicon("", "", "https://stream.example/live"),
+        )
+        assertEquals(
+            "https://cdn.example/favicon.ico",
+            normalizedRadioFavicon("ftp://cdn.example/x.png", "https://cdn.example/page", null),
+        )
+        assertEquals("", normalizedRadioFavicon("ftp://cdn.example/x.png", null, null))
+        assertTrue(
+            normalizedRadioFavicon("not a url", null, null).let {
+                it.isEmpty() || it.startsWith("https://")
+            }
+        )
+        assertTrue(!normalizedRadioFavicon("ftp://cdn.example/x.png", null, null).startsWith("http://"))
+    }
+
+    @Test
+    fun faviconKeepsDataUrisAndStationLogoUrlDerivesFromRawFavicon() {
+        assertEquals(
+            "data:image/png;base64,xx",
+            normalizedRadioFavicon("data:image/png;base64,xx", null, null),
+        )
+        val station =
+            RadioStation(
+                uuid = "station-1",
+                name = "Station",
+                urlResolved = "https://stream.example/live",
+                homepage = "",
+                favicon = "http://cdn.example/a.png",
+                tags = "",
+                countryCode = "",
+                language = "",
+                codec = "MP3",
+                bitrate = 128,
+                hls = false,
+                lastCheckOk = true,
+                sslError = false,
+                clickCount = 0,
+                votes = 0,
+            )
+        assertEquals("https://cdn.example/a.png", station.logoUrl)
     }
 
     @Test
