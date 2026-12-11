@@ -945,4 +945,14 @@
     <string name="radio_https_only">Only HTTPS streams are supported.</string>
     <string name="radio_https_only_help">This station uses an insecure HTTP address and cannot be played or saved as a favourite. Try again later or choose another station.</string>
     <string name="radio_unsupported_desktop">Radio playback is not available on desktop.</string>
+    <string name="section_music">Music</string>
+    <string name="section_radio">Radio</string>
+    <string name="section_podcasts">Podcasts</string>
+    <string name="section_podcasts_soon">Coming soon</string>
+    <string name="radio_discover">Discover</string>
+    <string name="radio_favorites_empty_title">No favourite stations yet</string>
+    <string name="radio_favorites_empty_help">Search for stations and tap the heart to save them here.</string>
+    <string name="radio_previous_station">Previous station</string>
+    <string name="radio_next_station">Next station</string>
+    <string name="radio_open_player">Open radio player</string>
 </resources>

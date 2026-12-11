@@ -950,4 +950,14 @@
     <string name="radio_https_only">Apenas transmissões HTTPS são suportadas.</string>
     <string name="radio_https_only_help">Esta estação usa um endereço HTTP não seguro e não pode ser reproduzida nem guardada nos favoritos. Tente novamente mais tarde ou escolha outra estação.</string>
     <string name="radio_unsupported_desktop">A reprodução de rádio não está disponível no computador.</string>
+    <string name="section_music">Música</string>
+    <string name="section_radio">Rádio</string>
+    <string name="section_podcasts">Podcasts</string>
+    <string name="section_podcasts_soon">Em breve</string>
+    <string name="radio_discover">Descobrir</string>
+    <string name="radio_favorites_empty_title">Ainda sem estações favoritas</string>
+    <string name="radio_favorites_empty_help">Pesquise estações e toque no coração para as guardar aqui.</string>
+    <string name="radio_previous_station">Estação anterior</string>
+    <string name="radio_next_station">Estação seguinte</string>
+    <string name="radio_open_player">Abrir leitor de rádio</string>
 </resources>

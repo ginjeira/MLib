@@ -41,9 +41,13 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+
+private const val SECTION_MUSIC = 0
+private const val SECTION_RADIO = 1
 
 @OptIn(
     ExperimentalMaterial3Api::class,
@@ -82,17 +86,45 @@ fun SpotygramUI(
     val playing = observePlayer(player).copy(order = mode.order, repeat = mode.repeat)
     val crossfade by app.crossfadeState.collectAsStateWithLifecycle()
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
+    val radioFavorites by app.radio.favorites.collectAsStateWithLifecycle()
+    val radioRecents by app.radio.recents.collectAsStateWithLifecycle()
+    val externalItem = player?.takeIf { it.isExternalMode() }?.currentMediaItem
+    val externalStation =
+        remember(externalItem, radioFavorites, radioRecents) {
+            val uuid = radioStationId(externalItem)
+            externalItem?.let { item ->
+                radioFavorites.firstOrNull { it.uuid == uuid }
+                    ?: radioRecents.firstOrNull { it.uuid == uuid }
+                    ?: uuid?.let(app.radio::station)
+            }
+        }
     var localMode by rememberSaveable { mutableStateOf(app.prefs.getBoolean("local_mode", false)) }
     var connect by rememberSaveable { mutableStateOf(false) }
-    val destinationKeys = listOf("music", "favorites", "playlists", "albums", "chats", "artists", "radio")
+    val destinationKeys = listOf("music", "favorites", "playlists", "albums", "chats", "artists")
+    val lastDestination = app.prefs.getString("last_destination", "home")
+    val savedSection = app.prefs.getString("last_section", null)
+    var section by rememberSaveable {
+        mutableIntStateOf(
+            if (
+                savedSection == "RADIO" ||
+                    (savedSection == null && lastDestination == "radio")
+            )
+                SECTION_RADIO
+            else SECTION_MUSIC
+        )
+    }
     var tab by rememberSaveable {
         mutableIntStateOf(
-            when (val saved = app.prefs.getString("last_destination", "home")) {
+            when (lastDestination) {
                 "home" -> -1
                 "search" -> -2
-                else -> destinationKeys.indexOf(saved).coerceAtLeast(0)
+                "radio" -> 0
+                else -> destinationKeys.indexOf(lastDestination).coerceAtLeast(0)
             }
         )
+    }
+    var radioTab by rememberSaveable {
+        mutableIntStateOf(app.prefs.getInt("last_radio_tab", 0).coerceIn(0, 3))
     }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     var browse by rememberSaveable { mutableStateOf(false) }
@@ -167,7 +199,6 @@ fun SpotygramUI(
             -1 -> 0
             -2 -> 2
             -3 -> 3
-            6 -> 1
             else -> 1
         }
     val groupedView =
@@ -214,6 +245,12 @@ fun SpotygramUI(
         if (destination != null) {
             app.prefs.edit().putString("last_destination", destination).apply()
         }
+    }
+    LaunchedEffect(section) {
+        app.prefs.edit().putString("last_section", if (section == SECTION_RADIO) "RADIO" else "MUSIC").apply()
+    }
+    LaunchedEffect(radioTab) {
+        app.prefs.edit().putInt("last_radio_tab", radioTab).apply()
     }
     LaunchedEffect(auth.type) { if (auth.type == "authorizationStateReady") connect = false }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -316,6 +353,37 @@ fun SpotygramUI(
                 }
             2 -> navigate(-2)
             else -> navigate(-3)
+        }
+    }
+    fun selectSection(index: Int) {
+        focus.clearFocus()
+        if (index == SECTION_RADIO) {
+            browse = false
+            metadata = false
+        }
+        section = index
+    }
+    fun openBottom(index: Int) {
+        focus.clearFocus()
+        if (section == SECTION_RADIO) {
+            browse = false
+            metadata = false
+            radioTab = index
+        } else {
+            openSection(index)
+        }
+    }
+    fun playRadioStation(station: RadioStation) {
+        scope.launch {
+            val started =
+                try {
+                    app.radio.playAndRecord(station)
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (_: Exception) {
+                    false
+                }
+            if (!started) app.notices.tryEmit(tr(R.string.radio_play_failed))
         }
     }
 
@@ -445,6 +513,7 @@ fun SpotygramUI(
                     onImport()
                 },
                 onLocal = {
+                    section = SECTION_MUSIC
                     navigate(0)
                     offline = true
                     sheet = ""
@@ -461,6 +530,7 @@ fun SpotygramUI(
                 onAcquisition = { sheet = "acquisition" },
                 onSources = {
                     sheet = ""
+                    section = SECTION_MUSIC
                     navigate(4)
                 },
                 onMetadata = onMetadata,
@@ -511,6 +581,7 @@ fun SpotygramUI(
                     browse ||
                     metadata ||
                     tab == -3 ||
+                    (section == SECTION_RADIO && radioTab == 3) ||
                     sourceId != null ||
                     profileId != null ||
                     playlistId != null ||
@@ -520,6 +591,7 @@ fun SpotygramUI(
             fullPlayer -> fullPlayer = false
             metadata -> metadata = false
             browse -> browse = false
+            section == SECTION_RADIO && radioTab == 3 -> radioTab = 0
             tab == -3 -> navigate(-1)
             connect -> connect = false
             else -> {
@@ -538,7 +610,7 @@ fun SpotygramUI(
         LocalDockInset provides
             (if (keyboardVisible) 12.dp
             else
-                (if (current != null) 72.dp else 8.dp) +
+                (if (current != null || externalItem != null) 72.dp else 8.dp) +
                     (if (wide) 0.dp else 70.dp) +
                     WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
     ) {
@@ -597,6 +669,15 @@ fun SpotygramUI(
                             },
                             onPickCover = onPickCover,
                         )
+                    fullPlayer && externalItem != null ->
+                        RadioPlayerScreen(
+                            app,
+                            externalItem,
+                            externalStation,
+                            playing,
+                            player,
+                            onBack = { fullPlayer = false },
+                        )
                     fullPlayer && current != null ->
                         PlayerScreen(
                             current,
@@ -645,15 +726,28 @@ fun SpotygramUI(
                                             .navigationBarsPadding(),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
-                                        if (current != null)
-                                            MiniPlayer(
-                                                current,
-                                                player,
-                                                onOpen = { fullPlayer = true },
-                                                onToggle = { togglePlayback(player) },
-                                                onPrevious = { player?.seekToPreviousMediaItem() },
-                                                onNext = { player?.seekToNextMediaItem() },
-                                            )
+                                        when {
+                                            externalItem != null ->
+                                                RadioMiniPlayer(
+                                                    item = externalItem,
+                                                    station = externalStation,
+                                                    favorites = radioFavorites,
+                                                    playing = playing.playing,
+                                                    loading = playing.loading,
+                                                    onOpen = { fullPlayer = true },
+                                                    onToggle = { togglePlayback(player) },
+                                                    onFavorite = ::playRadioStation,
+                                                )
+                                            current != null ->
+                                                MiniPlayer(
+                                                    current,
+                                                    player,
+                                                    onOpen = { fullPlayer = true },
+                                                    onToggle = { togglePlayback(player) },
+                                                    onPrevious = { player?.seekToPreviousMediaItem() },
+                                                    onNext = { player?.seekToNextMediaItem() },
+                                                )
+                                        }
                                         if (!wide)
                                             BoxWithConstraints(
                                                 modifier =
@@ -670,10 +764,44 @@ fun SpotygramUI(
                                             ) {
                                                 // Four destinations are rendered below; the selection lens must use the same
                                                 // one-quarter cell width as the weighted navigation buttons.
+                                                val selectedIndex =
+                                                    if (section == SECTION_RADIO) radioTab
+                                                    else sectionIndex
+                                                val destinations =
+                                                    if (section == SECTION_RADIO)
+                                                        listOf(
+                                                            0 to
+                                                                (tr(R.string.radio_discover) to
+                                                                    Icons.Rounded.Radio),
+                                                            1 to
+                                                                (tr(R.string.radio_favorites) to
+                                                                    Icons.Rounded.FavoriteBorder),
+                                                            2 to
+                                                                (tr(R.string.nav_search) to
+                                                                    Icons.Rounded.Search),
+                                                            3 to
+                                                                (tr(R.string.settings) to
+                                                                    Icons.Rounded.Settings),
+                                                        )
+                                                    else
+                                                        listOf(
+                                                            0 to
+                                                                (tr(R.string.nav_home) to
+                                                                    Icons.Rounded.Home),
+                                                            1 to
+                                                                (tr(R.string.library) to
+                                                                    Icons.Rounded.LibraryMusic),
+                                                            2 to
+                                                                (tr(R.string.nav_search) to
+                                                                    Icons.Rounded.Search),
+                                                            3 to
+                                                                (tr(R.string.settings) to
+                                                                    Icons.Rounded.Settings),
+                                                        )
                                                 val cellWidth = maxWidth / 4
                                                 val offset by
                                                     animateDpAsState(
-                                                        cellWidth * sectionIndex,
+                                                        cellWidth * selectedIndex,
                                                         spring(
                                                             dampingRatio = 0.82f,
                                                             stiffness = 550f,
@@ -691,31 +819,16 @@ fun SpotygramUI(
                                                         .height(52.dp)
                                                         .liquidGlass(
                                                             26.dp,
-                                                            tint = spectrumAccent(tab),
+                                                            tint = spectrumAccent(selectedIndex),
                                                         )
                                                 )
                                                 Row(
                                                     Modifier.fillMaxSize(),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
-                                                    val destinations =
-                                                        listOf(
-                                                            0 to
-                                                                (tr(R.string.nav_home) to
-                                                                    Icons.Rounded.Home),
-                                                            1 to
-                                                                (tr(R.string.library) to
-                                                                    Icons.Rounded.LibraryMusic),
-                                                            2 to
-                                                                (tr(R.string.nav_search) to
-                                                                    Icons.Rounded.Search),
-                                                            3 to
-                                                                (tr(R.string.settings) to
-                                                                    Icons.Rounded.Settings),
-                                                        )
                                                     destinations.forEach { (index, destination) ->
                                                         val (label, icon) = destination
-                                                        val selected = index == sectionIndex
+                                                        val selected = index == selectedIndex
                                                         val accent = spectrumAccent(index)
                                                         Column(
                                                             Modifier.weight(1f)
@@ -725,7 +838,7 @@ fun SpotygramUI(
                                                                     selected,
                                                                     role = Role.Tab,
                                                                 ) {
-                                                                    openSection(index)
+                                                                    openBottom(index)
                                                                 },
                                                             horizontalAlignment =
                                                                 Alignment.CenterHorizontally,
@@ -800,13 +913,59 @@ fun SpotygramUI(
                                                 style = MaterialTheme.typography.titleMedium,
                                             )
                                             GlassIconButton(
-                                                onClick = { navigate(-3) },
+                                                onClick = {
+                                                    if (section == SECTION_RADIO) {
+                                                        browse = false
+                                                        metadata = false
+                                                        radioTab = 3
+                                                    } else {
+                                                        navigate(-3)
+                                                    }
+                                                },
                                                 modifier = Modifier.padding(end = 8.dp),
                                             ) {
                                                 Icon(Icons.Rounded.Settings, tr(R.string.settings))
                                             }
                                         }
                                     }
+                                if (!keyboardVisible) {
+                                    Row(
+                                        Modifier.widthIn(max = 720.dp)
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        FilterChip(
+                                            selected = section == SECTION_MUSIC,
+                                            onClick = { selectSection(SECTION_MUSIC) },
+                                            label = { Text(tr(R.string.section_music)) },
+                                        )
+                                        FilterChip(
+                                            selected = section == SECTION_RADIO,
+                                            onClick = { selectSection(SECTION_RADIO) },
+                                            label = { Text(tr(R.string.section_radio)) },
+                                        )
+                                        FilterChip(
+                                            selected = false,
+                                            enabled = false,
+                                            onClick = {},
+                                            label = {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement =
+                                                        Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(tr(R.string.section_podcasts))
+                                                    Text(
+                                                        tr(R.string.section_podcasts_soon),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
                                 if (
                                     showConnectionBanner &&
                                         auth.type == "authorizationStateReady"
@@ -853,7 +1012,7 @@ fun SpotygramUI(
                                         }
                                     }
                                 }
-                                if (tab in 0..6) {
+                                if (section == SECTION_MUSIC && tab in 0..5) {
                                     Row(
                                         Modifier.widthIn(max = 720.dp)
                                             .fillMaxWidth()
@@ -867,24 +1026,11 @@ fun SpotygramUI(
                                             2 to tr(R.string.playlists),
                                             3 to tr(R.string.albums),
                                             5 to tr(R.string.artists),
-                                            6 to tr(R.string.radio),
                                         ).forEach { (index, label) ->
                                             FilterChip(
                                                 selected = !browse && !metadata && tab == index,
                                                 onClick = { navigate(index) },
                                                 label = { Text(label) },
-                                                leadingIcon =
-                                                    if (index == 6) {
-                                                        {
-                                                            Icon(
-                                                                Icons.Rounded.Radio,
-                                                                null,
-                                                                Modifier.size(
-                                                                    FilterChipDefaults.IconSize
-                                                                ),
-                                                            )
-                                                        }
-                                                    } else null,
                                             )
                                         }
                                         FilterChip(
@@ -900,7 +1046,7 @@ fun SpotygramUI(
                                 }
                                 Box(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth()) {
                                     pages.SaveableStateProvider(
-                                        "$tab:$playlistId:$sourceId:$profileId:$browse:$metadata"
+                                        "$section:$radioTab:$tab:$playlistId:$sourceId:$profileId:$browse:$metadata"
                                     ) {
                                         when {
                                             metadata ->
@@ -933,6 +1079,24 @@ fun SpotygramUI(
                                                         }
                                                     },
                                                 )
+                                            section == SECTION_RADIO ->
+                                                when (radioTab) {
+                                                    0 -> RadioScreen(app, RadioTab.DISCOVER)
+                                                    1 -> RadioScreen(app, RadioTab.FAVORITES)
+                                                    2 -> RadioScreen(app, RadioTab.SEARCH)
+                                                    else ->
+                                                        Column(Modifier.fillMaxSize()) {
+                                                            settingsPane(
+                                                                { radioTab = 0 },
+                                                                { radioTab = 0 },
+                                                                {
+                                                                    metadata = true
+                                                                    browse = false
+                                                                },
+                                                                true,
+                                                            )
+                                                        }
+                                                }
                                             tab == -3 ->
                                                 Column(Modifier.fillMaxSize()) {
                                                     settingsPane(
@@ -1185,7 +1349,6 @@ fun SpotygramUI(
                                                     onPickCover = onPickCover,
                                                     onPrepareCover = { bytes -> app.prepareCover(bytes) },
                                                 )
-                                            tab == 6 -> RadioScreen(app, player)
                                             tab == 5 ->
                                                 ArtistsScreen(
                                                     library,
@@ -1270,42 +1433,53 @@ fun SpotygramUI(
                                 .padding(vertical = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            listOf(
-                                    R.string.nav_home to Icons.Rounded.Home,
-                                    R.string.library to Icons.Rounded.LibraryMusic,
-                                    R.string.nav_search to Icons.Rounded.Search,
-                                    R.string.settings to Icons.Rounded.Settings,
-                                )
-                                .forEachIndexed { index, (label, icon) ->
-                                    val selected = index == sectionIndex
-                                    Column(
-                                        Modifier.fillMaxWidth()
-                                            .heightIn(min = 68.dp)
-                                            .then(
-                                                if (selected)
-                                                    Modifier.liquidGlass(
-                                                        26.dp,
-                                                        tint = spectrumAccent(index),
-                                                    )
-                                                else Modifier
-                                            )
-                                            .clip(RoundedCornerShape(26.dp))
-                                            .selectable(selected, role = Role.Tab) {
-                                                openSection(index)
-                                            },
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center,
-                                    ) {
-                                        Icon(
-                                            icon,
-                                            null,
-                                            tint =
-                                                if (selected) spectrumAccent(index)
-                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            val selectedIndex =
+                                if (section == SECTION_RADIO) radioTab else sectionIndex
+                            val destinations =
+                                if (section == SECTION_RADIO)
+                                    listOf(
+                                        R.string.radio_discover to Icons.Rounded.Radio,
+                                        R.string.radio_favorites to Icons.Rounded.FavoriteBorder,
+                                        R.string.nav_search to Icons.Rounded.Search,
+                                        R.string.settings to Icons.Rounded.Settings,
+                                    )
+                                else
+                                    listOf(
+                                        R.string.nav_home to Icons.Rounded.Home,
+                                        R.string.library to Icons.Rounded.LibraryMusic,
+                                        R.string.nav_search to Icons.Rounded.Search,
+                                        R.string.settings to Icons.Rounded.Settings,
+                                    )
+                            destinations.forEachIndexed { index, (label, icon) ->
+                                val selected = index == selectedIndex
+                                Column(
+                                    Modifier.fillMaxWidth()
+                                        .heightIn(min = 68.dp)
+                                        .then(
+                                            if (selected)
+                                                Modifier.liquidGlass(
+                                                    26.dp,
+                                                    tint = spectrumAccent(index),
+                                                )
+                                            else Modifier
                                         )
-                                        Text(tr(label), fontSize = 10.sp, maxLines = 1)
-                                    }
+                                        .clip(RoundedCornerShape(26.dp))
+                                        .selectable(selected, role = Role.Tab) {
+                                            openBottom(index)
+                                        },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        icon,
+                                        null,
+                                        tint =
+                                            if (selected) spectrumAccent(index)
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(tr(label), fontSize = 10.sp, maxLines = 1)
                                 }
+                            }
                         }
                     }
                 }
