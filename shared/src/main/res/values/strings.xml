@@ -954,6 +954,8 @@
     <string name="radio_favorite_add">Add to favourites</string>
     <string name="radio_favorite_remove">Remove from favourites</string>
     <string name="radio_live">Live</string>
+    <string name="radio_source_tunein">TuneIn</string>
+    <string name="radio_via_source">via %1$s</string>
     <string name="radio_station_actions">Station actions</string>
     <string name="radio_open_homepage">Open homepage</string>
     <string name="radio_favorite_limit">Favourites list is full.</string>

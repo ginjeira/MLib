@@ -1,9 +1,12 @@
 package app.spotygram
 
+import java.net.URI
 import java.util.LinkedHashMap
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,6 +55,8 @@ data class RadioImportResult(
 class RadioRepository(
     private val store: RadioStore,
     private val client: RadioBrowserClient,
+    private val tuneIn: RadioTuneInClient = RadioTuneInClient(),
+    private val tuneInEnabled: () -> Boolean = { true },
     private val scope: CoroutineScope,
     private val playRadio: (RadioStation) -> Boolean,
     private val onLastRadio: (String) -> Unit = {},
@@ -66,6 +71,10 @@ class RadioRepository(
     constructor(app: SpotygramApp) : this(
         store = RadioStore(app.getSharedPreferences(RADIO_PREFERENCES)),
         client = RadioBrowserClient(),
+        tuneInEnabled = {
+            app.getSharedPreferences(RADIO_PREFERENCES)
+                .getBoolean(RADIO_TUNEIN_ENABLED_KEY, true)
+        },
         scope = app.scope,
         playRadio = { station -> app.playRadio(station) },
         onLastRadio = { uuid -> app.recordLastRadio(uuid) },
@@ -159,19 +168,43 @@ class RadioRepository(
         limit: Int = 50,
     ): List<RadioStation> =
         withContext(Dispatchers.IO) {
-            val stations =
-                client.searchOrNull(
-                    RadioSearch(
-                        name = query,
-                        tag = filters.tag,
-                        countryCode = filters.countryCode,
-                        language = filters.language,
-                        codec = filters.codec,
-                        bitrateMin = filters.bitrateMin,
-                        limit = limit,
+            val text = query.trim()
+            val browserDeferred =
+                async {
+                    client.searchOrNull(
+                        RadioSearch(
+                            name = query,
+                            tag = filters.tag,
+                            countryCode = filters.countryCode,
+                            language = filters.language,
+                            codec = filters.codec,
+                            bitrateMin = filters.bitrateMin,
+                            limit = limit,
+                        )
                     )
-                ) ?: throw RadioSearchException()
-            val ordered = orderByKnownHealth(stations)
+                }
+            val tuneInDeferred =
+                if (text.isNotEmpty() && tuneInEnabled()) {
+                    async {
+                        try {
+                            tuneIn.search(text, limit)
+                        } catch (exception: kotlinx.coroutines.CancellationException) {
+                            throw exception
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    }
+                } else {
+                    null
+                }
+            val browser = browserDeferred.await() ?: throw RadioSearchException()
+            val merged =
+                mergeRadioStationSources(
+                    browser = browser,
+                    tuneIn = tuneInDeferred?.await().orEmpty(),
+                    limit = limit,
+                )
+            val ordered = orderByKnownHealth(merged)
             indexStations(ordered)
             publishKnownHealth(ordered)
             ordered
@@ -254,6 +287,14 @@ class RadioRepository(
         withContext(Dispatchers.IO) {
             val id = station.uuid.trim()
             if (id.isEmpty()) return@withContext station.takeIf { it.isHttpsPlayable }
+            if (station.isTuneIn) {
+                val resolved = tuneIn.resolveStream(station)
+                if (resolved != null && resolved.isHttpsPlayable) {
+                    cacheResolved(resolved)
+                    return@withContext resolved
+                }
+                return@withContext cachedTuneInFallback(id, station)
+            }
             if (station.isHttpsPlayable) return@withContext station
             val fresh = client.byUuid(id)
             if (fresh != null && fresh.isHttpsPlayable) {
@@ -317,6 +358,12 @@ class RadioRepository(
 
     private fun reResolve(station: RadioStation): RadioStation? {
         if (station.isCustom) return null
+        if (station.isTuneIn) {
+            val fresh = tuneIn.resolveStream(station) ?: return null
+            if (!fresh.isHttpsPlayable) return null
+            cacheResolved(fresh)
+            return fresh
+        }
         val id = station.uuid.trim()
         if (id.isEmpty()) return null
         val fresh = client.byUuid(id) ?: return null
@@ -325,6 +372,22 @@ class RadioRepository(
         reloadCached()
         indexStations(listOf(fresh))
         return fresh
+    }
+
+    private fun cacheResolved(station: RadioStation) {
+        store.refresh(station)
+        reloadCached()
+        indexStations(listOf(station))
+    }
+
+    private fun cachedTuneInFallback(uuid: String, station: RadioStation): RadioStation? {
+        val cached = cachedStation(uuid)
+        if (cached != null && cached.isHttpsPlayable &&
+            !isTuneInResolveEndpoint(cached.urlResolved)
+        ) {
+            return cached
+        }
+        return station.takeIf { it.isHttpsPlayable && !isTuneInResolveEndpoint(it.urlResolved) }
     }
 
     /**
@@ -338,8 +401,10 @@ class RadioRepository(
         indexStations(listOf(station))
         onLastRadio(station.uuid)
         if (!station.isCustom) {
-            scope.launch(Dispatchers.IO) {
-                runCatching { client.registerClick(station.uuid) }
+            if (!station.isTuneIn) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching { client.registerClick(station.uuid) }
+                }
             }
         }
     }
@@ -676,7 +741,73 @@ class RadioRepository(
 
     companion object {
         const val RADIO_PREFERENCES = "radio"
+        const val RADIO_TUNEIN_ENABLED_KEY = "radio_tunein_enabled"
         const val MAX_INDEX = 500
         const val TOP_CACHE_LIMIT = 8
     }
 }
+
+/**
+ * Merges Radio Browser and TuneIn results without duplicates.
+ *
+ * Results alternate between the two sources so a full Radio Browser page cannot hide every
+ * TuneIn station. A station is a duplicate when its normalized stream URL matches, or, when
+ * there is no URL, when its normalized name and source match. The merged list is capped at
+ * [limit].
+ */
+internal fun mergeRadioStationSources(
+    browser: List<RadioStation>,
+    tuneIn: List<RadioStation>,
+    limit: Int,
+): List<RadioStation> {
+    val cap = limit.coerceAtLeast(0)
+    if (cap == 0) return emptyList()
+    val result = ArrayList<RadioStation>(cap)
+    val seen = HashSet<String>()
+    fun add(station: RadioStation) {
+        if (result.size >= cap) return
+        if (seen.add(radioStationDedupeKey(station))) result += station
+    }
+    var browserIndex = 0
+    var tuneInIndex = 0
+    while (result.size < cap && (browserIndex < browser.size || tuneInIndex < tuneIn.size)) {
+        if (browserIndex < browser.size) add(browser[browserIndex++])
+        if (result.size < cap && tuneInIndex < tuneIn.size) add(tuneIn[tuneInIndex++])
+    }
+    return result
+}
+
+internal fun radioStationDedupeKey(station: RadioStation): String {
+    val url = normalizeRadioDedupeUrl(station.urlResolved)
+    if (url.isNotEmpty()) return "url:$url"
+    val name = station.name.trim().lowercase(Locale.ROOT)
+    val source = station.source.trim().lowercase(Locale.ROOT)
+    return "name:$name|$source"
+}
+
+private fun normalizeRadioDedupeUrl(raw: String): String {
+    val value = raw.trim()
+    if (value.isEmpty()) return ""
+    val uri = runCatching { URI(value) }.getOrNull()
+    val scheme = uri?.scheme?.lowercase(Locale.ROOT)
+    val host = uri?.host?.lowercase(Locale.ROOT)?.removePrefix("www.")
+    if (uri == null || scheme.isNullOrEmpty() || host.isNullOrEmpty()) {
+        return value.lowercase(Locale.ROOT)
+    }
+    val port =
+        if (uri.port == -1 ||
+            (scheme == "https" && uri.port == 443) ||
+            (scheme == "http" && uri.port == 80)
+        ) {
+            ""
+        } else {
+            ":${uri.port}"
+        }
+    val path = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
+    val query = uri.rawQuery.orEmpty().let { if (it.isEmpty()) "" else "?$it" }
+    return "$scheme://$host$port$path$query"
+}
+
+private fun isTuneInResolveEndpoint(url: String): Boolean =
+    url.contains("opml.radiotime.com/Tune.ashx", ignoreCase = true) ||
+        url.contains("/Tune.ashx", ignoreCase = true)

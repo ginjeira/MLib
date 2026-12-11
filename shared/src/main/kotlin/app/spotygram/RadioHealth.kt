@@ -296,11 +296,24 @@ class RadioHealthStore(
 
 /** Cache key scoped by station source and stable id. */
 internal fun radioHealthKey(source: String, uuid: String): String {
-    val safeSource = source.trim().ifBlank { RADIO_SOURCE_BROWSER }
+    val safeSource = normalizeRadioSource(source)
     return "$safeSource:${uuid.trim()}"
 }
 
 internal fun RadioStation.healthKey(): String = radioHealthKey(source, uuid)
 
-const val RADIO_SOURCE_BROWSER = "browser"
+const val RADIO_SOURCE_BROWSER = "radio_browser"
+const val RADIO_SOURCE_TUNEIN = "tunein"
 const val RADIO_SOURCE_CUSTOM = "custom"
+
+private const val RADIO_SOURCE_LEGACY_BROWSER = "browser"
+
+/**
+ * Normalizes persisted source labels. Older snapshots stored Radio Browser stations as
+ * `browser`; they now use [RADIO_SOURCE_BROWSER] while keeping the same UUID.
+ */
+internal fun normalizeRadioSource(raw: String): String =
+    when (val value = raw.trim()) {
+        "", RADIO_SOURCE_LEGACY_BROWSER -> RADIO_SOURCE_BROWSER
+        else -> value
+    }

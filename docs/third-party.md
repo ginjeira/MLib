@@ -52,3 +52,14 @@ traceability but is no longer copied into Android or desktop packages. MLib artw
 is original project material.
 
 The manually imported development recording is [The Entertainer by Scott Joplin](https://commons.wikimedia.org/wiki/File:%22The_Entertainer%22,_by_Scott_Joplin_(1902,_Ragtime_piano).opus), marked public domain on Wikimedia Commons. The audio is not part of the repository or APK.
+
+## Radio directory data
+
+Global radio search also uses TuneIn/RadioTime's public OPML/JSON endpoints
+(`opml.radiotime.com`), read-only and without an API key. Requests are rate-limited
+to one every 250 ms per client, search results are cached for ten minutes, and
+station names/imagery are shown with a “via TuneIn” attribution. There is no
+scraping, no background crawl and no stream body download beyond the small
+directory response. Operators can disable the source with the
+`radio_tunein_enabled` preference (default `true`); when disabled, search uses
+Radio Browser only.

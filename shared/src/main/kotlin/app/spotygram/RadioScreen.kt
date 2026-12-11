@@ -849,6 +849,12 @@ private fun RadioStationRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            if (station.isTuneIn)
+                Text(
+                    tr(R.string.radio_via_source, tr(R.string.radio_source_tunein)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             if (health == RadioHealthStatus.UNHEALTHY)
                 Text(
                     tr(R.string.radio_station_unavailable),

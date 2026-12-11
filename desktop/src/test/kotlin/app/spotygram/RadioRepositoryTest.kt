@@ -443,6 +443,212 @@ class RadioRepositoryTest {
         assertFalse(repository.removeCustomStation(added.uuid))
     }
 
+    @Test
+    fun searchMergesTuneInAndBrowserResults() = runBlocking {
+        val transport =
+            RoutingTransport(search = { 200 to arrayOf(stationJson("b1", https)) })
+        val tuneIn =
+            FakeTuneInTransport { url ->
+                if ("/Search.ashx" in url) {
+                    RadioTuneInResponse(
+                        200,
+                        tuneInSearchBody(
+                            "s1",
+                            "Tune Jazz",
+                            "https://opml.radiotime.com/Tune.ashx?id=s1",
+                            90,
+                        ),
+                    )
+                } else {
+                    RadioTuneInResponse(200, "{}")
+                }
+            }
+        val repository = repository(transport, tuneInTransport = tuneIn)
+
+        val results = repository.search("jazz", 10)
+
+        assertEquals(listOf("b1", "tunein:s1"), results.map { it.uuid })
+        assertEquals(
+            listOf(RADIO_SOURCE_BROWSER, RADIO_SOURCE_TUNEIN),
+            results.map { it.source },
+        )
+        assertTrue(tuneIn.urls.any { "/Search.ashx?query=jazz&render=json" in it })
+    }
+
+    @Test
+    fun searchDedupesSameStreamAcrossSources() = runBlocking {
+        val same = "https://stream.example/same"
+        val transport =
+            RoutingTransport(search = { 200 to arrayOf(stationJson("b1", same)) })
+        val tuneIn =
+            FakeTuneInTransport {
+                RadioTuneInResponse(200, tuneInSearchBody("s1", "Same", same, 90))
+            }
+        val repository = repository(transport, tuneInTransport = tuneIn)
+
+        val results = repository.search("same", 10)
+
+        assertEquals(1, results.size)
+        assertEquals("b1", results.single().uuid)
+        assertEquals(RADIO_SOURCE_BROWSER, results.single().source)
+    }
+
+    @Test
+    fun emptyQueryAndTopNeverCallTuneIn() = runBlocking {
+        val tuneIn =
+            FakeTuneInTransport {
+                RadioTuneInResponse(
+                    200,
+                    tuneInSearchBody(
+                        "s1",
+                        "Tune",
+                        "https://opml.radiotime.com/Tune.ashx?id=s1",
+                        90,
+                    ),
+                )
+            }
+        val transport = RoutingTransport(top = { 200 to arrayOf(stationJson("u2", https)) })
+        val repository = repository(transport, tuneInTransport = tuneIn)
+
+        repository.search("   ", 10)
+        repository.refreshTop(5)
+
+        assertTrue(tuneIn.urls.isEmpty())
+    }
+
+    @Test
+    fun tuneInFailureReturnsBrowserResults() = runBlocking {
+        val transport =
+            RoutingTransport(search = { 200 to arrayOf(stationJson("b1", https)) })
+        val tuneIn = FakeTuneInTransport { throw java.io.IOException("offline") }
+        val repository = repository(transport, tuneInTransport = tuneIn)
+
+        val results = repository.search("jazz", 10)
+
+        assertEquals(listOf("b1"), results.map { it.uuid })
+    }
+
+    @Test
+    fun tuneInStationResolvesBeforeProbeAndPersistsSource() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val placeholder = tuneInStation("s1")
+        store.toggleFavorite(placeholder)
+        val played = mutableListOf<RadioStation>()
+        val probed = mutableListOf<String>()
+        val tuneIn =
+            FakeTuneInTransport { url ->
+                if ("/Tune.ashx" in url) {
+                    RadioTuneInResponse(200, "https://stream.example/live.m3u8\n")
+                } else {
+                    RadioTuneInResponse(200, "{}")
+                }
+            }
+        val repository =
+            repository(
+                RoutingTransport(),
+                played,
+                store = store,
+                tuneInTransport = tuneIn,
+                probe =
+                    healthyProbe { url ->
+                        probed += url
+                        RadioProbeResponse(200, "audio/mpeg")
+                    },
+            )
+
+        assertEquals(
+            RadioPlayResult.STARTED,
+            repository.playAndRecordResult(placeholder),
+        )
+
+        val started = played.single()
+        assertEquals("https://stream.example/live.m3u8", started.urlResolved)
+        assertTrue(started.hls)
+        assertEquals(RADIO_SOURCE_TUNEIN, started.source)
+        assertEquals("tunein:s1", started.uuid)
+        assertEquals("tunein:tunein:s1", started.healthKey())
+        assertEquals(listOf("https://stream.example/live.m3u8"), probed)
+        assertEquals(
+            "https://stream.example/live.m3u8",
+            repository.favorites.value.single().urlResolved,
+        )
+        assertEquals(RADIO_SOURCE_TUNEIN, repository.favorites.value.single().source)
+        assertEquals(RADIO_SOURCE_TUNEIN, repository.station("tunein:s1")?.source)
+        assertEquals(RadioHealthStatus.HEALTHY, repository.health.value["tunein:s1"]?.status)
+        assertEquals(1, tuneIn.urls.count { "/Tune.ashx" in it })
+    }
+
+    @Test
+    fun failedTuneInProbeReResolvesOnceAndPlaysFreshUrl() = runBlocking {
+        var tuneCalls = 0
+        val tuneIn =
+            FakeTuneInTransport { url ->
+                if ("/Tune.ashx" in url) {
+                    tuneCalls += 1
+                    val target =
+                        if (tuneCalls == 1) "https://stale.example/live"
+                        else "https://fresh.example/live"
+                    RadioTuneInResponse(200, target)
+                } else {
+                    RadioTuneInResponse(200, "{}")
+                }
+            }
+        val played = mutableListOf<RadioStation>()
+        val probed = mutableListOf<String>()
+        val repository =
+            repository(
+                RoutingTransport(),
+                played,
+                tuneInTransport = tuneIn,
+                probe =
+                    healthyProbe { url ->
+                        probed += url
+                        if ("stale" in url) RadioProbeResponse(404, "text/html")
+                        else RadioProbeResponse(200, "audio/mpeg")
+                    },
+            )
+
+        assertEquals(
+            RadioPlayResult.STARTED,
+            repository.playAndRecordResult(tuneInStation("s1")),
+        )
+        assertEquals("https://fresh.example/live", played.single().urlResolved)
+        assertEquals(2, tuneCalls)
+        assertEquals(
+            listOf("https://stale.example/live", "https://fresh.example/live"),
+            probed,
+        )
+    }
+
+    @Test
+    fun tuneInHttpOnlyStreamIsUnavailableWithoutProbing() = runBlocking {
+        val played = mutableListOf<RadioStation>()
+        val probed = mutableListOf<String>()
+        val tuneIn =
+            FakeTuneInTransport {
+                RadioTuneInResponse(200, "http://stream.example/plain\n")
+            }
+        val repository =
+            repository(
+                RoutingTransport(),
+                played,
+                tuneInTransport = tuneIn,
+                probe =
+                    healthyProbe { url ->
+                        probed += url
+                        RadioProbeResponse(200, "audio/mpeg")
+                    },
+            )
+
+        assertEquals(
+            RadioPlayResult.UNAVAILABLE,
+            repository.playAndRecordResult(tuneInStation("s1")),
+        )
+        assertTrue(played.isEmpty())
+        assertTrue(probed.isEmpty())
+    }
+
     private fun repository(
         transport: RadioBrowserTransport,
         played: MutableList<RadioStation> = mutableListOf(),
@@ -453,6 +659,11 @@ class RadioRepositoryTest {
         probe: RadioProbe = healthyProbe(),
         healthStore: RadioHealthStore = RadioHealthStore(nowMillis = nowMillis),
         customStore: RadioCustomStationStore? = null,
+        tuneInTransport: RadioTuneInTransport =
+            RadioTuneInTransport {
+                RadioTuneInResponse(200, """{"head":{"status":"200"},"body":[]}""")
+            },
+        tuneInEnabled: () -> Boolean = { true },
     ): RadioRepository =
         RadioRepository(
             store = store,
@@ -460,6 +671,11 @@ class RadioRepositoryTest {
                 RadioBrowserClient(listOf("https://mirror.test"), transport).apply {
                     requestSpacingMillis = 0L
                 },
+            tuneIn =
+                RadioTuneInClient("https://tune.test", tuneInTransport).apply {
+                    requestSpacingMillis = 0L
+                },
+            tuneInEnabled = tuneInEnabled,
             scope = CoroutineScope(Dispatchers.Unconfined),
             playRadio = { station ->
                 if (available()) {
@@ -514,6 +730,50 @@ class RadioRepositoryTest {
         {"stationuuid":"$uuid","name":"Station $uuid","url_resolved":"$url",
          "lastcheckok":1,"ssl_error":0}
         """
+
+    private fun tuneInStation(guideId: String) =
+        RadioStation(
+            uuid = "tunein:$guideId",
+            name = "TuneIn $guideId",
+            urlResolved = "https://opml.radiotime.com/Tune.ashx?id=$guideId",
+            homepage = "",
+            favicon = "",
+            tags = "",
+            countryCode = "",
+            language = "",
+            codec = "",
+            bitrate = 0,
+            hls = false,
+            lastCheckOk = true,
+            sslError = false,
+            clickCount = 0,
+            votes = 0,
+            source = RADIO_SOURCE_TUNEIN,
+        )
+
+    private fun tuneInSearchBody(
+        guideId: String,
+        text: String,
+        url: String,
+        reliability: Int = 90,
+    ): String =
+        """
+        {"head":{"status":"200"},"body":[
+          {"type":"audio","item":"station","guide_id":"$guideId","text":"$text",
+           "URL":"$url","reliability":"$reliability","formats":"mp3","bitrate":"128"}
+        ]}
+        """
+}
+
+private class FakeTuneInTransport(
+    private val respond: (url: String) -> RadioTuneInResponse,
+) : RadioTuneInTransport {
+    val urls = mutableListOf<String>()
+
+    override fun get(url: String): RadioTuneInResponse {
+        urls += url
+        return respond(url)
+    }
 }
 
 private class RoutingTransport(

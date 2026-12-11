@@ -959,6 +959,8 @@
     <string name="radio_favorite_add">Adicionar aos favoritos</string>
     <string name="radio_favorite_remove">Remover dos favoritos</string>
     <string name="radio_live">Em direto</string>
+    <string name="radio_source_tunein">TuneIn</string>
+    <string name="radio_via_source">via %1$s</string>
     <string name="radio_station_actions">Ações da estação</string>
     <string name="radio_open_homepage">Abrir página inicial</string>
     <string name="radio_favorite_limit">A lista de favoritos está cheia.</string>
