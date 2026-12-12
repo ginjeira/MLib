@@ -10,7 +10,6 @@ import java.time.ZonedDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilder
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
@@ -59,9 +58,15 @@ object PodcastFeedParser {
         runCatching {
             factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
         }
-        runCatching { factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
-        runCatching { factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "") }
-        runCatching { factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "") }
+        runCatching {
+            factory.setFeature("http://javax.xml.XMLConstants/feature/secure-processing", true)
+        }
+        runCatching {
+            factory.setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD", "")
+        }
+        runCatching {
+            factory.setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema", "")
+        }
         runCatching { factory.isXIncludeAware = false }
         val builder = factory.newDocumentBuilder()
         builder.setEntityResolver { _, _ -> InputSource(StringReader("")) }
