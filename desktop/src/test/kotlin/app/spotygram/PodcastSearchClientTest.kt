@@ -304,6 +304,63 @@ class PodcastSearchClientTest {
         }
     }
 
+    @Test
+    fun topFallbackWhenRequestedCountryFailsUsesUsChartOrder() = runBlocking {
+        val transport =
+            FakeTransport { request ->
+                when {
+                    request.url.contains("/pt/podcasts/top/") -> PodcastSearchResponse(503, "")
+                    request.url.contains("/us/podcasts/top/") -> PodcastSearchResponse(200, CHART_JSON)
+                    request.url.contains("itunes.apple.com/lookup") -> PodcastSearchResponse(200, LOOKUP_JSON)
+                    else -> PodcastSearchResponse(404, "")
+                }
+            }
+        val outcome = PodcastSearchClient(transport, sleep = {}).top("pt")
+
+        val results = (outcome as PodcastSearchOutcome.Success).results
+        assertEquals(listOf(111L, 222L), results.map { it.collectionId })
+        assertTrue(transport.requests.any { "/us/podcasts/top/" in it.url })
+    }
+
+    @Test
+    fun topFallbackWhenRequestedCountryIsEmptyUsesUsChart() = runBlocking {
+        val transport =
+            FakeTransport { request ->
+                when {
+                    request.url.contains("/pt/podcasts/top/") ->
+                        PodcastSearchResponse(200, """{"feed":{"results":[]}}""")
+                    request.url.contains("/us/podcasts/top/") -> PodcastSearchResponse(200, CHART_JSON)
+                    request.url.contains("itunes.apple.com/lookup") -> PodcastSearchResponse(200, LOOKUP_JSON)
+                    else -> PodcastSearchResponse(404, "")
+                }
+            }
+        val outcome = PodcastSearchClient(transport, sleep = {}).top("pt")
+
+        val results = (outcome as PodcastSearchOutcome.Success).results
+        assertEquals(listOf(111L, 222L), results.map { it.collectionId })
+        assertTrue(transport.requests.any { "/us/podcasts/top/" in it.url })
+    }
+
+    @Test
+    fun topFallbackFailureIsNotCachedAndRetriesNextCall() = runBlocking {
+        val transport = FakeTransport { PodcastSearchResponse(503, "") }
+        val client = PodcastSearchClient(transport, sleep = {})
+
+        assertTrue(client.top("pt") is PodcastSearchOutcome.Failure)
+        assertEquals(2, transport.requests.size)
+        assertTrue(client.top("pt") is PodcastSearchOutcome.Failure)
+        assertEquals(4, transport.requests.size)
+    }
+
+    @Test
+    fun topSuccessfulRequestedCountryDoesNotQueryUs() = runBlocking {
+        val transport = topTransport(LOOKUP_JSON)
+        val outcome = PodcastSearchClient(transport, sleep = {}).top("pt")
+
+        assertTrue(outcome is PodcastSearchOutcome.Success)
+        assertFalse(transport.requests.any { "/us/podcasts/top/" in it.url })
+    }
+
     private fun topTransport(lookupBody: String): FakeTransport =
         FakeTransport { request ->
             when {

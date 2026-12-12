@@ -1015,6 +1015,7 @@
     <string name="podcast_search_action">Pesquisar</string>
     <string name="podcast_search_empty">Nenhum podcast encontrado.</string>
     <string name="podcast_search_error">Não foi possível pesquisar podcasts.</string>
+    <string name="podcast_retry">Tentar novamente</string>
     <string name="podcast_search_loading">A pesquisar…</string>
     <string name="podcast_search_attribution">Resultados de pesquisa da API Apple iTunes Search.</string>
     <string name="podcast_featured">Em destaque</string>

@@ -1,7 +1,7 @@
 # MLib — Podcasts plan
 
 **Date:** 12-12-2026
-**Status:** Phase 0 published in 0.1.74; Phase 1 complete in 0.1.76; Phase 2 pending
+**Status:** Phase 0 published in 0.1.74; Phase 1 complete in 0.1.76 with a Discover fallback/retry hotfix in 0.1.77; Phase 2 pending
 
 This document records the approved direction for adding Podcasts to MLib (LMGL point 13, Lote 5b), with the Phase 0 and Phase 1 implementation status summarized below. It remains the reference for the approved decisions and later phases; a feature described here must not be described as implemented until its acceptance criteria have evidence.
 
@@ -20,6 +20,8 @@ This document records the approved direction for adding Podcasts to MLib (LMGL p
 - **Played and Continue:** episodes are auto-marked played at 95%; the Android Auto resumption/native podcast path now also starts the podcast progress watcher (phone and normal AA already did), so resumed episodes are saved/marked and leave Continue; manual mark/unmark remains.
 - **Last-kind and resume:** podcast playback records `LastMediaKind.PODCAST`; the restored music queue is only applied when the last kind was MUSIC; when the last kind was radio or podcast, `onPlaybackResumption` rebuilds the corresponding radio/podcast playback instead of restoring stale music.
 - **Verification:** 938 desktop tests, 0 failures. Phase 1 is complete in 0.1.76; device/Android Auto validation pending.
+
+**0.1.77 note (12-12-2026):** if the device-region Top Podcasts chart fails or returns no entries, Discover now falls back to the **US** chart; only successful results are cached (failures are not), and the error/empty states offer **Retry**. Free-text search and **Add feed** behaviour is unchanged. This is a Phase 1 hotfix, not a new phase (942 desktop tests, 0 failures; device validation pending).
 
 ### Residuals (not in Phase 1)
 

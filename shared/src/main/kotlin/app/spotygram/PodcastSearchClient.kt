@@ -21,6 +21,7 @@ private const val PODCAST_TOP_CHART_ENDPOINT = "https://rss.marketingtools.apple
 private const val PODCAST_LOOKUP_ENDPOINT = "https://itunes.apple.com/lookup"
 private const val PODCAST_SEARCH_LIMIT = 25
 private const val PODCAST_TOP_CACHE_TTL_MILLIS = 30 * 60 * 1000L
+private const val PODCAST_TOP_FALLBACK_COUNTRY = "US"
 private const val PODCAST_SEARCH_MAX_BYTES = 1 * 1024 * 1024
 private const val PODCAST_SEARCH_CONNECT_TIMEOUT_MILLIS = 10_000
 private const val PODCAST_SEARCH_READ_TIMEOUT_MILLIS = 15_000
@@ -115,8 +116,10 @@ class PodcastSearchClient(
     /**
      * Loads Apple's public top podcast chart for [countryCode], then resolves feed URLs with the
      * iTunes lookup API. The chart has no feeds, so both requests share one rate-spaced operation.
-     * Results keep chart order, are capped at [PODCAST_SEARCH_LIMIT], and are cached for
-     * [topCacheTtlMillis]. No failure escapes as an exception.
+     * When the requested country fails or has no chart entries, the US chart is tried instead so
+     * Discover never ends up empty for unsupported regions. Results keep chart order, are capped at
+     * [PODCAST_SEARCH_LIMIT], and successful results are cached for [topCacheTtlMillis]. Failures are
+     * not cached, so a later call can try again. No failure escapes as an exception.
      */
     suspend fun top(countryCode: String? = null): PodcastSearchOutcome {
         val country = topCountry(countryCode)
@@ -130,10 +133,34 @@ class PodcastSearchClient(
             if (wait > 0) sleep(wait)
             val outcome = requestTop(country)
             lastRequestAtMillis = maxOf(nowMillis(), lastRequestAtMillis)
-            store(key, outcome, lastRequestAtMillis, topCacheTtlMillis)
-            outcome
+            val useFallback = country != PODCAST_TOP_FALLBACK_COUNTRY && outcome.needsTopFallback()
+            val resolved =
+                if (useFallback) requestTop(PODCAST_TOP_FALLBACK_COUNTRY) else outcome
+            lastRequestAtMillis = maxOf(nowMillis(), lastRequestAtMillis)
+            val finalOutcome =
+                when {
+                    resolved is PodcastSearchOutcome.Success -> resolved
+                    outcome is PodcastSearchOutcome.Failure -> outcome
+                    else -> resolved
+                }
+            if (finalOutcome is PodcastSearchOutcome.Success) {
+                store(key, finalOutcome, lastRequestAtMillis, topCacheTtlMillis)
+                if (useFallback) {
+                    store(
+                        "top:$PODCAST_TOP_FALLBACK_COUNTRY",
+                        finalOutcome,
+                        lastRequestAtMillis,
+                        topCacheTtlMillis,
+                    )
+                }
+            }
+            finalOutcome
         }
     }
+
+    private fun PodcastSearchOutcome.needsTopFallback(): Boolean =
+        this is PodcastSearchOutcome.Failure ||
+            (this is PodcastSearchOutcome.Success && results.isEmpty())
 
     private suspend fun requestTop(country: String): PodcastSearchOutcome =
         withContext(Dispatchers.IO) {

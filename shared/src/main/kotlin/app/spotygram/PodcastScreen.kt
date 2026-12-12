@@ -225,6 +225,12 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
         }
     }
 
+    fun retryFeatured() {
+        if (featuredLoading) return
+        featuredRequested = true
+        loadFeatured()
+    }
+
     fun subscribeResult(result: PodcastSearchResult) {
         if (subscribingFeed != null) return
         subscribingFeed = result.feedUrl
@@ -464,6 +470,9 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                                         searchPerformed = false
                                         searchError = null
                                         searchErrorDetail = null
+                                        if (featuredResults.isEmpty() && !featuredLoading) {
+                                            featuredRequested = false
+                                        }
                                     }
                                     searchQuery = value
                                 },
@@ -562,21 +571,40 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                             }
                         featuredError != null ->
                             item(key = "featuredError") {
-                                PodcastStatus(
-                                    message = featuredError,
-                                    detail = featuredErrorDetail,
-                                    error = true,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                                )
+                                Column(
+                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                ) {
+                                    PodcastStatus(
+                                        message = featuredError,
+                                        detail = featuredErrorDetail,
+                                        error = true,
+                                    )
+                                    TextButton(
+                                        enabled = !featuredLoading,
+                                        onClick = ::retryFeatured,
+                                    ) {
+                                        Text(tr(R.string.podcast_retry))
+                                    }
+                                }
                             }
                         featuredResults.isEmpty() ->
                             item(key = "featuredEmpty") {
-                                Text(
-                                    tr(R.string.podcast_featured_empty),
-                                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                Column(
+                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        tr(R.string.podcast_featured_empty),
+                                        Modifier.padding(vertical = 8.dp),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    TextButton(
+                                        enabled = !featuredLoading,
+                                        onClick = ::retryFeatured,
+                                    ) {
+                                        Text(tr(R.string.podcast_retry))
+                                    }
+                                }
                             }
                         else ->
                             items(featuredResults, key = { "featured:${it.collectionId}:${it.feedUrl}" }) { result ->

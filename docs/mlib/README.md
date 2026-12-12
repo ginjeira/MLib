@@ -11,6 +11,7 @@ This directory contains the product specification, architecture, source-project 
 | [Decisions](DECISIONS.md) | Accepted decisions and open questions |
 | [Roadmap](ROADMAP.md) | Phased implementation and acceptance criteria |
 | [Podcasts plan](PODCASTS-PLAN.md) | Phase 0 published in 0.1.74 (feed import/subscriptions/playback/progress); Phase 1 complete in 0.1.76 (Discover top charts/search + AA 3-tab/browse/play + auto-played); Phase 2 pending |
+| [News/traffic plan](NEWS-TRAFFIC-PLAN.md) | Proposed/backlog RDS-TA-like automatic news/traffic interruption for IP radio; not implemented |
 | [Implementation audit](IMPLEMENTATION-AUDIT.md) | Current source state, identity changes and validation evidence |
 | [Crossfade and normalization audit](CROSSFADE-NORMALIZATION-AUDIT.md) | Crossfade gain/timing findings, P0 status, P1 track-level loudness status and remaining album/device validation |
 | [Loudness normalization](LOUDNESS-NORMALIZATION.md) | Measured loudness (P1) modes, pipeline, gain math, formats, cache, background job and limitations |
