@@ -32,10 +32,13 @@ data class FacetOption(
     }
 }
 
-/** Playable tracks in the library, optionally collapsed by the duplicate detector. */
+/** Tracks selected for the active profile, deduplicated by id. The single Explore base list. */
+private fun LibraryState.exploreTracks(): List<Track> = tracks.filter { it.inLibrary }.distinctBy { it.id }
+
+/** Explore base tracks (inLibrary), optionally collapsed by duplicates. */
 fun LibraryState.browseTracks(hideDuplicates: Boolean): List<Track> {
-    val playable = tracks.filter { it.local || it.available }
-    return if (hideDuplicates) duplicates.view(playable) else playable
+    val library = exploreTracks()
+    return if (hideDuplicates) duplicates.view(library) else library
 }
 
 /**
@@ -45,12 +48,7 @@ fun LibraryState.browseTracks(hideDuplicates: Boolean): List<Track> {
  */
 fun LibraryState.tracksFor(path: FacetPath, hideDuplicates: Boolean): List<Track> {
     val filtered =
-        tracks
-            .asSequence()
-            .filter { it.local || it.available }
-            .filter { track -> path.filters.all { filter -> matches(track, filter) } }
-            .distinctBy { it.id }
-            .toList()
+        exploreTracks().filter { track -> path.filters.all { filter -> matches(track, filter, hideDuplicates) } }
     return if (hideDuplicates) duplicates.view(filtered) else filtered
 }
 
@@ -71,13 +69,41 @@ fun LibraryState.decades(hideDuplicates: Boolean): List<FacetOption> =
             .thenByDescending { it.value.toIntOrNull() ?: 0 }
     )
 
-fun LibraryState.genres(path: FacetPath, hideDuplicates: Boolean): List<FacetOption> =
-    groupedOptions(tracksFor(path, hideDuplicates), FacetOption.Kind.GENRE) { track ->
-        genreTokens(facets(track).genre).ifEmpty { listOf("") }
-    }.sortedWith(
-        compareBy<FacetOption> { it.value.isEmpty() }
-            .thenBy { it.label.lowercase() }
-    )
+fun LibraryState.genres(path: FacetPath, hideDuplicates: Boolean): List<FacetOption> {
+    val groups = LinkedHashMap<String, MutableList<Track>>()
+    val spellings = LinkedHashMap<String, MutableMap<String, Int>>()
+    for (track in tracksFor(path, hideDuplicates)) {
+        val tokens = genreTokens(facets(track).genre)
+        val seen = HashSet<String>()
+        for (original in tokens) {
+            val token = normalizeGenreToken(original)
+            if (token.isEmpty() || !seen.add(token)) continue
+            groups.getOrPut(token) { mutableListOf() }.add(track)
+            val counts = spellings.getOrPut(token) { LinkedHashMap() }
+            counts[original] = (counts[original] ?: 0) + 1
+        }
+        if (seen.isEmpty()) groups.getOrPut("") { mutableListOf() }.add(track)
+    }
+    return groups
+        .map { (token, group) ->
+            val label = if (token.isEmpty()) "" else displayGenre(spellings[token].orEmpty(), token)
+            FacetOption(
+                value = label,
+                label = label,
+                count = group.size,
+                durationMs = group.sumOf { it.duration.toLong() * 1000L },
+                kind = FacetOption.Kind.GENRE,
+            )
+        }
+        .sortedWith(
+            compareBy<FacetOption> { it.value.isEmpty() }
+                .thenBy { it.label.lowercase() }
+        )
+}
+
+/** Most common original spelling in insertion order, so case variants keep a readable label. */
+private fun displayGenre(counts: Map<String, Int>, fallback: String): String =
+    counts.maxByOrNull { it.value }?.key ?: fallback
 
 fun LibraryState.artists(path: FacetPath, hideDuplicates: Boolean): List<FacetOption> {
     val groups = LinkedHashMap<String, MutableList<Track>>()
@@ -116,14 +142,9 @@ private fun displayArtist(tracks: List<Track>): String {
 fun LibraryState.albums(path: FacetPath, hideDuplicates: Boolean): List<FacetOption> {
     val resolved = tracksFor(path, hideDuplicates)
     if (resolved.isEmpty()) return emptyList()
-    val aliases = resolved.associate { track -> track.id to duplicates.aliases(track.id).mapTo(HashSet()) { it.id } }
-    return albums
+    return visibleAlbums
         .mapNotNull { album ->
-            val matching =
-                resolved.filter { track ->
-                    val ids = aliases[track.id].orEmpty()
-                    album.tracks.any { it == track.id || it in ids }
-                }
+            val matching = resolved.filter { track -> matchesAlbum(track, album, hideDuplicates) }
             if (matching.isEmpty()) null
             else
                 FacetOption(
@@ -137,21 +158,31 @@ fun LibraryState.albums(path: FacetPath, hideDuplicates: Boolean): List<FacetOpt
         .sortedBy { it.label.lowercase() }
 }
 
-private fun LibraryState.matches(track: Track, filter: FacetFilter): Boolean {
+private fun LibraryState.matchesAlbum(track: Track, album: Album, hideDuplicates: Boolean): Boolean {
+    val aliases = if (hideDuplicates) duplicates.aliases(track.id).map { it.id } else emptyList()
+    return album.tracks.any { member -> member == track.id || member in aliases }
+}
+
+private fun LibraryState.matches(track: Track, filter: FacetFilter, hideDuplicates: Boolean): Boolean {
     val facets = facets(track)
     return when (filter) {
         is FacetFilter.Decade -> {
             val start = decadeStart(facets.year)
             if (filter.start == 0) start == null else start == filter.start
         }
-        is FacetFilter.Genre ->
-            if (filter.token.isBlank()) facets.genre.isBlank()
-            else genreTokens(facets.genre).any { it.equals(filter.token, ignoreCase = true) }
+        is FacetFilter.Genre -> {
+            val tokens = genreTokens(facets.genre)
+            if (filter.token.isBlank()) tokens.isEmpty()
+            else {
+                val target = normalizeGenreToken(filter.token)
+                tokens.any { normalizeGenreToken(it) == target }
+            }
+        }
         is FacetFilter.Artist ->
             ArtistCatalog.normalize(track.artist) == ArtistCatalog.normalize(filter.normalized)
         is FacetFilter.Album ->
-            if (filter.id.isBlank()) albums.none { track.id in it.tracks }
-            else albums.any { it.id == filter.id && track.id in it.tracks }
+            if (filter.id.isBlank()) visibleAlbums.none { matchesAlbum(track, it, hideDuplicates) }
+            else visibleAlbums.firstOrNull { it.id == filter.id }?.let { matchesAlbum(track, it, hideDuplicates) } ?: false
     }
 }
 

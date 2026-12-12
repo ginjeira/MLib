@@ -442,6 +442,7 @@ class SpotygramApp(val platform: Platform) {
      */
     suspend fun playRadio(station: RadioStation): Boolean {
         if (platform.isDesktop) return false
+        radio.requestLogo(station)
         return withContext(Dispatchers.Main.immediate) {
             val started =
                 playExternal(

@@ -103,6 +103,7 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
     val top by app.radio.top.collectAsStateWithLifecycle()
     val activeFilters by app.radio.activeFilters.collectAsStateWithLifecycle()
     val health by app.radio.health.collectAsStateWithLifecycle()
+    val resolvedLogos by RadioLogoRegistry.logos.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val desktop = app.platform.isDesktop
     val favoritesById = remember(favorites) { favorites.associateBy { it.uuid } }
@@ -431,6 +432,8 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                                     onOpenHomepage = { url ->
                                         runCatching { app.platform.openUrl(url) }
                                     },
+                                    logoOverride = resolvedLogos[station.uuid],
+                                    onRequestLogo = { app.radio.requestLogo(station) },
                                 )
                             }
                     }
@@ -536,6 +539,8 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                             onOpenHomepage = { url ->
                                 runCatching { app.platform.openUrl(url) }
                             },
+                            logoOverride = resolvedLogos[station.uuid],
+                            onRequestLogo = { app.radio.requestLogo(station) },
                         )
                     }
                 }
@@ -558,6 +563,8 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                             onOpenHomepage = { url ->
                                 runCatching { app.platform.openUrl(url) }
                             },
+                            logoOverride = resolvedLogos[station.uuid],
+                            onRequestLogo = { app.radio.requestLogo(station) },
                         )
                     }
                 }
@@ -590,6 +597,8 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                                 onOpenHomepage = { url ->
                                     runCatching { app.platform.openUrl(url) }
                                 },
+                                logoOverride = resolvedLogos[station.uuid],
+                                onRequestLogo = { app.radio.requestLogo(station) },
                             )
                         }
                     }
@@ -828,12 +837,15 @@ private fun RadioStationRow(
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
     onOpenHomepage: (String) -> Unit,
+    logoOverride: String? = null,
+    onRequestLogo: () -> Unit = {},
 ) {
+    LaunchedEffect(station.uuid) { onRequestLogo() }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StationArtwork(station.logoUrl, 52.dp, label = station.name)
+        StationArtwork(logoOverride ?: station.logoUrl, 52.dp, label = station.name)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -917,6 +929,8 @@ private fun FavoriteStationRow(
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
     onOpenHomepage: (String) -> Unit,
+    logoOverride: String? = null,
+    onRequestLogo: () -> Unit = {},
 ) {
     Row(rowModifier, verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
@@ -928,6 +942,8 @@ private fun FavoriteStationRow(
                 onPlay = onPlay,
                 onToggleFavorite = onToggleFavorite,
                 onOpenHomepage = onOpenHomepage,
+                logoOverride = logoOverride,
+                onRequestLogo = onRequestLogo,
             )
         }
         Box(dragModifier, contentAlignment = Alignment.Center) {

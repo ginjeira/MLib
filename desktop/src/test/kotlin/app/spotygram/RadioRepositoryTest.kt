@@ -3,7 +3,10 @@ package app.spotygram
 import java.net.URLDecoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -13,6 +16,11 @@ import org.junit.Test
 class RadioRepositoryTest {
     private val https = "https://stream.example/live"
     private val otherHttps = "https://stream.example/other"
+
+    @After
+    fun clearLogos() {
+        RadioLogoRegistry.clear()
+    }
 
     @Test
     fun searchAndTopReturnAndIndexStations() = runBlocking {
@@ -929,6 +937,40 @@ class RadioRepositoryTest {
         assertTrue(repository.nowPlaying.value.artworkUri.isEmpty())
     }
 
+    @Test
+    fun requestLogoPublishesResolvedLogo() = runBlocking {
+        RadioLogoRegistry.clear()
+        val logo = "https://cdn.example/m80.webp"
+        val resolver = RecordingLogoResolver(logo)
+        val repository = repository(RoutingTransport(), logoResolver = resolver)
+        val station = station("u1", https)
+
+        repository.requestLogo(station)
+
+        withTimeout(2_000) {
+            while (RadioLogoRegistry.get(station.uuid) == null) delay(10)
+        }
+        assertEquals(logo, RadioLogoRegistry.get(station.uuid))
+        assertEquals(listOf("u1"), resolver.requested)
+    }
+
+    @Test
+    fun requestLogosDeduplicates() = runBlocking {
+        RadioLogoRegistry.clear()
+        val resolver = RecordingLogoResolver("https://cdn.example/m80.webp")
+        val repository = repository(RoutingTransport(), logoResolver = resolver)
+        val station = station("u1", https)
+
+        repository.requestLogos(listOf(station, station.copy(name = "Other")))
+
+        withTimeout(2_000) {
+            while (resolver.requested.isEmpty()) delay(10)
+        }
+        delay(50)
+        assertEquals(1, resolver.requested.distinct().size)
+        assertEquals(1, resolver.requested.size)
+    }
+
     private fun repository(
         transport: RadioBrowserTransport,
         played: MutableList<RadioStation> = mutableListOf(),
@@ -945,6 +987,8 @@ class RadioRepositoryTest {
                 RadioTuneInResponse(200, """{"head":{"status":"200"},"body":[]}""")
             },
         tuneInEnabled: () -> Boolean = { true },
+        logoStore: RadioLogoStore? = null,
+        logoResolver: RadioLogoResolver? = null,
     ): RadioRepository =
         RadioRepository(
             store = store,
@@ -972,6 +1016,8 @@ class RadioRepositoryTest {
             probe = probe,
             healthStore = healthStore,
             customStore = customStore,
+            logoStore = logoStore,
+            logoResolver = logoResolver,
         )
 
     private fun healthyProbe(
@@ -1045,6 +1091,15 @@ class RadioRepositoryTest {
            "URL":"$url","reliability":"$reliability","formats":"mp3","bitrate":"128"}
         ]}
         """
+}
+
+private class RecordingLogoResolver(private val logo: String?) : RadioLogoResolver {
+    val requested = mutableListOf<String>()
+
+    override suspend fun resolve(station: RadioStation): String? {
+        requested += station.uuid
+        return logo
+    }
 }
 
 private class FakeTuneInTransport(

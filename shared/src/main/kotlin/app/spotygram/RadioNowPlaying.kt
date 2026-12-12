@@ -206,6 +206,62 @@ internal fun normalizedRadioArtwork(value: String?): String {
     }
 }
 
+internal const val M80_LOGO = "https://m80.pt/images/seo-logo-512.png"
+internal const val RADIO_COMERCIAL_LOGO = "https://radiocomercial.pt/images/seo-logo-512.png"
+
+private val logoCombiningMarks = Regex("\\p{M}+")
+private val logoWhitespace = Regex("\\s+")
+
+/** Lowercase brand key with accents, suffixes and qualifiers removed. */
+internal fun normalizedStationBrand(stationName: String): String {
+    val normalized =
+        java.text.Normalizer.normalize(stationName, java.text.Normalizer.Form.NFD)
+            .replace(logoCombiningMarks, "")
+            .lowercase()
+    val cut =
+        listOf(" \u2013 ", " - ", "(", "|")
+            .map { normalized.indexOf(it) }
+            .filter { it >= 0 }
+            .minOrNull()
+    val brand = if (cut != null) normalized.substring(0, cut) else normalized
+    return logoWhitespace.replace(brand, " ").trim()
+}
+
+/** Lowercase homepage host, ignoring scheme and port. */
+private fun radioHomepageHost(homepage: String?): String {
+    val trimmed = homepage?.trim().orEmpty()
+    if (trimmed.isEmpty()) return ""
+    val candidate =
+        when {
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("http://", ignoreCase = true) -> trimmed
+            trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            else -> "https://$trimmed"
+        }
+    return runCatching { URL(candidate).host }.getOrNull()?.lowercase().orEmpty()
+}
+
+/**
+ * Resolves a station logo, preferring verified brand/host overrides over the raw favicon so a
+ * dead homepage or stale third-party favicon cannot hide the official artwork.
+ */
+internal fun radioStationLogo(
+    favicon: String?,
+    homepage: String?,
+    streamUrl: String?,
+    stationName: String,
+): String {
+    when (normalizedStationBrand(stationName)) {
+        "m80", "m80 radio" -> return M80_LOGO
+        "radio comercial" -> return RADIO_COMERCIAL_LOGO
+    }
+    when (radioHomepageHost(homepage).removePrefix("www.")) {
+        "m80.iol.pt", "m80.pt" -> return M80_LOGO
+        "radiocomercial.iol.pt", "radiocomercial.pt" -> return RADIO_COMERCIAL_LOGO
+    }
+    return normalizedRadioFavicon(favicon, homepage, streamUrl)
+}
+
 private val radioFaviconScheme = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
 /** Parses an HTTPS-capable homepage or stream base, upgrading cleartext URLs. */

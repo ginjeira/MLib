@@ -15,6 +15,7 @@ class SmartLibraryTest {
         available: Boolean = true,
         path: String = "",
         size: Long = 1_000,
+        inLibrary: Boolean = true,
     ) = Track(
         id = id,
         chatId = 1,
@@ -30,6 +31,7 @@ class SmartLibraryTest {
         available = available,
         year = year,
         genre = genre,
+        inLibrary = inLibrary,
     )
 
     private fun album(
@@ -50,7 +52,7 @@ class SmartLibraryTest {
     )
 
     @Test
-    fun browseTracksKeepsOnlyPlayableTracks() {
+    fun browseTracksUsesInLibraryTracks() {
         val state =
             LibraryState(
                 tracks =
@@ -58,10 +60,36 @@ class SmartLibraryTest {
                         track("remote"),
                         track("unavailable", available = false),
                         track("local", available = false, path = "/tmp/local.mp3"),
+                        track("hiddenProfile", inLibrary = false),
                     )
             )
 
-        assertEquals(listOf("remote", "local"), state.browseTracks(false).map { it.id })
+        assertEquals(listOf("remote", "unavailable", "local"), state.browseTracks(false).map { it.id })
+        assertEquals(
+            listOf("remote", "unavailable", "local"),
+            state.tracksFor(FacetPath(), false).map { it.id },
+        )
+    }
+
+    @Test
+    fun exploreHeaderMatchesRootDrillList() {
+        val state =
+            LibraryState(
+                tracks =
+                    listOf(
+                        track("a", duration = 100),
+                        track("b", duration = 200, inLibrary = false),
+                        track("c", duration = 300, available = false),
+                    )
+            )
+
+        val header = state.browseTracks(false)
+        val drill = state.tracksFor(FacetPath(), false)
+        assertEquals(header.map { it.id }, drill.map { it.id })
+        assertEquals(
+            header.sumOf { it.duration.toLong() * 1000L },
+            drill.sumOf { it.duration.toLong() * 1000L },
+        )
     }
 
     @Test
@@ -143,6 +171,35 @@ class SmartLibraryTest {
     }
 
     @Test
+    fun genreCaseVariantsAndPunctuationOnlyBuckets() {
+        val state =
+            LibraryState(
+                tracks =
+                    listOf(
+                        track("a", genre = "Rock"),
+                        track("b", genre = "rock; Pop"),
+                        track("c", genre = ";;;"),
+                    )
+            )
+
+        val genres = state.genres(FacetPath(), false)
+        val rock = genres.filter { it.value.equals("rock", ignoreCase = true) }
+        assertEquals(1, rock.size)
+        assertEquals("Rock", rock.single().label)
+        assertEquals(2, rock.single().count)
+        assertEquals(1, genres.first { it.value == "Pop" }.count)
+        assertEquals(1, genres.first { it.value == "" }.count)
+        assertEquals(
+            listOf("a", "b"),
+            state.tracksFor(FacetPath(listOf(FacetFilter.Genre("rock"))), false).map { it.id },
+        )
+        assertEquals(
+            listOf("c"),
+            state.tracksFor(FacetPath(listOf(FacetFilter.Genre(""))), false).map { it.id },
+        )
+    }
+
+    @Test
     fun artistOptionsNormalizeNamesAndKeepADisplayLabel() {
         val state =
             LibraryState(
@@ -203,6 +260,55 @@ class SmartLibraryTest {
                 .albums(FacetPath(listOf(FacetFilter.Genre("Pop"))), false)
                 .map { it.value },
         )
+    }
+
+    @Test
+    fun albumOptionCountsMatchAlbumDrillListsWithDuplicates() {
+        val state =
+            LibraryState(
+                tracks =
+                    listOf(
+                        track("a", title = "Same", size = 5_000),
+                        track("b", title = "Same", size = 5_000),
+                    ),
+                albums =
+                    listOf(
+                        album("one", title = "One", tracks = listOf("a")),
+                        album("two", title = "Two", tracks = listOf("b")),
+                    ),
+            )
+
+        for (hide in listOf(false, true)) {
+            for (option in state.albums(FacetPath(), hide)) {
+                assertEquals(
+                    option.count,
+                    state.tracksFor(FacetPath(listOf(FacetFilter.Album(option.value))), hide).size,
+                )
+            }
+        }
+        assertEquals(
+            listOf("a"),
+            state.tracksFor(FacetPath(listOf(FacetFilter.Album("one"))), false).map { it.id },
+        )
+        assertEquals(
+            listOf("b"),
+            state.tracksFor(FacetPath(listOf(FacetFilter.Album("two"))), false).map { it.id },
+        )
+    }
+
+    @Test
+    fun albumOptionsUseVisibleAlbums() {
+        val state =
+            LibraryState(
+                tracks = listOf(track("a")),
+                albums =
+                    listOf(
+                        album("visible", title = "Visible", tracks = listOf("a")),
+                        album("orphan", title = "Orphan", tracks = listOf("missing")),
+                    ),
+            )
+
+        assertEquals(listOf("visible"), state.albums(FacetPath(), false).map { it.value })
     }
 
     @Test

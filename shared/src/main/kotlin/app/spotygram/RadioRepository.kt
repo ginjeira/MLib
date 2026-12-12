@@ -3,6 +3,7 @@ package app.spotygram
 import java.net.URI
 import java.util.LinkedHashMap
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,6 +68,8 @@ class RadioRepository(
     private val customStore: RadioCustomStationStore? = null,
     private val filterStore: RadioFilterStore? = null,
     initialFilters: RadioFilters = RadioFilters(),
+    private val logoStore: RadioLogoStore? = null,
+    private val logoResolver: RadioLogoResolver? = null,
 ) {
     constructor(app: SpotygramApp) : this(
         store = RadioStore(app.getSharedPreferences(RADIO_PREFERENCES)),
@@ -82,7 +85,13 @@ class RadioRepository(
         customStore = RadioCustomStationStore(app.getSharedPreferences(RADIO_PREFERENCES)),
         filterStore = RadioFilterStore(app.getSharedPreferences(RADIO_PREFERENCES)),
         initialFilters = RadioFilterStore(app.getSharedPreferences(RADIO_PREFERENCES)).initialFilters(),
+        logoStore = RadioLogoStore(app.getSharedPreferences(RADIO_PREFERENCES)),
     )
+
+    private val effectiveLogoResolver: RadioLogoResolver? =
+        logoResolver ?: logoStore?.let { DefaultRadioLogoResolver(store = it) }
+    private val logoLock = Any()
+    private val logosInFlight = mutableSetOf<String>()
 
     private val indexLock = Any()
     private val index = LinkedHashMap<String, RadioStation>()
@@ -122,6 +131,38 @@ class RadioRepository(
     private val _nowPlaying = MutableStateFlow(RadioNowPlaying())
     val nowPlaying: StateFlow<RadioNowPlaying> = _nowPlaying.asStateFlow()
     private var artworkJob: Job? = null
+
+    init {
+        logoStore?.loadIntoRegistry()
+        requestLogos(_favorites.value.take(30))
+    }
+
+    /** Best-effort background logo resolution; never blocks playback or the caller. */
+    fun requestLogo(station: RadioStation) {
+        val id = station.uuid.trim()
+        val resolver = effectiveLogoResolver ?: return
+        if (id.isEmpty() || RadioLogoRegistry.get(id) != null) return
+        synchronized(logoLock) { if (!logosInFlight.add(id)) return }
+        scope.launch(Dispatchers.IO) {
+            try {
+                resolver.resolve(station)?.let { RadioLogoRegistry.put(id, it) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // logo resolution is best-effort
+            } finally {
+                synchronized(logoLock) { logosInFlight.remove(id) }
+            }
+        }
+    }
+
+    fun requestLogos(stations: List<RadioStation>) {
+        stations.asSequence()
+            .filter { it.uuid.isNotBlank() }
+            .distinctBy { it.uuid }
+            .take(64)
+            .forEach(::requestLogo)
+    }
 
     /** Sets the filters used by default [search] and [refreshTop] calls. */
     fun setActiveFilters(filters: RadioFilters) {
@@ -463,6 +504,7 @@ class RadioRepository(
         store.recordRecent(station)
         _recents.value = store.recents()
         indexStations(listOf(station))
+        requestLogo(station)
         onLastRadio(station.uuid)
         if (!station.isCustom) {
             if (!station.isTuneIn) {
@@ -481,6 +523,7 @@ class RadioRepository(
     fun beginNowPlaying(stationUuid: String, stationName: String) {
         val id = stationUuid.trim()
         if (id.isEmpty()) return
+        cachedStation(id)?.let(::requestLogo)
         val name = stationName.trim().take(200)
         val current = _nowPlaying.value
         if (current.stationUuid == id) {
@@ -590,6 +633,7 @@ class RadioRepository(
         when (result) {
             RadioFavoriteResult.ADDED -> {
                 indexStations(listOf(station))
+                requestLogo(station)
                 publishKnownHealth(listOf(station))
             }
             RadioFavoriteResult.REMOVED -> {
@@ -656,6 +700,7 @@ class RadioRepository(
             _custom.value = custom.stations()
             _favorites.value = store.favorites()
             indexStations(listOf(station))
+            requestLogo(station)
             val health =
                 if (probeHealth) {
                     checkHealth(station, force = true)

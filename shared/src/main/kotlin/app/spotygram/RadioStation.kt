@@ -34,9 +34,9 @@ data class RadioStation(
     val isHttpsPlayable: Boolean
         get() = urlResolved.trim().startsWith("https://", ignoreCase = true)
 
-    /** HTTPS-capable station logo derived from the stored favicon and site URLs. */
+    /** Resolved registry logo, falling back to the verified favicon/site overrides. */
     val logoUrl: String
-        get() = normalizedRadioFavicon(favicon, homepage, urlResolved)
+        get() = RadioLogoRegistry.get(uuid) ?: radioStationLogo(favicon, homepage, urlResolved, name)
 
     val isCustom: Boolean
         get() = source == RADIO_SOURCE_CUSTOM || uuid.startsWith("custom:")

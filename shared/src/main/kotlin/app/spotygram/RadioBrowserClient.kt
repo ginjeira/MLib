@@ -11,7 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
-const val RADIO_USER_AGENT = "MLib/0.1.72"
+const val RADIO_USER_AGENT = "MLib/0.1.73"
 
 /** Radio Browser API mirrors. Requests pick a random starting mirror and fail over. */
 val DEFAULT_MIRRORS: List<String> =

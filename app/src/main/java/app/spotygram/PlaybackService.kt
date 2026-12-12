@@ -48,6 +48,7 @@ class PlaybackService : MediaLibraryService() {
     private var libraryObserver: Job? = null
     private var radioObserver: Job? = null
     private var nowPlayingObserver: Job? = null
+    private var logoObserver: Job? = null
     private var browseTracks: List<String> = emptyList()
     private val app get() = (application as AndroidApplication).model
 
@@ -442,6 +443,15 @@ class PlaybackService : MediaLibraryService() {
         nowPlayingObserver = app.scope.launch {
             app.radio.nowPlaying.collect { sessionPlayer.refresh() }
         }
+
+        app.radio.requestLogos(
+            (app.radio.favorites.value + app.radio.recents.value)
+                .distinctBy { it.uuid }
+                .take(30)
+        )
+        logoObserver = app.scope.launch {
+            RadioLogoRegistry.logos.collect { sessionPlayer.refresh() }
+        }
     }
 
     /**
@@ -558,6 +568,7 @@ class PlaybackService : MediaLibraryService() {
         }
         if (app.radio.nowPlaying.value.stationUuid == uuid) return
         val station = app.radio.station(uuid)
+        station?.let { app.radio.requestLogo(it) }
         app.radio.beginNowPlaying(
             stationUuid = uuid,
             stationName = station?.name ?: item.mediaMetadata.title?.toString().orEmpty(),
@@ -1091,6 +1102,7 @@ class PlaybackService : MediaLibraryService() {
         libraryObserver?.cancel()
         radioObserver?.cancel()
         nowPlayingObserver?.cancel()
+        logoObserver?.cancel()
         session.release()
         queue.close()
         app.crossfadeState.value = CrossfadeUiState.IDLE

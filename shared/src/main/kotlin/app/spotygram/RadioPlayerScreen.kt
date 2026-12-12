@@ -47,6 +47,7 @@ internal fun RadioMiniPlayer(
     onToggle: () -> Unit,
     onFavorite: (RadioStation) -> Unit,
 ) {
+    val resolvedLogos by RadioLogoRegistry.logos.collectAsStateWithLifecycle()
     val narrow = LocalConfiguration.current.screenWidthDp < 360
     val stationId = station?.uuid ?: radioStationId(item)
     val activeNow = nowPlaying.takeIf { it.stationUuid.isBlank() || it.stationUuid == stationId }
@@ -64,7 +65,7 @@ internal fun RadioMiniPlayer(
     val artwork =
         radioArtworkChain(
             activeNow?.artworkUri.orEmpty(),
-            station?.logoUrl.orEmpty(),
+            station?.let { resolvedLogos[it.uuid] } ?: station?.logoUrl.orEmpty(),
             item.artwork,
         )
     val position = favoritePosition(favorites, station?.uuid ?: radioStationId(item))
@@ -164,6 +165,7 @@ internal fun RadioPlayerScreen(
     onBack: () -> Unit,
 ) {
     val favorites by app.radio.favorites.collectAsStateWithLifecycle()
+    val resolvedLogos by RadioLogoRegistry.logos.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val largeText = LocalConfiguration.current.fontScale > 1.2f
     val currentUuid = station?.uuid ?: radioStationId(item)
@@ -195,7 +197,7 @@ internal fun RadioPlayerScreen(
     val artwork =
         radioArtworkChain(
             activeNow?.artworkUri.orEmpty(),
-            station?.logoUrl.orEmpty(),
+            station?.let { resolvedLogos[it.uuid] } ?: station?.logoUrl.orEmpty(),
             item.artwork,
         )
 

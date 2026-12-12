@@ -1,5 +1,7 @@
 package app.spotygram
 
+import java.util.Locale
+
 data class TrackFacets(val year: Int, val genre: String)
 
 internal fun albumYearValue(value: String): Int {
@@ -21,3 +23,6 @@ fun genreTokens(genre: String): List<String> =
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .distinct()
+
+fun normalizeGenreToken(value: String): String =
+    value.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)

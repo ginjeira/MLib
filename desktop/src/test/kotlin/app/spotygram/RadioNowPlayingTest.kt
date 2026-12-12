@@ -326,6 +326,102 @@ class RadioNowPlayingTest {
     }
 
     @Test
+    fun verifiedM80LogoWinsOverDeadHomepageAndStaleFavicon() {
+        assertEquals(
+            M80_LOGO,
+            radioStationLogo(
+                favicon = "http://webradiodirectory.com/x.jpg",
+                homepage = "https://m80.iol.pt/",
+                streamUrl = "https://stream.example/live",
+                stationName = "M80 R\u00e1dio \u2013 60s",
+            ),
+        )
+    }
+
+    @Test
+    fun verifiedM80BrandCoversWebradioVariants() {
+        assertEquals(
+            M80_LOGO,
+            radioStationLogo(favicon = "", homepage = "", streamUrl = null, stationName = "M80 R\u00e1dio (AAC)"),
+        )
+        assertEquals(
+            M80_LOGO,
+            radioStationLogo(favicon = null, homepage = null, streamUrl = null, stationName = "M80 r\u00e1dio"),
+        )
+    }
+
+    @Test
+    fun verifiedRadioComercialLogoWins() {
+        assertEquals(
+            RADIO_COMERCIAL_LOGO,
+            radioStationLogo(
+                favicon = "http://webradiodirectory.com/x.jpg",
+                homepage = "https://radiocomercial.iol.pt/",
+                streamUrl = "https://stream.example/live",
+                stationName = "R\u00e1dio Comercial",
+            ),
+        )
+    }
+
+    @Test
+    fun verifiedLogosStripLeadingWwwFromHomepageHost() {
+        assertEquals(
+            M80_LOGO,
+            radioStationLogo(
+                favicon = "http://webradiodirectory.com/x.jpg",
+                homepage = "https://www.m80.pt/",
+                streamUrl = "https://stream.example/live",
+                stationName = "Station",
+            ),
+        )
+        assertEquals(
+            RADIO_COMERCIAL_LOGO,
+            radioStationLogo(
+                favicon = "http://webradiodirectory.com/x.jpg",
+                homepage = "https://www.radiocomercial.pt/",
+                streamUrl = "https://stream.example/live",
+                stationName = "Station",
+            ),
+        )
+    }
+
+    @Test
+    fun unrelatedStationKeepsExistingFallback() {
+        assertEquals(
+            "https://stream.example/favicon.ico",
+            radioStationLogo(
+                favicon = "",
+                homepage = "",
+                streamUrl = "https://stream.example/live",
+                stationName = "Station",
+            ),
+        )
+    }
+
+    @Test
+    fun stationLogoUrlUsesVerifiedM80LogoForLegacyHomepage() {
+        val station =
+            RadioStation(
+                uuid = "m80-legacy",
+                name = "M80 R\u00e1dio \u2013 60s",
+                urlResolved = "https://stream.example/live",
+                homepage = "https://m80.iol.pt/",
+                favicon = "http://webradiodirectory.com/x.jpg",
+                tags = "",
+                countryCode = "",
+                language = "",
+                codec = "MP3",
+                bitrate = 128,
+                hls = false,
+                lastCheckOk = true,
+                sslError = false,
+                clickCount = 0,
+                votes = 0,
+            )
+        assertEquals(M80_LOGO, station.logoUrl)
+    }
+
+    @Test
     fun deezerArtworkPrefersLargestSecureCover() {
         val json =
             JSONObject(
