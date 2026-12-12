@@ -158,6 +158,19 @@ class PodcastRepository(
         }
     }
 
+    suspend fun reorderShows(ids: List<String>): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                val reordered = store.reorderShows(ids)
+                if (reordered) reloadNow()
+                reordered
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                false
+            }
+        }
+
     fun remove(showId: String) {
         scope.launch(Dispatchers.IO) {
             store.removeShow(showId)

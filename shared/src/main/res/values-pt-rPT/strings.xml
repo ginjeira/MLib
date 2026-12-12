@@ -1005,6 +1005,9 @@
     <string name="podcast_unsubscribe">Cancelar subscrição</string>
     <string name="podcast_unsubscribe_confirm">Remover este podcast e todos os seus episódios deste dispositivo?</string>
     <string name="podcast_remove">Remover</string>
+    <string name="podcast_reorder">Reordenar</string>
+    <string name="podcast_reorder_done">Concluído</string>
+    <string name="podcast_reorder_failed">Não foi possível guardar a ordem.</string>
     <string name="podcast_loading">A carregar…</string>
     <string name="podcast_source_note">Os podcasts usam feeds RSS ou Atom e reproduzem áudio HTTPS (ou HLS). Esta versão não transfere episódios nem sincroniza o progresso.</string>
     <string name="podcast_last_error">Último erro: %1$s</string>

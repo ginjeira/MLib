@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -22,12 +23,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -79,6 +83,8 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
     var messageDetail by remember { mutableStateOf<String?>(null) }
     var messageError by remember { mutableStateOf(false) }
     var confirmRemoveId by remember { mutableStateOf<String?>(null) }
+    var reorderMode by rememberSaveable { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
     var manualRegion by rememberSaveable {
         mutableStateOf(app.prefs.contains("podcast_region"))
     }
@@ -338,11 +344,43 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
         }
     }
 
+    fun moveShow(from: Int, to: Int) {
+        if (moving) return
+        if (from !in shows.indices || to !in shows.indices || from == to) return
+        val ids = shows.map { it.id }
+        val reordered = ids.toMutableList().apply { add(to, removeAt(from)) }
+        if (reordered == ids) return
+        moving = true
+        message = null
+        messageDetail = null
+        messageError = false
+        scope.launch {
+            val saved =
+                try {
+                    app.podcasts.reorderShows(reordered)
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (_: Exception) {
+                    false
+                }
+            moving = false
+            if (!saved) {
+                message = tr(R.string.podcast_reorder_failed)
+                messageDetail = null
+                messageError = true
+            }
+        }
+    }
+
     LaunchedEffect(tab, searchQuery.isBlank(), regionCode) {
         if (tab == 2 && !featuredRequested && searchQuery.isBlank()) {
             featuredRequested = true
             loadFeatured()
         }
+    }
+
+    LaunchedEffect(tab) {
+        if (tab != 1) reorderMode = false
     }
 
     if (selectedShow != null) {
@@ -473,6 +511,26 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                                 tr(R.string.podcast_subscriptions),
                                 Modifier.weight(1f).padding(start = 8.dp),
                             )
+                            if (shows.size > 1) {
+                                TextButton(
+                                    enabled = !busy && !moving,
+                                    onClick = { reorderMode = !reorderMode },
+                                ) {
+                                    Icon(
+                                        if (reorderMode) Icons.Rounded.Check
+                                        else Icons.Rounded.SwapVert,
+                                        null,
+                                        Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        tr(
+                                            if (reorderMode) R.string.podcast_reorder_done
+                                            else R.string.podcast_reorder
+                                        )
+                                    )
+                                }
+                            }
                             TextButton(enabled = !busy, onClick = ::refreshAll) {
                                 Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -480,11 +538,17 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                             }
                         }
                     }
-                    items(shows.sortedBy { it.title.lowercase(Locale.getDefault()) }, key = { "show:${it.id}" }) { show ->
+                    itemsIndexed(shows, key = { _, show -> "show:${show.id}" }) { index, show ->
                         PodcastSubscriptionRow(
                             show = show,
                             onOpen = { selectedShowId = show.id },
                             onRemove = { confirmRemoveId = show.id },
+                            reorderMode = reorderMode,
+                            canMoveUp = index > 0,
+                            canMoveDown = index < shows.lastIndex,
+                            moving = moving,
+                            onMoveUp = { moveShow(index, index - 1) },
+                            onMoveDown = { moveShow(index, index + 1) },
                         )
                     }
                 }
@@ -1065,9 +1129,16 @@ private fun PodcastSubscriptionRow(
     show: PodcastShow,
     onOpen: () -> Unit,
     onRemove: () -> Unit,
+    reorderMode: Boolean = false,
+    canMoveUp: Boolean = false,
+    canMoveDown: Boolean = false,
+    moving: Boolean = false,
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {},
 ) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().clickable(enabled = !reorderMode, onClick = onOpen)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StationArtwork(podcastArtwork(show.imageUrl), 56.dp, label = show.title)
@@ -1095,8 +1166,25 @@ private fun PodcastSubscriptionRow(
                     overflow = TextOverflow.Ellipsis,
                 )
         }
-        IconButton(onClick = onRemove) {
-            Icon(Icons.Rounded.DeleteOutline, tr(R.string.podcast_remove))
+        if (reorderMode) {
+            IconButton(
+                onClick = onMoveUp,
+                enabled = canMoveUp && !moving,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(Icons.Rounded.ArrowUpward, tr(R.string.move_up))
+            }
+            IconButton(
+                onClick = onMoveDown,
+                enabled = canMoveDown && !moving,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(Icons.Rounded.ArrowDownward, tr(R.string.move_down))
+            }
+        } else {
+            IconButton(onClick = onRemove) {
+                Icon(Icons.Rounded.DeleteOutline, tr(R.string.podcast_remove))
+            }
         }
     }
 }

@@ -6,7 +6,7 @@ class PodcastStore(
 ) {
     fun shows(): List<PodcastShow> =
         db.rawQuery(
-            "SELECT $SHOW_COLUMNS FROM podcast_shows WHERE subscribed=1 ORDER BY title COLLATE NOCASE, title, id",
+            "SELECT $SHOW_COLUMNS FROM podcast_shows WHERE subscribed=1 ORDER BY sort_order, title COLLATE NOCASE, title, id",
             null,
         ).use { cursor ->
             buildList { while (cursor.moveToNext()) add(cursor.show()) }
@@ -75,8 +75,14 @@ class PodcastStore(
         if (willSubscribe && !(existing?.subscribed ?: false) && subscribedCount() >= SUBSCRIBED_LIMIT) {
             return@transaction false
         }
+        // Only a brand-new show gets a fresh slot at the end of the custom order; refreshes
+        // and renames must never move an existing subscription.
+        val sortColumn = if (existing == null) ",sort_order" else ""
+        val sortValue =
+            if (existing == null) ",(SELECT COALESCE(MAX(sort_order), -1) + 1 FROM podcast_shows)"
+            else ""
         db.execSQL(
-            "INSERT OR IGNORE INTO podcast_shows(id,feed_url,title,author,description,image_url,language,explicit,subscribed,etag,last_modified,last_fetched_at,last_error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR IGNORE INTO podcast_shows(id,feed_url,title,author,description,image_url,language,explicit,subscribed,etag,last_modified,last_fetched_at,last_error,created_at,updated_at$sortColumn) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?$sortValue)",
             arrayOf<Any?>(
                 show.id,
                 feedUrl,
@@ -215,6 +221,37 @@ class PodcastStore(
             db.delete("podcast_episodes", "show_id=?", arrayOf(showId))
             db.delete("podcast_shows", "id=?", arrayOf(showId))
         }
+    }
+
+    /**
+     * Applies a custom order to the subscribed shows. Requested IDs that are unknown or not
+     * subscribed are ignored, and any current show missing from [ids] keeps its relative
+     * position at the end. Returns false for an empty/invalid request or when nothing changed.
+     */
+    fun reorderShows(ids: List<String>): Boolean = db.transaction {
+        val current =
+            db.rawQuery(
+                "SELECT id FROM podcast_shows WHERE subscribed=1 ORDER BY sort_order, title COLLATE NOCASE, title, id",
+                null,
+            ).use { cursor ->
+                buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+            }
+        if (ids.isEmpty() || current.isEmpty()) return@transaction false
+        val currentSet = current.toHashSet()
+        val requested = ids.filter { it in currentSet }.distinct()
+        val requestedSet = requested.toHashSet()
+        val merged = requested + current.filterNot { it in requestedSet }
+        if (merged == current) return@transaction false
+        db.compileStatement(
+            "UPDATE podcast_shows SET sort_order=? WHERE id=? AND subscribed=1"
+        ).use { statement ->
+            merged.forEachIndexed { index, id ->
+                statement.bindLong(1, index.toLong())
+                statement.bindString(2, id)
+                statement.executeUpdateDelete()
+            }
+        }
+        true
     }
 
     fun subscribedCount(): Int =

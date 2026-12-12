@@ -471,6 +471,57 @@ class PodcastRepositoryTest {
         }
     }
 
+    @Test
+    fun reorderShowsUpdatesShowsFlowAndPersists() = runBlocking {
+        val root = Files.createTempDirectory("mlib-podcast-repo-reorder").toFile()
+        val showA = sampleShow(50, "A Show")
+        val showB = sampleShow(51, "B Show")
+        val showC = sampleShow(52, "C Show")
+        val library = repositoryLibrary(root)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            library.reload()
+            val store = library.podcastStore
+            for (show in listOf(showA, showB, showC)) {
+                assertTrue(store.upsertFeed(PodcastFeed(show, emptyList())))
+            }
+            val repository = PodcastRepository(scope, store, FakeFeedSource()) { 1_000L }
+            repository.reloadNow()
+            assertEquals(
+                listOf(showA.id, showB.id, showC.id),
+                repository.shows.value.map { it.id },
+            )
+
+            assertTrue(repository.reorderShows(listOf(showC.id, showA.id, showB.id)))
+
+            assertEquals(
+                listOf(showC.id, showA.id, showB.id),
+                repository.shows.value.map { it.id },
+            )
+            assertEquals(
+                listOf(showC.id, showA.id, showB.id),
+                store.shows().map { it.id },
+            )
+        } finally {
+            scope.cancel()
+            library.close()
+        }
+        try {
+            val reopened = repositoryLibrary(root)
+            try {
+                reopened.reload()
+                assertEquals(
+                    listOf(showC.id, showA.id, showB.id),
+                    reopened.podcastStore.shows().map { it.id },
+                )
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private suspend fun awaitUntil(
         timeoutMillis: Long = 5_000,
         condition: () -> Boolean,

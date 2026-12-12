@@ -1000,6 +1000,9 @@
     <string name="podcast_unsubscribe">Unsubscribe</string>
     <string name="podcast_unsubscribe_confirm">Remove this podcast and all of its episodes from this device?</string>
     <string name="podcast_remove">Remove</string>
+    <string name="podcast_reorder">Reorder</string>
+    <string name="podcast_reorder_done">Done</string>
+    <string name="podcast_reorder_failed">Could not save the order.</string>
     <string name="podcast_loading">Loading…</string>
     <string name="podcast_source_note">Podcasts use RSS or Atom feeds and play HTTPS (or HLS) audio. This version does not download episodes or sync progress.</string>
     <string name="podcast_last_error">Last error: %1$s</string>

@@ -13,7 +13,7 @@ import org.junit.Test
 
 class PodcastStoreTest {
     @Test
-    fun schemaSeventeenCreatesPodcastStorage() = runBlocking {
+    fun schemaEighteenCreatesPodcastStorage() = runBlocking {
         val root = Files.createTempDirectory("mlib-podcast-schema").toFile()
         try {
             val library = podcastLibrary(root)
@@ -38,9 +38,14 @@ class PodcastStoreTest {
                 assertTrue(indexes.contains("podcast_episodes_show"))
                 assertTrue(indexes.contains("podcast_shows_subscribed"))
                 assertTrue(indexes.contains("podcast_shows_feed_url"))
+                val columns =
+                    db.rawQuery("PRAGMA table_info(podcast_shows)", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(1)) }
+                    }
+                assertTrue(columns.contains("sort_order"))
                 val version =
                     db.rawQuery("PRAGMA user_version", null).use { it.moveToFirst(); it.getInt(0) }
-                assertEquals(17, version)
+                assertEquals(18, version)
             }
         } finally {
             root.deleteRecursively()
@@ -71,7 +76,7 @@ class PodcastStoreTest {
                     ),
                 )
 
-                assertEquals(listOf(showA.id, showB.id), store.shows().map { it.id })
+                assertEquals(listOf(showB.id, showA.id), store.shows().map { it.id })
                 assertEquals(2, store.subscribedCount())
                 assertEquals(showB.id, store.show(showB.id)?.id)
                 assertEquals("https://example.com/feed/2", store.show(showB.id)?.feedUrl)
@@ -338,6 +343,210 @@ class PodcastStoreTest {
                 assertNotNull(store.show(overflow.id))
             } finally {
                 library.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reorderShowsPersistsCustomOrder() = runBlocking {
+        val root = Files.createTempDirectory("mlib-podcast-reorder").toFile()
+        val showA = show(50, "A Show")
+        val showB = show(51, "B Show")
+        val showC = show(52, "C Show")
+        try {
+            val library = podcastLibrary(root)
+            try {
+                library.reload()
+                val store = library.podcastStore
+                assertTrue(store.upsertFeed(PodcastFeed(showA, emptyList())))
+                assertTrue(store.upsertFeed(PodcastFeed(showB, emptyList())))
+                assertTrue(store.upsertFeed(PodcastFeed(showC, emptyList())))
+                assertEquals(
+                    listOf(showA.id, showB.id, showC.id),
+                    store.shows().map { it.id },
+                )
+
+                assertTrue(store.reorderShows(listOf(showC.id, showA.id, showB.id)))
+                assertEquals(
+                    listOf(showC.id, showA.id, showB.id),
+                    store.shows().map { it.id },
+                )
+            } finally {
+                library.close()
+            }
+
+            val reopened = podcastLibrary(root)
+            try {
+                reopened.reload()
+                assertEquals(
+                    listOf(showC.id, showA.id, showB.id),
+                    reopened.podcastStore.shows().map { it.id },
+                )
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reorderIgnoresUnknownKeepsOmittedAndRejectsNoOps() = runBlocking {
+        val root = Files.createTempDirectory("mlib-podcast-reorder-merge").toFile()
+        val showA = show(60, "A Show")
+        val showB = show(61, "B Show")
+        val showC = show(62, "C Show")
+        try {
+            val library = podcastLibrary(root)
+            try {
+                library.reload()
+                val store = library.podcastStore
+                for (show in listOf(showA, showB, showC)) {
+                    assertTrue(store.upsertFeed(PodcastFeed(show, emptyList())))
+                }
+                assertEquals(
+                    listOf(showA.id, showB.id, showC.id),
+                    store.shows().map { it.id },
+                )
+
+                assertTrue(
+                    store.reorderShows(listOf(showC.id, "unknown-show", showA.id)),
+                )
+                assertEquals(
+                    listOf(showC.id, showA.id, showB.id),
+                    store.shows().map { it.id },
+                )
+
+                assertFalse(store.reorderShows(emptyList()))
+                assertFalse(store.reorderShows(listOf("unknown-show")))
+                assertFalse(store.reorderShows(listOf(showC.id, showA.id, showB.id)))
+                assertEquals(
+                    listOf(showC.id, showA.id, showB.id),
+                    store.shows().map { it.id },
+                )
+            } finally {
+                library.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun newSubscriptionAppendsToCustomOrder() = runBlocking {
+        val root = Files.createTempDirectory("mlib-podcast-reorder-append").toFile()
+        try {
+            val library = podcastLibrary(root)
+            try {
+                library.reload()
+                val store = library.podcastStore
+                val showA = show(70, "A Show")
+                val showB = show(71, "B Show")
+                val showC = show(72, "C Show")
+                val showD = show(73, "D Show")
+                for (show in listOf(showA, showB, showC)) {
+                    assertTrue(store.upsertFeed(PodcastFeed(show, emptyList())))
+                }
+                assertTrue(store.reorderShows(listOf(showC.id, showA.id, showB.id)))
+
+                assertTrue(store.upsertFeed(PodcastFeed(showD, emptyList())))
+                assertEquals(
+                    listOf(showC.id, showA.id, showB.id, showD.id),
+                    store.shows().map { it.id },
+                )
+            } finally {
+                library.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun refreshKeepsExistingShowPosition() = runBlocking {
+        val root = Files.createTempDirectory("mlib-podcast-reorder-refresh").toFile()
+        try {
+            val library = podcastLibrary(root)
+            try {
+                library.reload()
+                val store = library.podcastStore
+                val showA = show(80, "A Show")
+                val showB = show(81, "B Show")
+                assertTrue(store.upsertFeed(PodcastFeed(showA, emptyList())))
+                assertTrue(store.upsertFeed(PodcastFeed(showB, emptyList())))
+                assertTrue(store.reorderShows(listOf(showB.id, showA.id)))
+
+                assertTrue(
+                    store.upsertFeed(
+                        PodcastFeed(showB.copy(title = "B Renamed"), emptyList()),
+                    ),
+                )
+                assertEquals(
+                    listOf(showB.id, showA.id),
+                    store.shows().map { it.id },
+                )
+                assertEquals("B Renamed", store.show(showB.id)?.title)
+            } finally {
+                library.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun schemaSeventeenUpgradesToEighteenAddingSortOrderAndKeepingTitleOrder() = runBlocking {
+        val root = Files.createTempDirectory("mlib-podcast-migration").toFile()
+        try {
+            val initial = podcastLibrary(root)
+            try {
+                initial.reload()
+            } finally {
+                initial.close()
+            }
+
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL("DROP TABLE podcast_shows")
+                db.execSQL(
+                    "CREATE TABLE podcast_shows(id TEXT PRIMARY KEY,feed_url TEXT NOT NULL UNIQUE,title TEXT NOT NULL,author TEXT NOT NULL DEFAULT '',description TEXT NOT NULL DEFAULT '',image_url TEXT NOT NULL DEFAULT '',language TEXT NOT NULL DEFAULT '',explicit INTEGER NOT NULL DEFAULT 0,subscribed INTEGER NOT NULL DEFAULT 1,etag TEXT NOT NULL DEFAULT '',last_modified TEXT NOT NULL DEFAULT '',last_fetched_at INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX podcast_shows_feed_url ON podcast_shows(feed_url)"
+                )
+                db.execSQL(
+                    "CREATE INDEX podcast_shows_subscribed ON podcast_shows(subscribed)"
+                )
+                for (title in listOf("Bravo", "Alpha", "Charlie")) {
+                    db.execSQL(
+                        "INSERT INTO podcast_shows(id,feed_url,title) VALUES(?,?,?)",
+                        arrayOf("id-$title", "https://example.com/$title", title),
+                    )
+                }
+                db.execSQL("PRAGMA user_version=17")
+            }
+
+            val upgraded = podcastLibrary(root)
+            try {
+                upgraded.reload()
+                assertEquals(
+                    listOf("id-Alpha", "id-Bravo", "id-Charlie"),
+                    upgraded.podcastStore.shows().map { it.id },
+                )
+            } finally {
+                upgraded.close()
+            }
+
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val columns =
+                    db.rawQuery("PRAGMA table_info(podcast_shows)", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(1)) }
+                    }
+                assertTrue(columns.contains("sort_order"))
+                val version =
+                    db.rawQuery("PRAGMA user_version", null).use { it.moveToFirst(); it.getInt(0) }
+                assertEquals(18, version)
             }
         } finally {
             root.deleteRecursively()

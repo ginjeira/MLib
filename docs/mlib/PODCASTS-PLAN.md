@@ -1,7 +1,7 @@
 # MLib — Podcasts plan
 
 **Date:** 12-12-2026
-**Status:** Phase 0 published in 0.1.74; Phase 1 complete in 0.1.76 with Discover hotfixes in 0.1.77 (fallback/retry), 0.1.78 (region by locale) and 0.1.79 (PT same-country fallback), and a 0.1.80 region default from the device/system locale; Phase 2 pending
+**Status:** Phase 0 published in 0.1.74; Phase 1 complete in 0.1.76 with Discover hotfixes in 0.1.77 (fallback/retry), 0.1.78 (region by locale) and 0.1.79 (PT same-country fallback), and a 0.1.80 region default from the device/system locale, plus a 0.1.81 hotfix adding a persisted custom subscription order (schema 18) and fixing Podcasts Definições; Phase 2 pending
 
 This document records the approved direction for adding Podcasts to MLib (LMGL point 13, Lote 5b), with the Phase 0 and Phase 1 implementation status summarized below. It remains the reference for the approved decisions and later phases; a feature described here must not be described as implemented until its acceptance criteria have evidence.
 
@@ -27,6 +27,8 @@ This document records the approved direction for adding Podcasts to MLib (LMGL p
 **0.1.79 note (12-12-2026):** the Portuguese fallback is now a **same-country search in the PT store** (`term=podcast&country=PT`) when the PT chart fails or is empty; the US chart is never used unless **US** is explicitly selected, and no US fallback is cached. The **selected region is persisted per user** (key `podcast_region`), Portuguese app locales default to **Portugal (PT)**, and the PT/BR/US/GB region chips remain. This is a Phase 1 hotfix (949 desktop tests, 0 failures; device validation pending).
 
 **0.1.80 note (12-12-2026):** the region default now comes from the **device/system locale** (`Platform.deviceLocale`) instead of the app UI language, without any location permission, so a Portuguese phone opens **Portugal** even with a different app language. A **“Telemóvel/Automático”** option clears the manual preference and follows the device again, alongside PT/BR/US/GB, and a manual override is **persisted per user** (key `podcast_region`) across restarts. The Portuguese Top stays Portuguese and the PT fallback remains a same-country search in the PT store (never the US unless explicitly selected). This is a Phase 1 hotfix (949 desktop tests, 0 failures; device validation pending).
+
+**0.1.81 note (12-12-2026):** subscriptions now have a **persisted custom order**. SQLite **schema 18** adds `podcast_shows.sort_order` through an idempotent additive migration; `PodcastStore.shows()` orders by `sort_order, title`, `PodcastStore.reorderShows(ids)` rewrites contiguous positions (ignoring unknown/not-subscribed IDs and keeping omitted shows in relative order at the end), and `PodcastRepository.reorderShows` reloads the flow. The Subscriptions tab gains a **Reorder mode with up/down arrows** (no drag), brand-new subscriptions append at `MAX(sort_order)+1`, and refresh/rename preserve the stored order. **Android Auto** lists shows in the same stored order; there is **no reorder UI in the car**. The Podcasts **Definições** entry in the section menu now opens the **global Settings sheet** instead of the empty `podcastTab=3`. This is a Phase 1 hotfix (955 desktop tests, 0 failures; device validation pending). Radio cache is not part of this change.
 
 ### Residuals (not in Phase 1)
 

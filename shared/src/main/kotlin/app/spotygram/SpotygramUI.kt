@@ -526,7 +526,7 @@ fun SpotygramUI(
             SECTION_PODCASTS -> {
                 browse = false
                 metadata = false
-                podcastTab = 3
+                sheet = "settings"
             }
             else -> navigate(-3)
         }

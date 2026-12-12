@@ -17,7 +17,7 @@ class Library(private val platform: Platform) : AutoCloseable {
     val sync: LibrarySync = LibrarySync(platform, { writableDatabase }, { reload() })
     private val publishing = Mutex()
     private val storage = lazy {
-        platform.openDatabase("library.db", 17, ::onCreate, ::onUpgrade, ::onOpen)
+        platform.openDatabase("library.db", 18, ::onCreate, ::onUpgrade, ::onOpen)
     }
     private val loudnessStorage = lazy { LoudnessStore(database) }
     internal val podcastStore by lazy { PodcastStore(writableDatabase) }
@@ -139,6 +139,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         }
         if (oldVersion < 16) createLoudnessStorage(db)
         if (oldVersion < 17) createPodcastStorage(db)
+        if (oldVersion < 18) addPodcastShowOrder(db)
     }
 
     private fun addTrackFacetStorage(db: SqlDatabase) {
@@ -281,7 +282,7 @@ class Library(private val platform: Platform) : AutoCloseable {
 
     private fun createPodcastStorage(db: SqlDatabase) {
         db.execSQL(
-            "CREATE TABLE IF NOT EXISTS podcast_shows(id TEXT PRIMARY KEY,feed_url TEXT NOT NULL UNIQUE,title TEXT NOT NULL,author TEXT NOT NULL DEFAULT '',description TEXT NOT NULL DEFAULT '',image_url TEXT NOT NULL DEFAULT '',language TEXT NOT NULL DEFAULT '',explicit INTEGER NOT NULL DEFAULT 0,subscribed INTEGER NOT NULL DEFAULT 1,etag TEXT NOT NULL DEFAULT '',last_modified TEXT NOT NULL DEFAULT '',last_fetched_at INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0)"
+            "CREATE TABLE IF NOT EXISTS podcast_shows(id TEXT PRIMARY KEY,feed_url TEXT NOT NULL UNIQUE,title TEXT NOT NULL,author TEXT NOT NULL DEFAULT '',description TEXT NOT NULL DEFAULT '',image_url TEXT NOT NULL DEFAULT '',language TEXT NOT NULL DEFAULT '',explicit INTEGER NOT NULL DEFAULT 0,subscribed INTEGER NOT NULL DEFAULT 1,etag TEXT NOT NULL DEFAULT '',last_modified TEXT NOT NULL DEFAULT '',last_fetched_at INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0,sort_order INTEGER NOT NULL DEFAULT 0)"
         )
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS podcast_episodes(id TEXT PRIMARY KEY,show_id TEXT NOT NULL,guid TEXT NOT NULL DEFAULT '',title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',audio_url TEXT NOT NULL,mime_type TEXT NOT NULL DEFAULT '',duration_ms INTEGER NOT NULL DEFAULT 0,published_at INTEGER NOT NULL DEFAULT 0,image_url TEXT NOT NULL DEFAULT '',season INTEGER NOT NULL DEFAULT 0,episode_number INTEGER NOT NULL DEFAULT 0,explicit INTEGER NOT NULL DEFAULT 0,played INTEGER NOT NULL DEFAULT 0,position_ms INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0)"
@@ -295,6 +296,23 @@ class Library(private val platform: Platform) : AutoCloseable {
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS podcast_shows_subscribed ON podcast_shows(subscribed)"
         )
+    }
+
+    /**
+     * Adds the custom podcast ordering column idempotently: a database stamped with schema
+     * 17 may already have been repaired, so only alter when the column is actually missing.
+     */
+    private fun addPodcastShowOrder(db: SqlDatabase) {
+        val hasSortOrder =
+            db.rawQuery("PRAGMA table_info(podcast_shows)", null).use { cursor ->
+                var found = false
+                while (cursor.moveToNext()) if (cursor.getString(1) == "sort_order") found = true
+                found
+            }
+        if (!hasSortOrder)
+            db.execSQL(
+                "ALTER TABLE podcast_shows ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"
+            )
     }
 
     private fun createProfileStorage(db: SqlDatabase) {
