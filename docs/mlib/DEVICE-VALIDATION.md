@@ -1,9 +1,9 @@
-# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.67)
+# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.74)
 
 **Data:** 11-12-2026
-**Versão:** 0.1.67 (versionCode 1067), publicada em 11-12-2026 (run 48832132666). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, a 0.1.65 a da normalização v2 completa (tags por formato, ganho de álbum/tag e medido, modo álbum, rampa, limiter e Fase 4 CTA-2075/Android 15), a 0.1.66 a do Rádio (Lote 5a) e retomada automática no Android Auto, e a 0.1.67 a do redesign da rádio, player global, For You do Android Auto e fiabilidade global da rádio. A 0.1.65 foi publicada em 11-12-2026 (run 48776234502); a 0.1.66 foi publicada em 11-12-2026 (run 48799760201); a 0.1.67 foi publicada em 11-12-2026 (run 48832132666).
+**Versão:** 0.1.67 (versionCode 1067), publicada em 11-12-2026 (run 48832132666). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, a 0.1.65 a da normalização v2 completa (tags por formato, ganho de álbum/tag e medido, modo álbum, rampa, limiter e Fase 4 CTA-2075/Android 15), a 0.1.66 a do Rádio (Lote 5a) e retomada automática no Android Auto, e a 0.1.67 a do redesign da rádio, player global, For You do Android Auto e fiabilidade global da rádio; a 0.1.74 acrescenta a checklist da Fase 0 dos Podcasts (897 testes desktop, 0 falhas). A 0.1.65 foi publicada em 11-12-2026 (run 48776234502); a 0.1.66 foi publicada em 11-12-2026 (run 48799760201); a 0.1.67 foi publicada em 11-12-2026 (run 48832132666).
 **Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade, os duplicados, o equalizador personalizado/por superfície e a normalização de streaming, e as regressões de metadata/serviço.
-**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (797 testes de desktop + 52 de servidor = 849), mas não substitui saída de áudio física nem uma head-unit.
+**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (897 testes de desktop + 52 de servidor = 949), mas não substitui saída de áudio física nem uma head-unit.
 
 > Owner report (10-12-2026, 0.1.62): Android Auto opens and crossfade works; normalization still to evaluate.
 
@@ -157,6 +157,17 @@
 - [ ] **[0.1.67] TuneIn — a pesquisa global devolve resultados como segunda fonte e o kill switch desativa a fonte.**
 - [ ] **[0.1.67] TuneIn/HTTP — streams apenas HTTP e limites de taxa/ToS do TuneIn são tratados com erro retentável, sem crash.**
 - [ ] **[0.1.67] Android Auto/DHU — a raiz e as recomendações continuam a abrir e a tocar numa head-unit física; validação pendente.**
+
+## Podcasts — Fase 0 (0.1.74)
+
+- [ ] **[0.1.74] Instalar/atualizar para a 0.1.74 e confirmar a migração de schema 16→17 sem perda de biblioteca, playlists, favoritas, fila/posição nem chave CloudSync.**
+- [ ] **[0.1.74] Adicionar um feed RSS/Atom HTTPS e verificar show, episódios, artwork e descrição.**
+- [ ] **[0.1.74] Reproduzir um episódio, fazer seek, colocar em segundo plano e confirmar a retoma na posição, a lista Continue e a marcação de ouvido aos 95%.**
+- [ ] **[0.1.74] Confirmar os controlos do mini-player e do player completo, incluindo marcar como ouvido/não ouvido.**
+- [ ] **[0.1.74] Um episódio apenas HTTP mostra um erro claro de “não suportado”, sem crash.**
+- [ ] **[0.1.74] Um feed malformado ou acima dos limites (5 MiB/500 episódios) falha em segurança, sem corromper subscrições existentes.**
+- [ ] **[0.1.74] Remover uma subscrição e confirmar que o show e os episódios desaparecem do dispositivo.**
+- [ ] **[0.1.74] Confirmar que o separador Podcasts no Android Auto está intencionalmente ausente (Fase 1).**
 
 ## 12. Resultado
 

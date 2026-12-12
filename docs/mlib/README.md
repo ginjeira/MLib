@@ -10,6 +10,7 @@ This directory contains the product specification, architecture, source-project 
 | [MCat integration assessment](MCAT-INTEGRATION.md) | Inspected MCat API, Telegram delivery and integration constraints |
 | [Decisions](DECISIONS.md) | Accepted decisions and open questions |
 | [Roadmap](ROADMAP.md) | Phased implementation and acceptance criteria |
+| [Podcasts plan](PODCASTS-PLAN.md) | Phase 0 implemented in 0.1.74 (feed import/subscriptions/playback/progress); Phase 1/2 pending; Android Auto 3-tab root plan |
 | [Implementation audit](IMPLEMENTATION-AUDIT.md) | Current source state, identity changes and validation evidence |
 | [Crossfade and normalization audit](CROSSFADE-NORMALIZATION-AUDIT.md) | Crossfade gain/timing findings, P0 status, P1 track-level loudness status and remaining album/device validation |
 | [Loudness normalization](LOUDNESS-NORMALIZATION.md) | Measured loudness (P1) modes, pipeline, gain math, formats, cache, background job and limitations |

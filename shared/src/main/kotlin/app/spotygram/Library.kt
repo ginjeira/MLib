@@ -17,9 +17,10 @@ class Library(private val platform: Platform) : AutoCloseable {
     val sync: LibrarySync = LibrarySync(platform, { writableDatabase }, { reload() })
     private val publishing = Mutex()
     private val storage = lazy {
-        platform.openDatabase("library.db", 16, ::onCreate, ::onUpgrade, ::onOpen)
+        platform.openDatabase("library.db", 17, ::onCreate, ::onUpgrade, ::onOpen)
     }
     private val loudnessStorage = lazy { LoudnessStore(database) }
+    internal val podcastStore by lazy { PodcastStore(writableDatabase) }
     private val database
         get() = storage.value
 
@@ -55,6 +56,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         createProfileStorage(db)
         createAlbumStorage(db)
         createLoudnessStorage(db)
+        createPodcastStorage(db)
         sync.install(db)
     }
 
@@ -136,6 +138,7 @@ class Library(private val platform: Platform) : AutoCloseable {
             backfillTrackMetadataSources(db)
         }
         if (oldVersion < 16) createLoudnessStorage(db)
+        if (oldVersion < 17) createPodcastStorage(db)
     }
 
     private fun addTrackFacetStorage(db: SqlDatabase) {
@@ -273,6 +276,24 @@ class Library(private val platform: Platform) : AutoCloseable {
         )
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS loudness_albums_version ON loudness_albums(analysis_version)"
+        )
+    }
+
+    private fun createPodcastStorage(db: SqlDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS podcast_shows(id TEXT PRIMARY KEY,feed_url TEXT NOT NULL UNIQUE,title TEXT NOT NULL,author TEXT NOT NULL DEFAULT '',description TEXT NOT NULL DEFAULT '',image_url TEXT NOT NULL DEFAULT '',language TEXT NOT NULL DEFAULT '',explicit INTEGER NOT NULL DEFAULT 0,subscribed INTEGER NOT NULL DEFAULT 1,etag TEXT NOT NULL DEFAULT '',last_modified TEXT NOT NULL DEFAULT '',last_fetched_at INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS podcast_episodes(id TEXT PRIMARY KEY,show_id TEXT NOT NULL,guid TEXT NOT NULL DEFAULT '',title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',audio_url TEXT NOT NULL,mime_type TEXT NOT NULL DEFAULT '',duration_ms INTEGER NOT NULL DEFAULT 0,published_at INTEGER NOT NULL DEFAULT 0,image_url TEXT NOT NULL DEFAULT '',season INTEGER NOT NULL DEFAULT 0,episode_number INTEGER NOT NULL DEFAULT 0,explicit INTEGER NOT NULL DEFAULT 0,played INTEGER NOT NULL DEFAULT 0,position_ms INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS podcast_shows_feed_url ON podcast_shows(feed_url)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS podcast_episodes_show ON podcast_episodes(show_id, published_at)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS podcast_shows_subscribed ON podcast_shows(subscribed)"
         )
     }
 

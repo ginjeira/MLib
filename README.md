@@ -52,6 +52,7 @@ The inherited desktop module is being kept buildable as a development target. A 
 - [Persistence and CloudSync](docs/mlib/PERSISTENCE-AND-SYNC.md)
 - [Implementation history](docs/mlib/ROADMAP.md)
 - [Decision record](docs/mlib/DECISIONS.md)
+- [Podcasts plan](docs/mlib/PODCASTS-PLAN.md)
 - [Implementation audit and validation status](docs/mlib/IMPLEMENTATION-AUDIT.md)
 - [Independent application identity](docs/mlib/INDEPENDENT-IDENTITY.md)
 - [Telegram and MCat onboarding design](docs/mlib/TELEGRAM-ONBOARDING.md)

@@ -17,6 +17,9 @@ import org.json.JSONObject
 private const val MAX_IMPORT_BYTES = 1L * 1024 * 1024 * 1024
 private const val LAST_MEDIA_KIND_KEY = "last_media_kind"
 private const val LAST_RADIO_UUID_KEY = "last_radio_uuid"
+private const val PODCAST_PROGRESS_INTERVAL_MS = 5_000L
+private const val PODCAST_TRANSITION_GRACE_STEPS = 4
+private const val PODCAST_TRANSITION_GRACE_STEP_MS = 500L
 
 class SpotygramApp(val platform: Platform) {
     init {
@@ -142,6 +145,7 @@ class SpotygramApp(val platform: Platform) {
     private val preferencesChanging = Mutex()
     private var preferencesSaving: Job? = null
     private var scanJob: Job? = null
+    private var podcastProgressJob: Job? = null
     private lateinit var libraryReady: Deferred<Unit>
     private val artworkSlots = Semaphore(2)
     private val thumbnails = ConcurrentHashMap<String, Int>()
@@ -161,6 +165,9 @@ class SpotygramApp(val platform: Platform) {
     val sharing by lazy { Sharing(this) }
     val acquisition by lazy { MusicAcquisition(this) }
     val radio by lazy { RadioRepository(this) }
+    val podcasts by lazy {
+        PodcastRepository(scope, library.podcastStore, PodcastFeedClient())
+    }
     val recommendationEngine by lazy {
         RecommendationEngine(
             listOf(
@@ -349,6 +356,7 @@ class SpotygramApp(val platform: Platform) {
     }
 
     suspend fun close() {
+        podcastProgressJob?.cancel()
         scanJob?.cancelAndJoin()
         profiles.stop()
         sharing.stop()
@@ -461,6 +469,90 @@ class SpotygramApp(val platform: Platform) {
             }
             started
         }
+    }
+
+    /**
+     * Starts a podcast episode without replacing the saved Track queue. Podcast playback is
+     * Android-only, and progress is persisted in the background while the episode owns the
+     * external player.
+     */
+    suspend fun playPodcastEpisode(
+        show: PodcastShow,
+        episode: PodcastEpisode,
+        startPositionMs: Long = if (episode.played) 0L else episode.positionMs,
+    ): Boolean {
+        if (platform.isDesktop) return false
+        if (!podcastAudioPlayable(episode)) {
+            platform.logPlaybackError("podcast-http:${episode.id}")
+            return false
+        }
+        val artwork =
+            podcastArtwork(episode.imageUrl.ifBlank { show.imageUrl }).ifBlank { null }
+        return withContext(Dispatchers.Main.immediate) {
+            val started =
+                playExternal(
+                    uri = episode.audioUrl,
+                    title = episode.title,
+                    artist = show.title,
+                    artworkUri = artwork,
+                    mimeType = episode.mimeType.ifBlank { null },
+                    isLive = false,
+                    mediaId = podcastMediaId(episode.id),
+                )
+            if (started) {
+                if (startPositionMs > 0) player?.seekTo(startPositionMs)
+                startPodcastProgressWatcher(episode)
+                true
+            } else {
+                platform.logPlaybackError("podcast-start:${episode.id}")
+                false
+            }
+        }
+    }
+
+    private fun startPodcastProgressWatcher(episode: PodcastEpisode) {
+        podcastProgressJob?.cancel()
+        val mediaId = podcastMediaId(episode.id)
+        podcastProgressJob =
+            scope.launch(Dispatchers.Main.immediate) {
+                var lastPosition = episode.positionMs.coerceAtLeast(0)
+                var lastDuration = episode.durationMs.coerceAtLeast(0)
+                var savedPosition = lastPosition
+                var mismatches = 0
+                try {
+                    while (isActive) {
+                        val current = player
+                        if (current == null) {
+                            delay(PODCAST_PROGRESS_INTERVAL_MS)
+                            continue
+                        }
+                        if (current.currentMediaItem?.mediaId != mediaId) {
+                            // The external transition can briefly leave the old item current, so
+                            // give it a short grace period before treating this as a real switch.
+                            if (mismatches < PODCAST_TRANSITION_GRACE_STEPS) {
+                                mismatches++
+                                delay(PODCAST_TRANSITION_GRACE_STEP_MS)
+                                continue
+                            }
+                            return@launch
+                        }
+                        mismatches = 0
+                        val position = current.currentPosition.coerceAtLeast(0)
+                        val duration = current.duration.coerceAtLeast(0)
+                        if (position != lastPosition) {
+                            podcasts.updateProgress(episode.id, position, duration)
+                            savedPosition = position
+                        }
+                        lastPosition = position
+                        if (duration > 0) lastDuration = duration
+                        delay(PODCAST_PROGRESS_INTERVAL_MS)
+                    }
+                } finally {
+                    if (lastPosition != savedPosition) {
+                        podcasts.updateProgress(episode.id, lastPosition, lastDuration)
+                    }
+                }
+            }
     }
 
     /**

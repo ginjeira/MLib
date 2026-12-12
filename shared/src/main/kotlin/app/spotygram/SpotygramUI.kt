@@ -48,6 +48,7 @@ import kotlinx.coroutines.launch
 
 private const val SECTION_MUSIC = 0
 private const val SECTION_RADIO = 1
+private const val SECTION_PODCASTS = 2
 
 @OptIn(
     ExperimentalMaterial3Api::class,
@@ -89,6 +90,7 @@ fun SpotygramUI(
     val radioFavorites by app.radio.favorites.collectAsStateWithLifecycle()
     val radioRecents by app.radio.recents.collectAsStateWithLifecycle()
     val radioNowPlaying by app.radio.nowPlaying.collectAsStateWithLifecycle()
+    val podcastShows by app.podcasts.shows.collectAsStateWithLifecycle()
     val externalItem = player?.takeIf { it.isExternalMode() }?.currentMediaItem
     val externalStation =
         remember(externalItem, radioFavorites, radioRecents) {
@@ -99,6 +101,10 @@ fun SpotygramUI(
                     ?: uuid?.let(app.radio::station)
             }
         }
+    val externalPodcastEpisode =
+        externalItem?.mediaId?.let(::podcastEpisodeIdOf)?.let(app.podcasts::episode)
+    val externalPodcastShow =
+        externalPodcastEpisode?.showId?.let { id -> podcastShows.firstOrNull { it.id == id } }
     var localMode by rememberSaveable { mutableStateOf(app.prefs.getBoolean("local_mode", false)) }
     var connect by rememberSaveable { mutableStateOf(false) }
     val destinationKeys = listOf("music", "favorites", "playlists", "albums", "chats", "artists")
@@ -106,12 +112,12 @@ fun SpotygramUI(
     val savedSection = app.prefs.getString("last_section", null)
     var section by rememberSaveable {
         mutableIntStateOf(
-            if (
+            when {
                 savedSection == "RADIO" ||
-                    (savedSection == null && lastDestination == "radio")
-            )
-                SECTION_RADIO
-            else SECTION_MUSIC
+                    (savedSection == null && lastDestination == "radio") -> SECTION_RADIO
+                savedSection == "PODCASTS" -> SECTION_PODCASTS
+                else -> SECTION_MUSIC
+            }
         )
     }
     var tab by rememberSaveable {
@@ -129,6 +135,12 @@ fun SpotygramUI(
     }
     var lastRadioDestination by remember {
         mutableIntStateOf(app.prefs.getInt("last_radio_tab", 0).coerceIn(0, 2))
+    }
+    var podcastTab by rememberSaveable {
+        mutableIntStateOf(app.prefs.getInt("last_podcast_tab", 0).takeIf { it in 0..3 } ?: 0)
+    }
+    var lastPodcastDestination by remember {
+        mutableIntStateOf(app.prefs.getInt("last_podcast_tab", 0).coerceIn(0, 2))
     }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     var browse by rememberSaveable { mutableStateOf(false) }
@@ -251,16 +263,31 @@ fun SpotygramUI(
         }
     }
     LaunchedEffect(section) {
-        app.prefs.edit().putString("last_section", if (section == SECTION_RADIO) "RADIO" else "MUSIC").apply()
+        val name =
+            when (section) {
+                SECTION_RADIO -> "RADIO"
+                SECTION_PODCASTS -> "PODCASTS"
+                else -> "MUSIC"
+            }
+        app.prefs.edit().putString("last_section", name).apply()
         // Entering Radio must never reopen Settings; restore the last real radio tab.
         if (section == SECTION_RADIO && radioTab !in 0..2) {
             radioTab = lastRadioDestination.coerceIn(0, 2)
+        }
+        if (section == SECTION_PODCASTS && podcastTab !in 0..3) {
+            podcastTab = lastPodcastDestination.coerceIn(0, 2)
         }
     }
     LaunchedEffect(radioTab) {
         if (radioTab in 0..2) lastRadioDestination = radioTab
         app.prefs.edit()
             .putInt("last_radio_tab", lastRadioDestination.coerceIn(0, 2))
+            .apply()
+    }
+    LaunchedEffect(podcastTab) {
+        if (podcastTab in 0..2) lastPodcastDestination = podcastTab
+        app.prefs.edit()
+            .putInt("last_podcast_tab", lastPodcastDestination.coerceIn(0, 2))
             .apply()
     }
     LaunchedEffect(auth.type) { if (auth.type == "authorizationStateReady") connect = false }
@@ -373,6 +400,13 @@ fun SpotygramUI(
             metadata = false
             if (radioTab !in 0..2) radioTab = lastRadioDestination.coerceIn(0, 2)
         }
+        if (index == SECTION_PODCASTS) {
+            browse = false
+            metadata = false
+            if (podcastTab !in 0..2) {
+                podcastTab = lastPodcastDestination.coerceIn(0, 2)
+            }
+        }
         section = index
     }
     fun openBottom(index: Int) {
@@ -381,6 +415,10 @@ fun SpotygramUI(
             browse = false
             metadata = false
             radioTab = index
+        } else if (section == SECTION_PODCASTS) {
+            browse = false
+            metadata = false
+            podcastTab = index
         } else {
             openSection(index)
         }
@@ -601,12 +639,18 @@ fun SpotygramUI(
                 (fullPlayer ||
                     musicBack ||
                     (section == SECTION_RADIO && radioTab == 3) ||
+                    (section == SECTION_PODCASTS && podcastTab == 3) ||
                     connect)
     ) {
         when {
             fullPlayer -> fullPlayer = false
             section == SECTION_RADIO && radioTab == 3 -> {
                 radioTab = lastRadioDestination.coerceIn(0, 2)
+                browse = false
+                metadata = false
+            }
+            section == SECTION_PODCASTS && podcastTab == 3 -> {
+                podcastTab = lastPodcastDestination.coerceIn(0, 2)
                 browse = false
                 metadata = false
             }
@@ -693,6 +737,17 @@ fun SpotygramUI(
                             },
                             onPickCover = onPickCover,
                         )
+                    fullPlayer && externalItem != null && externalPodcastEpisode != null ->
+                        PodcastPlayerScreen(
+                            externalItem,
+                            externalPodcastEpisode,
+                            externalPodcastShow,
+                            player,
+                            onBack = { fullPlayer = false },
+                            onMarkPlayed = {
+                                app.podcasts.setPlayed(externalPodcastEpisode.id, it)
+                            },
+                        )
                     fullPlayer && externalItem != null ->
                         RadioPlayerScreen(
                             app,
@@ -752,6 +807,17 @@ fun SpotygramUI(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
                                         when {
+                                            externalItem != null &&
+                                                externalPodcastEpisode != null ->
+                                                PodcastMiniPlayer(
+                                                    item = externalItem,
+                                                    episode = externalPodcastEpisode,
+                                                    show = externalPodcastShow,
+                                                    playing = playing.playing,
+                                                    loading = playing.loading,
+                                                    onOpen = { fullPlayer = true },
+                                                    onToggle = { togglePlayback(player) },
+                                                )
                                             externalItem != null ->
                                                 RadioMiniPlayer(
                                                     item = externalItem,
@@ -791,39 +857,59 @@ fun SpotygramUI(
                                                 // Four destinations are rendered below; the selection lens must use the same
                                                 // one-quarter cell width as the weighted navigation buttons.
                                                 val selectedIndex =
-                                                    if (section == SECTION_RADIO) radioTab
-                                                    else sectionIndex
+                                                    when (section) {
+                                                        SECTION_RADIO -> radioTab
+                                                        SECTION_PODCASTS -> podcastTab
+                                                        else -> sectionIndex
+                                                    }
                                                 val destinations =
-                                                    if (section == SECTION_RADIO)
-                                                        listOf(
-                                                            0 to
-                                                                (tr(R.string.radio_discover) to
-                                                                    Icons.Rounded.Radio),
-                                                            1 to
-                                                                (tr(R.string.radio_favorites) to
-                                                                    Icons.Rounded.FavoriteBorder),
-                                                            2 to
-                                                                (tr(R.string.nav_search) to
-                                                                    Icons.Rounded.Search),
-                                                            3 to
-                                                                (tr(R.string.settings) to
-                                                                    Icons.Rounded.Settings),
-                                                        )
-                                                    else
-                                                        listOf(
-                                                            0 to
-                                                                (tr(R.string.nav_home) to
-                                                                    Icons.Rounded.Home),
-                                                            1 to
-                                                                (tr(R.string.library) to
-                                                                    Icons.Rounded.LibraryMusic),
-                                                            2 to
-                                                                (tr(R.string.nav_search) to
-                                                                    Icons.Rounded.Search),
-                                                            3 to
-                                                                (tr(R.string.settings) to
-                                                                    Icons.Rounded.Settings),
-                                                        )
+                                                    when (section) {
+                                                        SECTION_RADIO ->
+                                                            listOf(
+                                                                0 to
+                                                                    (tr(R.string.radio_discover) to
+                                                                        Icons.Rounded.Radio),
+                                                                1 to
+                                                                    (tr(R.string.radio_favorites) to
+                                                                        Icons.Rounded.FavoriteBorder),
+                                                                2 to
+                                                                    (tr(R.string.nav_search) to
+                                                                        Icons.Rounded.Search),
+                                                                3 to
+                                                                    (tr(R.string.settings) to
+                                                                        Icons.Rounded.Settings),
+                                                            )
+                                                        SECTION_PODCASTS ->
+                                                            listOf(
+                                                                0 to
+                                                                    (tr(R.string.podcast_continue) to
+                                                                        Icons.Rounded.PlayArrow),
+                                                                1 to
+                                                                    (tr(R.string.podcast_subscriptions) to
+                                                                        Icons.Rounded.LibraryMusic),
+                                                                2 to
+                                                                    (tr(R.string.podcast_add_feed) to
+                                                                        Icons.Rounded.Add),
+                                                                3 to
+                                                                    (tr(R.string.settings) to
+                                                                        Icons.Rounded.Settings),
+                                                            )
+                                                        else ->
+                                                            listOf(
+                                                                0 to
+                                                                    (tr(R.string.nav_home) to
+                                                                        Icons.Rounded.Home),
+                                                                1 to
+                                                                    (tr(R.string.library) to
+                                                                        Icons.Rounded.LibraryMusic),
+                                                                2 to
+                                                                    (tr(R.string.nav_search) to
+                                                                        Icons.Rounded.Search),
+                                                                3 to
+                                                                    (tr(R.string.settings) to
+                                                                        Icons.Rounded.Settings),
+                                                            )
+                                                    }
                                                 val cellWidth = maxWidth / 4
                                                 val offset by
                                                     animateDpAsState(
@@ -940,12 +1026,18 @@ fun SpotygramUI(
                                             )
                                             GlassIconButton(
                                                 onClick = {
-                                                    if (section == SECTION_RADIO) {
-                                                        browse = false
-                                                        metadata = false
-                                                        radioTab = 3
-                                                    } else {
-                                                        navigate(-3)
+                                                    when (section) {
+                                                        SECTION_RADIO -> {
+                                                            browse = false
+                                                            metadata = false
+                                                            radioTab = 3
+                                                        }
+                                                        SECTION_PODCASTS -> {
+                                                            browse = false
+                                                            metadata = false
+                                                            podcastTab = 3
+                                                        }
+                                                        else -> navigate(-3)
                                                     }
                                                 },
                                                 modifier = Modifier.padding(end = 8.dp),
@@ -973,22 +1065,9 @@ fun SpotygramUI(
                                             label = { Text(tr(R.string.section_radio)) },
                                         )
                                         FilterChip(
-                                            selected = false,
-                                            enabled = false,
-                                            onClick = {},
-                                            label = {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement =
-                                                        Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    Text(tr(R.string.section_podcasts))
-                                                    Text(
-                                                        tr(R.string.section_podcasts_soon),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                    )
-                                                }
-                                            },
+                                            selected = section == SECTION_PODCASTS,
+                                            onClick = { selectSection(SECTION_PODCASTS) },
+                                            label = { Text(tr(R.string.section_podcasts)) },
                                         )
                                     }
                                 }
@@ -1072,7 +1151,7 @@ fun SpotygramUI(
                                 }
                                 Box(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth()) {
                                     pages.SaveableStateProvider(
-                                        "$section:$radioTab:$tab:$playlistId:$sourceId:$profileId:$browse:$metadata"
+                                        "$section:$radioTab:$podcastTab:$tab:$playlistId:$sourceId:$profileId:$browse:$metadata"
                                     ) {
                                         when {
                                             metadata ->
@@ -1105,6 +1184,8 @@ fun SpotygramUI(
                                                         }
                                                     },
                                                 )
+                                            section == SECTION_PODCASTS ->
+                                                PodcastScreen(app, podcastTab)
                                             section == SECTION_RADIO ->
                                                 when (radioTab) {
                                                     0 -> RadioScreen(app, RadioTab.DISCOVER)
@@ -1460,22 +1541,36 @@ fun SpotygramUI(
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             val selectedIndex =
-                                if (section == SECTION_RADIO) radioTab else sectionIndex
+                                when (section) {
+                                    SECTION_RADIO -> radioTab
+                                    SECTION_PODCASTS -> podcastTab
+                                    else -> sectionIndex
+                                }
                             val destinations =
-                                if (section == SECTION_RADIO)
-                                    listOf(
-                                        R.string.radio_discover to Icons.Rounded.Radio,
-                                        R.string.radio_favorites to Icons.Rounded.FavoriteBorder,
-                                        R.string.nav_search to Icons.Rounded.Search,
-                                        R.string.settings to Icons.Rounded.Settings,
-                                    )
-                                else
-                                    listOf(
-                                        R.string.nav_home to Icons.Rounded.Home,
-                                        R.string.library to Icons.Rounded.LibraryMusic,
-                                        R.string.nav_search to Icons.Rounded.Search,
-                                        R.string.settings to Icons.Rounded.Settings,
-                                    )
+                                when (section) {
+                                    SECTION_RADIO ->
+                                        listOf(
+                                            R.string.radio_discover to Icons.Rounded.Radio,
+                                            R.string.radio_favorites to Icons.Rounded.FavoriteBorder,
+                                            R.string.nav_search to Icons.Rounded.Search,
+                                            R.string.settings to Icons.Rounded.Settings,
+                                        )
+                                    SECTION_PODCASTS ->
+                                        listOf(
+                                            R.string.podcast_continue to Icons.Rounded.PlayArrow,
+                                            R.string.podcast_subscriptions to
+                                                Icons.Rounded.LibraryMusic,
+                                            R.string.podcast_add_feed to Icons.Rounded.Add,
+                                            R.string.settings to Icons.Rounded.Settings,
+                                        )
+                                    else ->
+                                        listOf(
+                                            R.string.nav_home to Icons.Rounded.Home,
+                                            R.string.library to Icons.Rounded.LibraryMusic,
+                                            R.string.nav_search to Icons.Rounded.Search,
+                                            R.string.settings to Icons.Rounded.Settings,
+                                        )
+                                }
                             destinations.forEachIndexed { index, (label, icon) ->
                                 val selected = index == selectedIndex
                                 Column(
