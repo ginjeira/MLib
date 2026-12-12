@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.media.MediaMetadataRetriever
 import android.net.ConnectivityManager
 import android.net.Network
@@ -58,6 +59,11 @@ class AndroidPlatform(val context: AndroidApplication) : Platform {
                 "en" -> Locale.ENGLISH
                 else -> context.resources.configuration.locales[0]
             }
+
+    override val deviceLocale
+        get() =
+            runCatching { Resources.getSystem().configuration.locales[0] }
+                .getOrElse { Locale.getDefault() }
 
     @Volatile
     private var translated: Triple<Locale, Configuration, android.content.res.Resources>? = null

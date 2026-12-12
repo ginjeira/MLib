@@ -16,6 +16,8 @@ interface Platform {
     val deviceModel: String
     val systemVersion: String
     val locale: Locale
+    /** Device locale, independent of the app language; defaults to [locale]. */
+    val deviceLocale: Locale get() = locale
     val releaseAbi: String
     val testDc: Boolean get() = false
     val wifi: Boolean

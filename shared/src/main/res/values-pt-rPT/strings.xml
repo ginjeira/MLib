@@ -1030,6 +1030,7 @@
     <string name="podcast_category_history">História</string>
     <string name="podcast_category_science">Ciência</string>
     <string name="podcast_region">Região</string>
+    <string name="podcast_region_auto">Telemóvel</string>
     <string name="podcast_region_portugal">Portugal</string>
     <string name="podcast_region_brazil">Brasil</string>
     <string name="podcast_region_us">EUA</string>

@@ -1025,6 +1025,7 @@
     <string name="podcast_category_history">History</string>
     <string name="podcast_category_science">Science</string>
     <string name="podcast_region">Region</string>
+    <string name="podcast_region_auto">Phone</string>
     <string name="podcast_region_portugal">Portugal</string>
     <string name="podcast_region_brazil">Brazil</string>
     <string name="podcast_region_us">United States</string>

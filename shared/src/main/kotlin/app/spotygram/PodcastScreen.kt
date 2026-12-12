@@ -79,10 +79,13 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
     var messageDetail by remember { mutableStateOf<String?>(null) }
     var messageError by remember { mutableStateOf(false) }
     var confirmRemoveId by remember { mutableStateOf<String?>(null) }
+    var manualRegion by rememberSaveable {
+        mutableStateOf(app.prefs.contains("podcast_region"))
+    }
     var regionCode by rememberSaveable {
         mutableStateOf(
             app.prefs.getString("podcast_region", null)?.takeIf { it in setOf("PT", "BR", "US", "GB") }
-                ?: podcastRegionCode(app.platform.locale)
+                ?: podcastRegionCode(app.platform.deviceLocale)
         )
     }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -249,9 +252,16 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
     }
 
     fun selectRegion(code: String) {
-        if (regionCode == code) return
-        regionCode = code
-        app.prefs.edit().putString("podcast_region", code).apply()
+        if (code == "AUTO") {
+            app.prefs.edit().remove("podcast_region").apply()
+            manualRegion = false
+            regionCode = podcastRegionCode(app.platform.deviceLocale)
+        } else {
+            if (regionCode == code && manualRegion) return
+            regionCode = code
+            app.prefs.edit().putString("podcast_region", code).apply()
+            manualRegion = true
+        }
         searchResults = emptyList()
         searchPerformed = false
         searchError = null
@@ -566,6 +576,7 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                 item(key = "region") {
                     PodcastRegionChips(
                         selected = regionCode,
+                        manual = manualRegion,
                         onSelect = ::selectRegion,
                     )
                 }
@@ -1197,7 +1208,11 @@ private val podcastCategoryStrings =
     )
 
 @Composable
-private fun PodcastRegionChips(selected: String, onSelect: (String) -> Unit) {
+private fun PodcastRegionChips(
+    selected: String,
+    manual: Boolean,
+    onSelect: (String) -> Unit,
+) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1210,9 +1225,14 @@ private fun PodcastRegionChips(selected: String, onSelect: (String) -> Unit) {
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            FilterChip(
+                selected = !manual,
+                onClick = { onSelect("AUTO") },
+                label = { Text(tr(R.string.podcast_region_auto)) },
+            )
             podcastRegionStrings.forEach { (code, id) ->
                 FilterChip(
-                    selected = selected == code,
+                    selected = manual && selected == code,
                     onClick = { onSelect(code) },
                     label = { Text(tr(id)) },
                 )
