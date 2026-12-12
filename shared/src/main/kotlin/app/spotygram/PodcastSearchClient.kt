@@ -29,6 +29,17 @@ private const val PODCAST_SEARCH_CACHE_MAX_ENTRIES = 32
 private const val PODCAST_SEARCH_READ_BUFFER_BYTES = 8 * 1024
 private const val HTTP_PAYLOAD_TOO_LARGE = 413
 
+/**
+ * Maps an app locale to the two-letter storefront used by Apple's podcast charts and search.
+ * A valid locale country wins, otherwise Portuguese defaults to Portugal and everything else to
+ * the United States.
+ */
+internal fun podcastRegionCode(locale: Locale): String {
+    val country = locale.country.uppercase(Locale.ROOT)
+    if (country.length == 2 && country.all { char -> char in 'A'..'Z' }) return country
+    return if (locale.language.equals("pt", ignoreCase = true)) "PT" else "US"
+}
+
 data class PodcastSearchResult(
     val collectionId: Long,
     val name: String,

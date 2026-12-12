@@ -974,6 +974,7 @@
     <string name="section_radio">Rádio</string>
     <string name="section_podcasts">Podcasts</string>
     <string name="section_podcasts_soon">Em breve</string>
+    <string name="section_menu">Mudar secção</string>
     <string name="podcast_player">Leitor de podcasts</string>
     <string name="podcast_episode">Episódio de podcast</string>
     <string name="podcast_skip_back_15">Recuar 15 segundos</string>
@@ -1028,7 +1029,11 @@
     <string name="podcast_category_culture">Cultura</string>
     <string name="podcast_category_history">História</string>
     <string name="podcast_category_science">Ciência</string>
-    <string name="podcast_category_portugal">Portugal</string>
+    <string name="podcast_region">Região</string>
+    <string name="podcast_region_portugal">Portugal</string>
+    <string name="podcast_region_brazil">Brasil</string>
+    <string name="podcast_region_us">EUA</string>
+    <string name="podcast_region_uk">Reino Unido</string>
     <string name="radio_discover">Descobrir</string>
     <string name="radio_favorites_empty_title">Ainda sem estações favoritas</string>
     <string name="radio_favorites_empty_help">Pesquise estações e toque no coração para as guardar aqui.</string>

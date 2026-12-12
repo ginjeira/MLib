@@ -221,3 +221,10 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 **Rationale:** The feature mirrors RDS-TA behavior valued in FM radio but cannot rely on a canonical TA flag over IP. A one-player snapshot/restore keeps the existing radio/queue/podcast stack intact, and phasing avoids over-promising exact detection where broadcaster coverage is incomplete.
 **Residuals / open questions:** verification source (RadioDNS/SPI vs broadcaster metadata vs schedule), one vs multiple stations per signal, behavior during manual interaction, and Android Auto presentation within third-party limits.
 **Constraints:** IP has no RDS; AA third-party limits apply; broadcaster coverage, false positives, battery/data/privacy are real costs; **no recording**; **no paid/cloud dependency by default**. Full design in [`NEWS-TRAFFIC-PLAN.md`](NEWS-TRAFFIC-PLAN.md). Do not describe this as implemented or approved.
+
+## D-032 — Navegação one-handed: seletor de secção na barra inferior
+
+**Status:** Implemented in 0.1.78 (12-12-2026); device/Android Auto validation pending\
+**Decision:** The fourth bottom-bar cell (formerly Settings in every section) becomes a **section menu** showing the active section. Tapping it opens an **upward menu** with **Música/Rádio/Podcasts + Definições**, so section switching and settings live within one-handed reach. The **top section selector** and the **top-right settings gear** are removed; settings opens for the active section. The **first three destinations are unchanged** and **Android Auto is unaffected**.\
+**Rationale:** Section switching and settings were split between a top selector and a top-right gear, both hard to reach one-handed on tall phones. A single bottom menu keeps the primary destinations untouched and consolidates the two secondary actions without changing the car surface.\
+**Residual:** Settings now takes two taps (open the menu, then Definições), and device/Android Auto validation of the new menu and Back behaviour remains pending.

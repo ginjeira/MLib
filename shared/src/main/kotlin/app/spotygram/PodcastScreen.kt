@@ -79,7 +79,11 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
     var messageDetail by remember { mutableStateOf<String?>(null) }
     var messageError by remember { mutableStateOf(false) }
     var confirmRemoveId by remember { mutableStateOf<String?>(null) }
+    var regionCode by rememberSaveable {
+        mutableStateOf(podcastRegionCode(app.platform.locale))
+    }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchRequestId by remember { mutableStateOf(0) }
     var searchResults by remember { mutableStateOf<List<PodcastSearchResult>>(emptyList()) }
     var searchLoading by remember { mutableStateOf(false) }
     var searchPerformed by remember { mutableStateOf(false) }
@@ -87,6 +91,7 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
     var searchErrorDetail by remember { mutableStateOf<String?>(null) }
     var featuredResults by remember { mutableStateOf<List<PodcastSearchResult>>(emptyList()) }
     var featuredLoading by remember { mutableStateOf(false) }
+    var featuredRequestId by remember { mutableStateOf(0) }
     var featuredError by remember { mutableStateOf<String?>(null) }
     var featuredErrorDetail by remember { mutableStateOf<String?>(null) }
     var featuredRequested by remember { mutableStateOf(false) }
@@ -155,7 +160,10 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
 
     fun submitSearch(queryOverride: String? = null) {
         val query = (queryOverride ?: searchQuery).trim()
-        if (query.isEmpty() || searchLoading) return
+        if (query.isEmpty()) return
+        val region = regionCode
+        val requestId = searchRequestId + 1
+        searchRequestId = requestId
         searchQuery = query
         keyboard?.hide()
         searchLoading = true
@@ -165,13 +173,15 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
         scope.launch {
             val outcome =
                 try {
-                    app.podcastSearch.search(query)
+                    app.podcastSearch.search(query, region)
                 } catch (exception: CancellationException) {
                     throw exception
                 } catch (exception: Exception) {
                     PodcastSearchOutcome.Failure(exception.message.orEmpty())
                 }
+            if (requestId != searchRequestId) return@launch
             searchLoading = false
+            if (regionCode != region) return@launch
             if (searchQuery.isBlank()) {
                 searchResults = emptyList()
                 searchPerformed = false
@@ -196,20 +206,24 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
     }
 
     fun loadFeatured() {
-        if (featuredLoading) return
+        val region = regionCode
+        val requestId = featuredRequestId + 1
+        featuredRequestId = requestId
         featuredLoading = true
         featuredError = null
         featuredErrorDetail = null
         scope.launch {
             val outcome =
                 try {
-                    app.podcastSearch.top()
+                    app.podcastSearch.top(region)
                 } catch (exception: CancellationException) {
                     throw exception
                 } catch (exception: Exception) {
                     PodcastSearchOutcome.Failure(exception.message.orEmpty())
                 }
+            if (requestId != featuredRequestId) return@launch
             featuredLoading = false
+            if (regionCode != region) return@launch
             when (outcome) {
                 is PodcastSearchOutcome.Success -> {
                     featuredResults = outcome.results
@@ -229,6 +243,20 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
         if (featuredLoading) return
         featuredRequested = true
         loadFeatured()
+    }
+
+    fun selectRegion(code: String) {
+        if (regionCode == code) return
+        regionCode = code
+        searchResults = emptyList()
+        searchPerformed = false
+        searchError = null
+        searchErrorDetail = null
+        featuredResults = emptyList()
+        featuredError = null
+        featuredErrorDetail = null
+        featuredRequested = false
+        if (searchQuery.isNotBlank()) submitSearch()
     }
 
     fun subscribeResult(result: PodcastSearchResult) {
@@ -296,7 +324,7 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
         }
     }
 
-    LaunchedEffect(tab, searchQuery.isBlank()) {
+    LaunchedEffect(tab, searchQuery.isBlank(), regionCode) {
         if (tab == 2 && !featuredRequested && searchQuery.isBlank()) {
             featuredRequested = true
             loadFeatured()
@@ -531,6 +559,12 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                             )
                     }
                 }
+                item(key = "region") {
+                    PodcastRegionChips(
+                        selected = regionCode,
+                        onSelect = ::selectRegion,
+                    )
+                }
                 if (showingSearchResults) {
                     items(searchResults, key = { "search:${it.collectionId}:${it.feedUrl}" }) { result ->
                         PodcastSearchRow(
@@ -548,7 +582,9 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                         )
                     }
                     item(key = "featuredHeader") {
-                        PodcastSectionTitle(tr(R.string.podcast_featured))
+                        PodcastSectionTitle(
+                            "${tr(R.string.podcast_featured)} · ${podcastRegionLabel(regionCode)}"
+                        )
                     }
                     when {
                         featuredLoading ->
@@ -1134,6 +1170,17 @@ private fun PodcastEpisodeRow(
     }
 }
 
+private val podcastRegionStrings =
+    listOf(
+        "PT" to R.string.podcast_region_portugal,
+        "BR" to R.string.podcast_region_brazil,
+        "US" to R.string.podcast_region_us,
+        "GB" to R.string.podcast_region_uk,
+    )
+
+private fun podcastRegionLabel(code: String): String =
+    podcastRegionStrings.firstOrNull { it.first == code }?.let { tr(it.second) } ?: code
+
 private val podcastCategoryStrings =
     listOf(
         R.string.podcast_category_news,
@@ -1143,8 +1190,32 @@ private val podcastCategoryStrings =
         R.string.podcast_category_culture,
         R.string.podcast_category_history,
         R.string.podcast_category_science,
-        R.string.podcast_category_portugal,
     )
+
+@Composable
+private fun PodcastRegionChips(selected: String, onSelect: (String) -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            tr(R.string.podcast_region),
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            podcastRegionStrings.forEach { (code, id) ->
+                FilterChip(
+                    selected = selected == code,
+                    onClick = { onSelect(code) },
+                    label = { Text(tr(id)) },
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun PodcastCategoryChips(enabled: Boolean, onSelect: (String) -> Unit) {
