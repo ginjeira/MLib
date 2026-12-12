@@ -13,10 +13,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONException
 import org.json.JSONObject
 
 private const val PODCAST_SEARCH_ENDPOINT = "https://itunes.apple.com/search"
+private const val PODCAST_TOP_CHART_ENDPOINT = "https://rss.marketingtools.apple.com/api/v2"
+private const val PODCAST_LOOKUP_ENDPOINT = "https://itunes.apple.com/lookup"
 private const val PODCAST_SEARCH_LIMIT = 25
+private const val PODCAST_TOP_CACHE_TTL_MILLIS = 30 * 60 * 1000L
 private const val PODCAST_SEARCH_MAX_BYTES = 1 * 1024 * 1024
 private const val PODCAST_SEARCH_CONNECT_TIMEOUT_MILLIS = 10_000
 private const val PODCAST_SEARCH_READ_TIMEOUT_MILLIS = 15_000
@@ -55,8 +59,30 @@ class PodcastSearchClient(
     private val sleep: suspend (Long) -> Unit = { if (it > 0) delay(it) },
     private val minIntervalMillis: Long = 1_000L,
     private val cacheTtlMillis: Long = 10 * 60 * 1000L,
+    private val topCacheTtlMillis: Long = PODCAST_TOP_CACHE_TTL_MILLIS,
 ) {
-    private class CacheEntry(val outcome: PodcastSearchOutcome, val createdAt: Long)
+    private data class CacheEntry(
+        val outcome: PodcastSearchOutcome,
+        val createdAt: Long,
+        val ttlMillis: Long,
+    )
+
+    private data class ChartEntry(
+        val collectionId: Long,
+        val name: String,
+        val publisher: String,
+        val artwork: String,
+        val genre: String,
+    )
+
+    private data class LookupEntry(
+        val feedUrl: String,
+        val name: String,
+        val publisher: String,
+        val artwork: String,
+        val genre: String,
+        val episodeCount: Int,
+    )
 
     private val mutex = Mutex()
     private val cache = LinkedHashMap<String, CacheEntry>()
@@ -85,6 +111,90 @@ class PodcastSearchClient(
             outcome
         }
     }
+
+    /**
+     * Loads Apple's public top podcast chart for [countryCode], then resolves feed URLs with the
+     * iTunes lookup API. The chart has no feeds, so both requests share one rate-spaced operation.
+     * Results keep chart order, are capped at [PODCAST_SEARCH_LIMIT], and are cached for
+     * [topCacheTtlMillis]. No failure escapes as an exception.
+     */
+    suspend fun top(countryCode: String? = null): PodcastSearchOutcome {
+        val country = topCountry(countryCode)
+        val key = "top:$country"
+        return mutex.withLock {
+            val now = nowMillis()
+            cached(key, now)?.let { return@withLock it }
+            val wait =
+                if (lastRequestAtMillis == Long.MIN_VALUE) 0L
+                else minIntervalMillis - (now - lastRequestAtMillis)
+            if (wait > 0) sleep(wait)
+            val outcome = requestTop(country)
+            lastRequestAtMillis = maxOf(nowMillis(), lastRequestAtMillis)
+            store(key, outcome, lastRequestAtMillis, topCacheTtlMillis)
+            outcome
+        }
+    }
+
+    private suspend fun requestTop(country: String): PodcastSearchOutcome =
+        withContext(Dispatchers.IO) {
+            val chartResponse =
+                try {
+                    transport.get(PodcastSearchRequest(buildTopChartUrl(country)))
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Exception) {
+                    return@withContext PodcastSearchOutcome.Failure(
+                        error.message?.takeIf { it.isNotBlank() } ?: "top charts request failed",
+                    )
+                }
+            if (chartResponse.status !in 200..299) {
+                return@withContext PodcastSearchOutcome.Failure(
+                    statusMessage(chartResponse.status),
+                    chartResponse.status,
+                )
+            }
+            val chart =
+                try {
+                    parseChart(chartResponse.body)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    return@withContext PodcastSearchOutcome.Failure(
+                        "invalid top charts response",
+                        chartResponse.status,
+                    )
+                }
+            if (chart.isEmpty()) return@withContext PodcastSearchOutcome.Success(emptyList())
+            val ids = chart.map { it.collectionId }.distinct()
+            val lookupResponse =
+                try {
+                    transport.get(PodcastSearchRequest(buildLookupUrl(ids, country)))
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Exception) {
+                    return@withContext PodcastSearchOutcome.Failure(
+                        error.message?.takeIf { it.isNotBlank() } ?: "podcast lookup request failed",
+                    )
+                }
+            if (lookupResponse.status !in 200..299) {
+                return@withContext PodcastSearchOutcome.Failure(
+                    statusMessage(lookupResponse.status),
+                    lookupResponse.status,
+                )
+            }
+            val lookup =
+                try {
+                    parseLookup(lookupResponse.body)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    return@withContext PodcastSearchOutcome.Failure(
+                        "invalid podcast lookup response",
+                        lookupResponse.status,
+                    )
+                }
+            PodcastSearchOutcome.Success(mergeTop(chart, lookup))
+        }
 
     private suspend fun request(term: String, country: String?): PodcastSearchOutcome =
         withContext(Dispatchers.IO) {
@@ -161,16 +271,113 @@ class PodcastSearchClient(
         return results
     }
 
+    private fun parseChart(body: String): List<ChartEntry> {
+        val feed = JSONObject(body).optJSONObject("feed") ?: throw JSONException("missing feed")
+        val array = feed.optJSONArray("results") ?: throw JSONException("missing chart results")
+        val entries = mutableListOf<ChartEntry>()
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val collectionId = item.optString("id").trim().toLongOrNull() ?: continue
+            val name = item.optString("name").trim()
+            if (name.isEmpty()) continue
+            entries +=
+                ChartEntry(
+                    collectionId = collectionId,
+                    name = name,
+                    publisher = item.optString("artistName").trim(),
+                    artwork = podcastArtwork(item.optString("artworkUrl100").trim()),
+                    genre = firstGenre(item),
+                )
+        }
+        return entries
+    }
+
+    private fun firstGenre(item: JSONObject): String {
+        val genres = item.optJSONArray("genres") ?: return ""
+        for (index in 0 until genres.length()) {
+            val genre = genres.optJSONObject(index) ?: continue
+            val name = genre.optString("name").trim()
+            if (name.isNotEmpty()) return name
+        }
+        return ""
+    }
+
+    private fun parseLookup(body: String): Map<Long, LookupEntry> {
+        val array = JSONObject(body).optJSONArray("results") ?: throw JSONException("missing lookup results")
+        val entries = LinkedHashMap<Long, LookupEntry>()
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val collectionId = item.optLong("collectionId", 0L)
+            if (collectionId <= 0L) continue
+            val feedUrl = topFeedUrl(item.optString("feedUrl")) ?: continue
+            entries[collectionId] =
+                LookupEntry(
+                    feedUrl = feedUrl,
+                    name =
+                        item.optString("collectionName").trim().ifBlank {
+                            item.optString("trackName").trim()
+                        },
+                    publisher = item.optString("artistName").trim(),
+                    artwork =
+                        podcastArtwork(
+                            item.optString("artworkUrl600").trim().ifBlank {
+                                item.optString("artworkUrl100").trim()
+                            }
+                        ),
+                    genre = item.optString("primaryGenreName").trim(),
+                    episodeCount = item.optInt("trackCount", 0).coerceAtLeast(0),
+                )
+        }
+        return entries
+    }
+
+    private fun mergeTop(
+        chart: List<ChartEntry>,
+        lookup: Map<Long, LookupEntry>,
+    ): List<PodcastSearchResult> {
+        val results = mutableListOf<PodcastSearchResult>()
+        val collectionIds = HashSet<Long>()
+        val feedUrls = HashSet<String>()
+        for (entry in chart) {
+            val detail = lookup[entry.collectionId] ?: continue
+            if (!collectionIds.add(entry.collectionId)) continue
+            if (!feedUrls.add(detail.feedUrl)) continue
+            results +=
+                PodcastSearchResult(
+                    collectionId = entry.collectionId,
+                    name = entry.name.ifBlank { detail.name },
+                    publisher = entry.publisher.ifBlank { detail.publisher },
+                    feedUrl = detail.feedUrl,
+                    artworkUrl = detail.artwork.ifBlank { entry.artwork },
+                    genre = detail.genre.ifBlank { entry.genre },
+                    episodeCount = detail.episodeCount,
+                )
+            if (results.size >= PODCAST_SEARCH_LIMIT) break
+        }
+        return results
+    }
+
+    private fun topFeedUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return null
+        return podcastNormalizeFeedUrl(trimmed)
+    }
+
     private fun cached(key: String, now: Long): PodcastSearchOutcome? {
         val entry = cache[key] ?: return null
-        if (now - entry.createdAt < cacheTtlMillis) return entry.outcome
+        if (now - entry.createdAt < entry.ttlMillis) return entry.outcome
         cache.remove(key)
         return null
     }
 
-    private fun store(key: String, outcome: PodcastSearchOutcome, now: Long) {
+    private fun store(
+        key: String,
+        outcome: PodcastSearchOutcome,
+        now: Long,
+        ttlMillis: Long = cacheTtlMillis,
+    ) {
         cache.remove(key)
-        cache[key] = CacheEntry(outcome, now)
+        cache[key] = CacheEntry(outcome, now, ttlMillis)
         val iterator = cache.keys.iterator()
         while (cache.size > PODCAST_SEARCH_CACHE_MAX_ENTRIES && iterator.hasNext()) {
             iterator.next()
@@ -183,8 +390,26 @@ class PodcastSearchClient(
         return country.takeIf { it.length == 2 && it.all { char -> char in 'A'..'Z' } }
     }
 
+    private fun topCountry(value: String?): String =
+        normalizedCountry(value)
+            ?: normalizedCountry(Locale.getDefault().country)
+            ?: "US"
+
     private fun cacheKey(term: String, country: String?): String =
         "${term.lowercase(Locale.ROOT)}|${country.orEmpty()}|$PODCAST_SEARCH_LIMIT"
+
+    private fun buildTopChartUrl(country: String): String =
+        "$PODCAST_TOP_CHART_ENDPOINT/${country.lowercase(Locale.ROOT)}/podcasts/top/" +
+            "$PODCAST_SEARCH_LIMIT/podcasts.json"
+
+    private fun buildLookupUrl(ids: List<Long>, country: String): String =
+        buildString {
+            append(PODCAST_LOOKUP_ENDPOINT)
+            append("?id=")
+            append(URLEncoder.encode(ids.joinToString(","), Charsets.UTF_8.name()))
+            append("&entity=podcast&country=")
+            append(URLEncoder.encode(country, Charsets.UTF_8.name()))
+        }
 
     private fun buildUrl(term: String, country: String?): String =
         buildString {

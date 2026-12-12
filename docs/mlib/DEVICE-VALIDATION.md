@@ -1,9 +1,9 @@
-# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.75)
+# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.76)
 
 **Data:** 12-12-2026
-**Versão:** 0.1.67 (versionCode 1067), publicada em 11-12-2026 (run 48832132666). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, a 0.1.65 a da normalização v2 completa (tags por formato, ganho de álbum/tag e medido, modo álbum, rampa, limiter e Fase 4 CTA-2075/Android 15), a 0.1.66 a do Rádio (Lote 5a) e retomada automática no Android Auto, a 0.1.67 a do redesign da rádio, player global, For You do Android Auto e fiabilidade global da rádio, a 0.1.74 a checklist da Fase 0 dos Podcasts e a 0.1.75 a da Fase 1 dos Podcasts + correções do Android Auto (929 testes desktop, 0 falhas). A 0.1.65 foi publicada em 11-12-2026 (run 48776234502); a 0.1.66 foi publicada em 11-12-2026 (run 48799760201); a 0.1.67 foi publicada em 11-12-2026 (run 48832132666).
+**Versão:** 0.1.67 (versionCode 1067), publicada em 11-12-2026 (run 48832132666). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, a 0.1.65 a da normalização v2 completa (tags por formato, ganho de álbum/tag e medido, modo álbum, rampa, limiter e Fase 4 CTA-2075/Android 15), a 0.1.66 a do Rádio (Lote 5a) e retomada automática no Android Auto, a 0.1.67 a do redesign da rádio, player global, For You do Android Auto e fiabilidade global da rádio, a 0.1.74 a checklist da Fase 0 dos Podcasts, a 0.1.75 a da Fase 1 dos Podcasts + correções do Android Auto e a 0.1.76 o complemento da Fase 1 (Discover com Top/categorias e watcher no AA; 938 testes desktop, 0 falhas). A 0.1.65 foi publicada em 11-12-2026 (run 48776234502); a 0.1.66 foi publicada em 11-12-2026 (run 48799760201); a 0.1.67 foi publicada em 11-12-2026 (run 48832132666).
 **Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade, os duplicados, o equalizador personalizado/por superfície e a normalização de streaming, e as regressões de metadata/serviço.
-**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (929 testes de desktop, 0 falhas, mais os testes de servidor), mas não substitui saída de áudio física nem uma head-unit.
+**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (938 testes de desktop, 0 falhas, mais os testes de servidor), mas não substitui saída de áudio física nem uma head-unit.
 
 > Owner report (10-12-2026, 0.1.62): Android Auto opens and crossfade works; normalization still to evaluate.
 
@@ -182,7 +182,15 @@
 - [ ] **[0.1.75] Uma playlist vazia/morta apresenta erro e não limpa o áudio atual.**
 - [ ] **[0.1.75] Discover — pesquisar na iTunes Search (sem chave), ver a atribuição “Data from Apple Podcasts” e subscrever um resultado; Add feed continua a funcionar.**
 
-**Residuais da Fase 1:** a fila/seguinte de podcast no AA é de episódio único; o watcher de progresso do podcast retomado não arranca; não há pesquisa de podcasts no AA; iTunes está sujeito a ToS/limites de taxa; e a Fase 2 (downloads/OPML/sync) e esta validação em dispositivo/AA continuam pendentes.
+## Podcasts — Fase 1 complemento (0.1.76)
+
+- [ ] **[0.1.76] Discover abre com o Apple Top Podcasts da região do dispositivo; a lista carrega e mostra artwork/metadata com a atribuição “Data from Apple Podcasts”.**
+- [ ] **[0.1.76] Os atalhos de categorias (Notícias/Comédia/Tecnologia/Desporto/Cultura/História/Ciência/Portugal) abrem e listam podcasts; a pesquisa por texto continua a funcionar e o Adicionar feed mantém-se.**
+- [ ] **[0.1.76] Um episódio é marcado como ouvido ao chegar aos 95% e desaparece da lista Continuar; marcar/desmarcar manual continua a funcionar.**
+- [ ] **[0.1.76] Telemóvel — retomar um episódio a partir de Continuar/último podcast mantém o watcher de progresso: o progresso é guardado e o episódio sai de Continuar ao 95%.**
+- [ ] **[0.1.76] Android Auto — retomar um podcast/último episódio (retoma ou item de podcast nativo) arranca o watcher de progresso: o progresso é guardado e o episódio é marcado e sai de Continuar.**
+
+**Residuais da Fase 1:** a fila/seguinte de podcast no AA é de episódio único; não há pesquisa de podcasts no AA; iTunes está sujeito a ToS/limites de taxa; e a Fase 2 (downloads/OPML/sync) e esta validação em dispositivo/AA continuam pendentes.
 
 ## 12. Resultado
 
@@ -207,8 +215,9 @@
 | Redesign + For You + TuneIn (0.1.67) | PENDENTE | — |
 | Podcasts Fase 0 (0.1.74) | PENDENTE | — |
 | Podcasts Fase 1 + AA (0.1.75) | PENDENTE | — |
+| Podcasts Fase 1 complemento (0.1.76) | PENDENTE | — |
 | Metadata/serviço | PENDENTE | — |
 
-**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade, a 0.1.63 acrescenta Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 acrescenta Lote 3 (EQ por superfície) e a normalização de streaming, a 0.1.65 a normalização v2, a 0.1.66 o Rádio (Lote 5a) e a retomada automática no Android Auto, a 0.1.67 o redesign da rádio, o player global, o For You do Android Auto e a fiabilidade global da rádio, a 0.1.74 a Fase 0 dos Podcasts e a 0.1.75 a Fase 1 dos Podcasts e as correções do Android Auto, todos por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
+**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade, a 0.1.63 acrescenta Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 acrescenta Lote 3 (EQ por superfície) e a normalização de streaming, a 0.1.65 a normalização v2, a 0.1.66 o Rádio (Lote 5a) e a retomada automática no Android Auto, a 0.1.67 o redesign da rádio, o player global, o For You do Android Auto e a fiabilidade global da rádio, a 0.1.74 a Fase 0 dos Podcasts e a 0.1.75 a Fase 1 dos Podcasts e as correções do Android Auto, e a 0.1.76 o complemento da Fase 1 (Discover com Top/categorias e watcher no AA), todos por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
 (ganho de álbum, limiter dinâmico, gapless, ganho medido no desktop, análise remota/streaming,
 validação de dispositivo) continuam abertas.

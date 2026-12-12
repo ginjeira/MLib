@@ -147,6 +147,7 @@ class SpotygramApp(val platform: Platform) {
     private var preferencesSaving: Job? = null
     private var scanJob: Job? = null
     private var podcastProgressJob: Job? = null
+    private var podcastProgressEpisodeId: String? = null
     private lateinit var libraryReady: Deferred<Unit>
     private val artworkSlots = Semaphore(2)
     private val thumbnails = ConcurrentHashMap<String, Int>()
@@ -548,7 +549,7 @@ class SpotygramApp(val platform: Platform) {
             if (started) {
                 if (startPositionMs > 0) player?.seekTo(startPositionMs)
                 recordLastPodcast(episode.id)
-                startPodcastProgressWatcher(episode)
+                ensurePodcastProgressWatcher(episode.id)
                 true
             } else {
                 platform.logPlaybackError("podcast-start:${episode.id}")
@@ -557,11 +558,32 @@ class SpotygramApp(val platform: Platform) {
         }
     }
 
+    /**
+     * Ensures the progress watcher runs for [episodeId] even when the episode was started outside
+     * [playPodcastEpisode] (Android Auto resumption or a native podcast media item).
+     */
+    fun ensurePodcastProgressWatcher(episodeId: String) {
+        val id = episodeId.trim()
+        if (id.isBlank()) return
+        if (podcastProgressJob?.isActive == true && podcastProgressEpisodeId == id) return
+        val indexed = podcasts.episode(id)
+        if (indexed != null) {
+            scope.launch(Dispatchers.Main.immediate) { startPodcastProgressWatcher(indexed) }
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val episode = runCatching { podcasts.episodeById(id) }.getOrNull() ?: return@launch
+            withContext(Dispatchers.Main.immediate) { startPodcastProgressWatcher(episode) }
+        }
+    }
+
     private fun startPodcastProgressWatcher(episode: PodcastEpisode) {
         podcastProgressJob?.cancel()
+        podcastProgressEpisodeId = episode.id
         val mediaId = podcastMediaId(episode.id)
         podcastProgressJob =
             scope.launch(Dispatchers.Main.immediate) {
+                val self = coroutineContext[Job]
                 var lastPosition = episode.positionMs.coerceAtLeast(0)
                 var lastDuration = episode.durationMs.coerceAtLeast(0)
                 var savedPosition = lastPosition
@@ -595,6 +617,9 @@ class SpotygramApp(val platform: Platform) {
                         delay(PODCAST_PROGRESS_INTERVAL_MS)
                     }
                 } finally {
+                    if (self != null && podcastProgressJob === self && podcastProgressEpisodeId == episode.id) {
+                        podcastProgressEpisodeId = null
+                    }
                     if (lastPosition != savedPosition) {
                         podcasts.updateProgress(episode.id, lastPosition, lastDuration)
                     }

@@ -667,10 +667,14 @@ class PlaybackService : MediaLibraryService() {
                     reason: Int,
                 ) {
                     beginRadioItem(item)
+                    ensurePodcastProgressWatcher(player, item)
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    if (isPlaying) beginRadioItem(player.currentMediaItem)
+                    if (isPlaying) {
+                        beginRadioItem(player.currentMediaItem)
+                        ensurePodcastProgressWatcher(player, player.currentMediaItem)
+                    }
                 }
 
                 // HLS stations do not carry ICY; their timed ID3 arrives as
@@ -758,6 +762,16 @@ class PlaybackService : MediaLibraryService() {
             text = entry.rawMetadata.toString(Charsets.ISO_8859_1).trimEnd('\u0000')
         }
         return text.trim()
+    }
+
+    private fun ensurePodcastProgressWatcher(
+        player: Player,
+        item: androidx.media3.common.MediaItem?,
+    ) {
+        if (!player.isPlaying) return
+        val mediaId = item?.mediaId ?: return
+        val episodeId = podcastEpisodeIdOf(mediaId) ?: return
+        app.ensurePodcastProgressWatcher(episodeId)
     }
 
     private fun beginRadioItem(item: androidx.media3.common.MediaItem?) {

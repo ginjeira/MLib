@@ -1012,6 +1012,17 @@
     <string name="podcast_search_error">Could not search podcasts.</string>
     <string name="podcast_search_loading">Searching…</string>
     <string name="podcast_search_attribution">Search results from the Apple iTunes Search API.</string>
+    <string name="podcast_featured">Featured</string>
+    <string name="podcast_categories">Browse categories</string>
+    <string name="podcast_featured_empty">No featured podcasts available right now.</string>
+    <string name="podcast_category_news">News</string>
+    <string name="podcast_category_comedy">Comedy</string>
+    <string name="podcast_category_technology">Technology</string>
+    <string name="podcast_category_sports">Sports</string>
+    <string name="podcast_category_culture">Culture</string>
+    <string name="podcast_category_history">History</string>
+    <string name="podcast_category_science">Science</string>
+    <string name="podcast_category_portugal">Portugal</string>
     <string name="radio_discover">Discover</string>
     <string name="radio_favorites_empty_title">No favourite stations yet</string>
     <string name="radio_favorites_empty_help">Search for stations and tap the heart to save them here.</string>

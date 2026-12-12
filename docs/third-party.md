@@ -72,6 +72,13 @@ cached, and no API key is bundled. Show artwork and metadata are shown with a
 “Data from Apple Podcasts” attribution. Apple's terms and rate limits apply to
 this external dependency.
 
+Discover also opens with the **Apple Top Podcasts** chart from
+`rss.marketingtools.apple.com` for the device region, plus category charts. The
+chart RSS is fetched keyless and enriched with the **iTunes lookup**
+(`itunes.apple.com/lookup`) for artwork/metadata, with results cached and
+rate-limited, and shown under the same “Data from Apple Podcasts” attribution.
+Apple's terms and rate limits apply to both endpoints.
+
 Subscriptions use publisher **RSS/Atom** feeds fetched directly from the feed
 URL; the app does not scrape web pages or directory sites. Audio is played from
 HTTPS-only enclosures, and feed content is stored only as the local subscription

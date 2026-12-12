@@ -1,5 +1,6 @@
 package app.spotygram
 
+import java.util.Locale
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -172,7 +173,206 @@ class PodcastSearchClientTest {
         assertEquals(1, transport.requests.size)
     }
 
+    @Test
+    fun topParsesChartAndLookupInChartOrder() = runBlocking {
+        val transport = topTransport(LOOKUP_JSON)
+        val outcome = PodcastSearchClient(transport, sleep = {}).top("pt")
+
+        val results = (outcome as PodcastSearchOutcome.Success).results
+        assertEquals(listOf(111L, 222L), results.map { it.collectionId })
+        assertEquals("Chart A", results[0].name)
+        assertEquals("Publisher A", results[0].publisher)
+        assertEquals("https://example.com/a.xml", results[0].feedUrl)
+        assertEquals("https://lookup.example/a600.jpg", results[0].artworkUrl)
+        assertEquals("News", results[0].genre)
+        assertEquals(42, results[0].episodeCount)
+        assertEquals("Chart B", results[1].name)
+        assertEquals("https://example.com/b.xml", results[1].feedUrl)
+        assertEquals("https://lookup.example/b100.jpg", results[1].artworkUrl)
+        assertEquals("Comedy", results[1].genre)
+        assertEquals(12, results[1].episodeCount)
+        assertEquals(2, transport.requests.size)
+    }
+
+    @Test
+    fun topSkipsEntriesMissingFromLookup() = runBlocking {
+        val transport = topTransport(LOOKUP_JSON)
+        val results =
+            (PodcastSearchClient(transport, sleep = {}).top("pt") as PodcastSearchOutcome.Success)
+                .results
+
+        assertFalse(results.any { it.collectionId == 333L })
+    }
+
+    @Test
+    fun topDropsInvalidAndHttpOnlyFeedUrls() = runBlocking {
+        val transport = topTransport(INVALID_LOOKUP_JSON)
+        val results =
+            (PodcastSearchClient(transport, sleep = {}).top("pt") as PodcastSearchOutcome.Success)
+                .results
+
+        assertEquals(listOf(111L), results.map { it.collectionId })
+        assertEquals("https://example.com/a.xml", results.single().feedUrl)
+    }
+
+    @Test
+    fun topCacheHitAvoidsSecondTransportCall() = runBlocking {
+        val transport = topTransport(LOOKUP_JSON)
+        val client = PodcastSearchClient(transport, sleep = {})
+
+        client.top("pt")
+        client.top("PT")
+
+        assertEquals(2, transport.requests.size)
+    }
+
+    @Test
+    fun topChartFailureReturnsFailure() = runBlocking {
+        val transport = FakeTransport { PodcastSearchResponse(503, "") }
+        val outcome = PodcastSearchClient(transport, sleep = {}).top("pt")
+
+        val failure = outcome as PodcastSearchOutcome.Failure
+        assertEquals(503, failure.status)
+        assertTrue(failure.message.isNotBlank())
+    }
+
+    @Test
+    fun topLookupFailureReturnsFailure() = runBlocking {
+        val transport =
+            FakeTransport { request ->
+                if (request.url.contains("marketingtools.apple.com")) {
+                    PodcastSearchResponse(200, CHART_JSON)
+                } else {
+                    PodcastSearchResponse(500, "")
+                }
+            }
+        val outcome = PodcastSearchClient(transport, sleep = {}).top("pt")
+
+        val failure = outcome as PodcastSearchOutcome.Failure
+        assertEquals(500, failure.status)
+        assertTrue(failure.message.isNotBlank())
+    }
+
+    @Test
+    fun topMalformedResponsesReturnFailure() = runBlocking {
+        val chartTransport = FakeTransport { PodcastSearchResponse(200, "<html>not json</html>") }
+        assertTrue(
+            PodcastSearchClient(chartTransport, sleep = {}).top("pt") is
+                PodcastSearchOutcome.Failure
+        )
+
+        val lookupTransport =
+            FakeTransport { request ->
+                if (request.url.contains("marketingtools.apple.com")) {
+                    PodcastSearchResponse(200, CHART_JSON)
+                } else {
+                    PodcastSearchResponse(200, "not json")
+                }
+            }
+        assertTrue(
+            PodcastSearchClient(lookupTransport, sleep = {}).top("pt") is
+                PodcastSearchOutcome.Failure
+        )
+    }
+
+    @Test
+    fun topExplicitCountryUsesLowercaseChartPathAndUppercaseLookup() = runBlocking {
+        val transport = topTransport(LOOKUP_JSON)
+        PodcastSearchClient(transport, sleep = {}).top("PT")
+
+        val chart = transport.requests[0].url
+        val lookup = transport.requests[1].url
+        assertTrue(chart.startsWith("https://rss.marketingtools.apple.com/api/v2/pt/podcasts/top/25/"))
+        assertTrue("country=PT" in lookup)
+    }
+
+    @Test
+    fun topNullCountryUsesDefaultLocaleThenUsFallback() = runBlocking {
+        val original = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.US)
+            val usTransport = topTransport(LOOKUP_JSON)
+            PodcastSearchClient(usTransport, sleep = {}).top()
+            assertTrue("/us/podcasts/top/25/" in usTransport.requests[0].url)
+
+            Locale.setDefault(Locale.ROOT)
+            val fallbackTransport = topTransport(LOOKUP_JSON)
+            PodcastSearchClient(fallbackTransport, sleep = {}).top()
+            assertTrue("/us/podcasts/top/25/" in fallbackTransport.requests[0].url)
+        } finally {
+            Locale.setDefault(original)
+        }
+    }
+
+    private fun topTransport(lookupBody: String): FakeTransport =
+        FakeTransport { request ->
+            when {
+                request.url.contains("marketingtools.apple.com") ->
+                    PodcastSearchResponse(200, CHART_JSON)
+                request.url.contains("itunes.apple.com/lookup") ->
+                    PodcastSearchResponse(200, lookupBody)
+                else -> PodcastSearchResponse(404, "")
+            }
+        }
+
     private companion object {
+        val CHART_JSON =
+            """
+            {
+              "feed": {
+                "results": [
+                  {"id":"111","name":"Chart A","artistName":"Publisher A",
+                   "artworkUrl100":"https://img.example/a100.jpg",
+                   "genres":[{"name":"Chart News"}],
+                   "url":"https://podcasts.apple.com/a"},
+                  {"id":"222","name":"Chart B","artistName":"Publisher B",
+                   "artworkUrl100":"https://img.example/b100.jpg",
+                   "genres":[{"name":"Chart Comedy"}],
+                   "url":"https://podcasts.apple.com/b"},
+                  {"id":"333","name":"Missing Lookup","artistName":"Publisher C",
+                   "artworkUrl100":"https://img.example/c100.jpg",
+                   "genres":[{"name":"History"}],
+                   "url":"https://podcasts.apple.com/c"}
+                ]
+              }
+            }
+            """.trimIndent()
+
+        val LOOKUP_JSON =
+            """
+            {
+              "resultCount": 2,
+              "results": [
+                {"collectionId":222,"collectionName":"Lookup B",
+                 "artistName":"Lookup Publisher B","feedUrl":"https://example.com/b.xml",
+                 "artworkUrl100":"https://lookup.example/b100.jpg",
+                 "primaryGenreName":"Comedy","trackCount":12},
+                {"collectionId":111,"collectionName":"Lookup A",
+                 "artistName":"Lookup Publisher A","feedUrl":"https://example.com/a.xml",
+                 "artworkUrl600":"https://lookup.example/a600.jpg",
+                 "artworkUrl100":"https://lookup.example/a100.jpg",
+                 "primaryGenreName":"News","trackCount":42}
+              ]
+            }
+            """.trimIndent()
+
+        val INVALID_LOOKUP_JSON =
+            """
+            {
+              "results": [
+                {"collectionId":111,"collectionName":"Lookup A",
+                 "feedUrl":"https://example.com/a.xml","primaryGenreName":"News",
+                 "trackCount":42},
+                {"collectionId":222,"collectionName":"Lookup B",
+                 "feedUrl":"http://example.com/b.xml","primaryGenreName":"Comedy",
+                 "trackCount":12},
+                {"collectionId":333,"collectionName":"Lookup C",
+                 "feedUrl":"ftp://example.com/c.xml","primaryGenreName":"History",
+                 "trackCount":3}
+              ]
+            }
+            """.trimIndent()
+
         val RESPONSE_JSON =
             """
             {

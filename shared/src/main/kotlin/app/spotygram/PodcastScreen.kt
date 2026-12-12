@@ -1,6 +1,7 @@
 package app.spotygram
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -82,8 +85,15 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
     var searchPerformed by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
     var searchErrorDetail by remember { mutableStateOf<String?>(null) }
+    var featuredResults by remember { mutableStateOf<List<PodcastSearchResult>>(emptyList()) }
+    var featuredLoading by remember { mutableStateOf(false) }
+    var featuredError by remember { mutableStateOf<String?>(null) }
+    var featuredErrorDetail by remember { mutableStateOf<String?>(null) }
+    var featuredRequested by remember { mutableStateOf(false) }
     var subscribingFeed by remember { mutableStateOf<String?>(null) }
     val selectedShow = selectedShowId?.let { id -> shows.firstOrNull { it.id == id } }
+    val showingSearchResults =
+        searchQuery.isNotBlank() && (searchLoading || searchPerformed)
 
     LaunchedEffect(selectedShowId, shows) {
         if (selectedShowId != null && shows.isNotEmpty() && selectedShow == null) {
@@ -143,9 +153,10 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
         }
     }
 
-    fun submitSearch() {
-        val query = searchQuery.trim()
+    fun submitSearch(queryOverride: String? = null) {
+        val query = (queryOverride ?: searchQuery).trim()
         if (query.isEmpty() || searchLoading) return
+        searchQuery = query
         keyboard?.hide()
         searchLoading = true
         searchPerformed = false
@@ -161,17 +172,54 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                     PodcastSearchOutcome.Failure(exception.message.orEmpty())
                 }
             searchLoading = false
-            searchPerformed = true
+            if (searchQuery.isBlank()) {
+                searchResults = emptyList()
+                searchPerformed = false
+                searchError = null
+                searchErrorDetail = null
+            } else {
+                searchPerformed = true
+                when (outcome) {
+                    is PodcastSearchOutcome.Success -> {
+                        searchResults = outcome.results
+                        searchError = null
+                        searchErrorDetail = null
+                    }
+                    is PodcastSearchOutcome.Failure -> {
+                        searchResults = emptyList()
+                        searchError = tr(R.string.podcast_search_error)
+                        searchErrorDetail = outcome.message.takeIf { it.isNotBlank() }
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadFeatured() {
+        if (featuredLoading) return
+        featuredLoading = true
+        featuredError = null
+        featuredErrorDetail = null
+        scope.launch {
+            val outcome =
+                try {
+                    app.podcastSearch.top()
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (exception: Exception) {
+                    PodcastSearchOutcome.Failure(exception.message.orEmpty())
+                }
+            featuredLoading = false
             when (outcome) {
                 is PodcastSearchOutcome.Success -> {
-                    searchResults = outcome.results
-                    searchError = null
-                    searchErrorDetail = null
+                    featuredResults = outcome.results
+                    featuredError = null
+                    featuredErrorDetail = null
                 }
                 is PodcastSearchOutcome.Failure -> {
-                    searchResults = emptyList()
-                    searchError = tr(R.string.podcast_search_error)
-                    searchErrorDetail = outcome.message.takeIf { it.isNotBlank() }
+                    featuredResults = emptyList()
+                    featuredError = tr(R.string.podcast_search_error)
+                    featuredErrorDetail = outcome.message.takeIf { it.isNotBlank() }
                 }
             }
         }
@@ -239,6 +287,13 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                 busy = false
                 message = null
             }
+        }
+    }
+
+    LaunchedEffect(tab, searchQuery.isBlank()) {
+        if (tab == 2 && !featuredRequested && searchQuery.isBlank()) {
+            featuredRequested = true
+            loadFeatured()
         }
     }
 
@@ -403,7 +458,15 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                         ) {
                             OutlinedTextField(
                                 value = searchQuery,
-                                onValueChange = { searchQuery = it },
+                                onValueChange = { value ->
+                                    if (value.isBlank() && searchQuery.isNotBlank()) {
+                                        searchResults = emptyList()
+                                        searchPerformed = false
+                                        searchError = null
+                                        searchErrorDetail = null
+                                    }
+                                    searchQuery = value
+                                },
                                 placeholder = { Text(tr(R.string.podcast_search_hint)) },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -459,13 +522,72 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                             )
                     }
                 }
-                items(searchResults, key = { "search:${it.collectionId}:${it.feedUrl}" }) { result ->
-                    PodcastSearchRow(
-                        result = result,
-                        subscribing = subscribingFeed == result.feedUrl,
-                        enabled = subscribingFeed == null,
-                        onSubscribe = { subscribeResult(result) },
-                    )
+                if (showingSearchResults) {
+                    items(searchResults, key = { "search:${it.collectionId}:${it.feedUrl}" }) { result ->
+                        PodcastSearchRow(
+                            result = result,
+                            subscribing = subscribingFeed == result.feedUrl,
+                            enabled = subscribingFeed == null,
+                            onSubscribe = { subscribeResult(result) },
+                        )
+                    }
+                } else {
+                    item(key = "categories") {
+                        PodcastCategoryChips(
+                            enabled = !searchLoading,
+                            onSelect = { label -> submitSearch(label) },
+                        )
+                    }
+                    item(key = "featuredHeader") {
+                        PodcastSectionTitle(tr(R.string.podcast_featured))
+                    }
+                    when {
+                        featuredLoading ->
+                            item(key = "featuredLoading") {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(
+                                        Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        tr(R.string.podcast_search_loading),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        featuredError != null ->
+                            item(key = "featuredError") {
+                                PodcastStatus(
+                                    message = featuredError,
+                                    detail = featuredErrorDetail,
+                                    error = true,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                )
+                            }
+                        featuredResults.isEmpty() ->
+                            item(key = "featuredEmpty") {
+                                Text(
+                                    tr(R.string.podcast_featured_empty),
+                                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        else ->
+                            items(featuredResults, key = { "featured:${it.collectionId}:${it.feedUrl}" }) { result ->
+                                PodcastSearchRow(
+                                    result = result,
+                                    subscribing = subscribingFeed == result.feedUrl,
+                                    enabled = subscribingFeed == null,
+                                    onSubscribe = { subscribeResult(result) },
+                                )
+                            }
+                    }
                 }
                 item(key = "searchAttribution") {
                     Text(
@@ -978,6 +1100,45 @@ private fun PodcastEpisodeRow(
                         if (episode.played) R.string.podcast_mark_unplayed
                         else R.string.podcast_mark_played
                     ),
+                )
+            }
+        }
+    }
+}
+
+private val podcastCategoryStrings =
+    listOf(
+        R.string.podcast_category_news,
+        R.string.podcast_category_comedy,
+        R.string.podcast_category_technology,
+        R.string.podcast_category_sports,
+        R.string.podcast_category_culture,
+        R.string.podcast_category_history,
+        R.string.podcast_category_science,
+        R.string.podcast_category_portugal,
+    )
+
+@Composable
+private fun PodcastCategoryChips(enabled: Boolean, onSelect: (String) -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            tr(R.string.podcast_categories),
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            podcastCategoryStrings.forEach { id ->
+                val label = tr(id)
+                FilterChip(
+                    selected = false,
+                    enabled = enabled,
+                    onClick = { onSelect(label) },
+                    label = { Text(label) },
                 )
             }
         }
