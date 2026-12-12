@@ -418,6 +418,36 @@ class PodcastRepositoryTest {
     }
 
     @Test
+    fun episodeByIdReadsTheStoredEpisode() = runBlocking {
+        val root = Files.createTempDirectory("mlib-podcast-repo-episode-by-id").toFile()
+        val library = repositoryLibrary(root)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            library.reload()
+            val store = library.podcastStore
+            val source = FakeFeedSource()
+            val show = sampleShow(11)
+            val first = sampleEpisode(show, 1, publishedAt = 2_000)
+            val second = sampleEpisode(show, 2, publishedAt = 1_000)
+            source.handler = {
+                PodcastFetchResult.Success(PodcastFeed(show, listOf(first, second)), "", "")
+            }
+            val repository = PodcastRepository(scope, store, source) { 1_000L }
+            repository.reloadNow()
+            repository.subscribe(show.feedUrl)
+
+            assertEquals(first.id, repository.episodeById(first.id)?.id)
+            assertEquals(first.title, repository.episodeById(first.id)?.title)
+            assertEquals(show.id, repository.episodeById(first.id)?.showId)
+            assertNull(repository.episodeById("episode:missing"))
+        } finally {
+            scope.cancel()
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun initLoadsStoredShowsAndRecentEpisodes() = runBlocking {
         val root = Files.createTempDirectory("mlib-podcast-repo-init").toFile()
         val library = repositoryLibrary(root)

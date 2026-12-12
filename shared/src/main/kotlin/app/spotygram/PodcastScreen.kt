@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -47,6 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +67,7 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
     val continueListening by app.podcasts.continueListening.collectAsStateWithLifecycle()
     val recent by app.podcasts.recent.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
     var selectedShowId by rememberSaveable { mutableStateOf<String?>(null) }
     var addOpen by rememberSaveable { mutableStateOf(false) }
     var addUrl by rememberSaveable { mutableStateOf("") }
@@ -72,6 +76,13 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
     var messageDetail by remember { mutableStateOf<String?>(null) }
     var messageError by remember { mutableStateOf(false) }
     var confirmRemoveId by remember { mutableStateOf<String?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<PodcastSearchResult>>(emptyList()) }
+    var searchLoading by remember { mutableStateOf(false) }
+    var searchPerformed by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    var searchErrorDetail by remember { mutableStateOf<String?>(null) }
+    var subscribingFeed by remember { mutableStateOf<String?>(null) }
     val selectedShow = selectedShowId?.let { id -> shows.firstOrNull { it.id == id } }
 
     LaunchedEffect(selectedShowId, shows) {
@@ -126,6 +137,78 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                 is PodcastResult.Failure -> {
                     message = tr(R.string.podcast_feed_error)
                     messageDetail = result.message.takeIf { it.isNotBlank() }
+                    messageError = true
+                }
+            }
+        }
+    }
+
+    fun submitSearch() {
+        val query = searchQuery.trim()
+        if (query.isEmpty() || searchLoading) return
+        keyboard?.hide()
+        searchLoading = true
+        searchPerformed = false
+        searchError = null
+        searchErrorDetail = null
+        scope.launch {
+            val outcome =
+                try {
+                    app.podcastSearch.search(query)
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (exception: Exception) {
+                    PodcastSearchOutcome.Failure(exception.message.orEmpty())
+                }
+            searchLoading = false
+            searchPerformed = true
+            when (outcome) {
+                is PodcastSearchOutcome.Success -> {
+                    searchResults = outcome.results
+                    searchError = null
+                    searchErrorDetail = null
+                }
+                is PodcastSearchOutcome.Failure -> {
+                    searchResults = emptyList()
+                    searchError = tr(R.string.podcast_search_error)
+                    searchErrorDetail = outcome.message.takeIf { it.isNotBlank() }
+                }
+            }
+        }
+    }
+
+    fun subscribeResult(result: PodcastSearchResult) {
+        if (subscribingFeed != null) return
+        subscribingFeed = result.feedUrl
+        message = null
+        messageDetail = null
+        messageError = false
+        scope.launch {
+            val outcome =
+                try {
+                    app.podcasts.subscribe(result.feedUrl)
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (exception: Exception) {
+                    PodcastResult.Failure(exception.message.orEmpty())
+                }
+            subscribingFeed = null
+            when (outcome) {
+                is PodcastResult.Success -> {
+                    searchResults = emptyList()
+                    searchPerformed = false
+                    searchError = null
+                    searchErrorDetail = null
+                    selectedShowId = outcome.show.id
+                }
+                is PodcastResult.Failure -> {
+                    message = tr(R.string.podcast_search_error)
+                    messageDetail = outcome.message.takeIf { it.isNotBlank() }
+                    messageError = true
+                }
+                PodcastResult.NotModified -> {
+                    message = tr(R.string.podcast_search_error)
+                    messageDetail = null
                     messageError = true
                 }
             }
@@ -304,30 +387,93 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                 }
             }
             2 -> {
-                item(key = "addFeed") {
+                item(key = "search") {
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            tr(R.string.podcast_add_feed),
+                            tr(R.string.podcast_discover),
                             style = MaterialTheme.typography.titleMedium,
                         )
-                        Text(
-                            tr(R.string.podcast_feed_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text(tr(R.string.podcast_search_hint)) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                enabled = !searchLoading && searchQuery.isNotBlank(),
+                                onClick = { submitSearch() },
+                            ) {
+                                Text(tr(R.string.podcast_search_action))
+                            }
+                        }
+                        if (searchLoading)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    tr(R.string.podcast_search_loading),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        searchError?.let { error ->
+                            Column {
+                                Text(
+                                    error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                searchErrorDetail?.let { detail ->
+                                    Text(
+                                        detail,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                        if (
+                            searchPerformed &&
+                                !searchLoading &&
+                                searchError == null &&
+                                searchResults.isEmpty()
                         )
-                        PodcastFeedFields(
-                            url = addUrl,
-                            onUrlChange = { addUrl = it },
-                            busy = busy,
-                            message = message,
-                            detail = messageDetail,
-                            error = messageError,
-                            onSubmit = ::submitFeed,
-                        )
+                            Text(
+                                tr(R.string.podcast_search_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                     }
+                }
+                items(searchResults, key = { "search:${it.collectionId}:${it.feedUrl}" }) { result ->
+                    PodcastSearchRow(
+                        result = result,
+                        subscribing = subscribingFeed == result.feedUrl,
+                        enabled = subscribingFeed == null,
+                        onSubscribe = { subscribeResult(result) },
+                    )
+                }
+                item(key = "searchAttribution") {
+                    Text(
+                        tr(R.string.podcast_search_attribution),
+                        Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             else -> {
@@ -833,6 +979,59 @@ private fun PodcastEpisodeRow(
                         else R.string.podcast_mark_played
                     ),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PodcastSearchRow(
+    result: PodcastSearchResult,
+    subscribing: Boolean,
+    enabled: Boolean,
+    onSubscribe: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StationArtwork(podcastArtwork(result.artworkUrl), 56.dp, label = result.name)
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(
+                result.name,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (result.publisher.isNotBlank())
+                Text(
+                    result.publisher,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            val details =
+                listOfNotNull(
+                    result.genre.takeIf { it.isNotBlank() },
+                    result.episodeCount.takeIf { it > 0 }?.let {
+                        "$it ${tr(R.string.podcast_episodes)}"
+                    },
+                )
+            if (details.isNotEmpty())
+                Text(
+                    details.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+        }
+        if (subscribing) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        } else {
+            OutlinedButton(enabled = enabled, onClick = onSubscribe) {
+                Text(tr(R.string.podcast_subscribe))
             }
         }
     }

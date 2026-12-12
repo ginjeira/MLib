@@ -888,8 +888,8 @@ fun SpotygramUI(
                                                                     (tr(R.string.podcast_subscriptions) to
                                                                         Icons.Rounded.LibraryMusic),
                                                                 2 to
-                                                                    (tr(R.string.podcast_add_feed) to
-                                                                        Icons.Rounded.Add),
+                                                                    (tr(R.string.podcast_discover) to
+                                                                        Icons.Rounded.Search),
                                                                 3 to
                                                                     (tr(R.string.settings) to
                                                                         Icons.Rounded.Settings),
@@ -1560,7 +1560,7 @@ fun SpotygramUI(
                                             R.string.podcast_continue to Icons.Rounded.PlayArrow,
                                             R.string.podcast_subscriptions to
                                                 Icons.Rounded.LibraryMusic,
-                                            R.string.podcast_add_feed to Icons.Rounded.Add,
+                                            R.string.podcast_discover to Icons.Rounded.Search,
                                             R.string.settings to Icons.Rounded.Settings,
                                         )
                                     else ->

@@ -31,6 +31,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 
@@ -47,6 +48,7 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var queue: PlaybackQueue
     private var libraryObserver: Job? = null
     private var radioObserver: Job? = null
+    private var podcastObserver: Job? = null
     private var nowPlayingObserver: Job? = null
     private var logoObserver: Job? = null
     private var browseTracks: List<String> = emptyList()
@@ -203,6 +205,44 @@ class PlaybackService : MediaLibraryService() {
                         LibraryResult.ofItemList(ImmutableList.copyOf(suggested), params)
                     )
                 }
+                when {
+                    parentId == AutoLibrary.PODCASTS -> {
+                        // Continue/Subscriptions/Recent folders; the podcast observer refreshes
+                        // their contents and this branch never touches the network.
+                        val children =
+                            AutoLibrary.children(
+                                parentId,
+                                app.library.state.value,
+                                labels(),
+                            )
+                        val pageItems = pageMediaItems(children, page, pageSize)
+                        return Futures.immediateFuture(
+                            LibraryResult.ofItemList(ImmutableList.copyOf(pageItems), params)
+                        )
+                    }
+                    parentId == AutoPodcasts.PODCAST_CONTINUE -> {
+                        val shows = app.podcasts.shows.value.associateBy { it.id }
+                        val nodes =
+                            AutoPodcasts.podcastEpisodeNodes(
+                                app.podcasts.continueListening.value,
+                                shows,
+                            )
+                        return podcastChildren(nodes, page, pageSize, params)
+                    }
+                    parentId == AutoPodcasts.PODCAST_SUBSCRIPTIONS -> {
+                        val nodes =
+                            app.podcasts.shows.value.map(AutoPodcasts::podcastShowNode)
+                        return podcastChildren(nodes, page, pageSize, params)
+                    }
+                    parentId == AutoPodcasts.PODCAST_RECENT -> {
+                        val shows = app.podcasts.shows.value.associateBy { it.id }
+                        val nodes =
+                            AutoPodcasts.podcastEpisodeNodes(app.podcasts.recent.value, shows)
+                        return podcastChildren(nodes, page, pageSize, params)
+                    }
+                    parentId.startsWith(AutoPodcasts.PODCAST_SHOW_PREFIX) ->
+                        return podcastShowChildren(parentId, page, pageSize, params)
+                }
                 val children =
                     AutoLibrary.children(
                         parentId,
@@ -223,6 +263,41 @@ class PlaybackService : MediaLibraryService() {
                 browser: MediaSession.ControllerInfo,
                 mediaId: String,
             ): ListenableFuture<LibraryResult<androidx.media3.common.MediaItem>> {
+                when {
+                    AutoPodcasts.isPodcastEpisode(mediaId) -> {
+                        val episodeId = podcastEpisodeIdOf(mediaId)
+                        val episode = episodeId?.let { app.podcasts.episode(it) }
+                        val show = episode?.let { app.podcasts.show(it.showId) }
+                        if (episode == null || show == null) {
+                            return Futures.immediateFuture(
+                                LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                            )
+                        }
+                        val node = AutoPodcasts.podcastEpisodeNode(episode, show)
+                        return Futures.immediateFuture(
+                            LibraryResult.ofItem(
+                                toMediaItem(node, cappedArtwork(node)),
+                                null,
+                            )
+                        )
+                    }
+                    AutoPodcasts.isPodcastShow(mediaId) -> {
+                        val showId = AutoPodcasts.podcastShowIdOf(mediaId)
+                        val show = showId?.let { app.podcasts.show(it) }
+                        if (show == null) {
+                            return Futures.immediateFuture(
+                                LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                            )
+                        }
+                        val node = AutoPodcasts.podcastShowNode(show)
+                        return Futures.immediateFuture(
+                            LibraryResult.ofItem(
+                                toMediaItem(node, cappedArtwork(node)),
+                                null,
+                            )
+                        )
+                    }
+                }
                 val node =
                     AutoRecommendations.playlistNode(mediaId, app.library.state.value)
                         ?: AutoLibrary.item(
@@ -265,6 +340,92 @@ class PlaybackService : MediaLibraryService() {
                     LibraryResult.ofItemList(ImmutableList.copyOf(pageItems), params)
                 )
             }
+            override fun onPlaybackResumption(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                // The saved music queue is never installed when the last playback was radio or
+                // a podcast. Neither snapshot can be resolved synchronously, so build the item
+                // on IO. A missing podcast episode is reported as a failed future.
+                val kind = app.lastMediaKind()
+                if (kind == LastMediaKind.PODCAST) {
+                    val episodeId = app.lastPodcastEpisodeId()
+                        ?: return unavailableSetMediaItems()
+                    val future =
+                        SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                    app.scope.launch(Dispatchers.IO) {
+                        try {
+                            val episode = app.podcasts.episodeById(episodeId)
+                            if (episode == null) {
+                                if (!future.isCancelled) {
+                                    future.setException(
+                                        UnsupportedOperationException(
+                                            "No last podcast episode"
+                                        )
+                                    )
+                                }
+                            } else {
+                                val item =
+                                    podcastNativeMediaItem(
+                                        episode,
+                                        app.podcasts.show(episode.showId),
+                                    )
+                                val position = if (episode.played) 0L else episode.positionMs
+                                if (!future.isCancelled) {
+                                    future.set(
+                                        MediaSession.MediaItemsWithStartPosition(
+                                            listOf(item), 0, position,
+                                        )
+                                    )
+                                }
+                            }
+                        } catch (error: CancellationException) {
+                            future.cancel(true)
+                            throw error
+                        } catch (error: Exception) {
+                            if (!future.isCancelled) future.setException(error)
+                        }
+                    }
+                    return future
+                }
+                if (kind != LastMediaKind.RADIO) {
+                    return Futures.immediateFuture(
+                        MediaSession.MediaItemsWithStartPosition(
+                            emptyList(), C.INDEX_UNSET, C.TIME_UNSET,
+                        )
+                    )
+                }
+                val uuid = app.lastRadioUuid() ?: return unavailableSetMediaItems()
+                val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                app.scope.launch(Dispatchers.IO) {
+                    try {
+                        val item =
+                            radioMediaItemForId("${AutoLibrary.RADIO_PREFIX}$uuid")
+                        if (item == null) {
+                            if (!future.isCancelled) {
+                                future.setException(
+                                    UnsupportedOperationException(
+                                        "No playable last radio station"
+                                    )
+                                )
+                            }
+                        } else if (!future.isCancelled) {
+                            future.set(
+                                MediaSession.MediaItemsWithStartPosition(
+                                    listOf(item), 0, 0,
+                                )
+                            )
+                        }
+                    } catch (error: CancellationException) {
+                        future.cancel(true)
+                        throw error
+                    } catch (error: Exception) {
+                        if (!future.isCancelled) future.setException(error)
+                    }
+                }
+                return future
+            }
+
             override fun onSetMediaItems(
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
@@ -279,6 +440,17 @@ class PlaybackService : MediaLibraryService() {
                         ?.takeIf { AutoRecommendations.isPlaylist(it) }
                 if (recommendedPlaylist != null) {
                     return recommendedPlaylistSetMediaItems(recommendedPlaylist, player)
+                }
+                val selectedMediaId = mediaItems.getOrNull(selectedIndex)?.mediaId
+                if (selectedMediaId != null &&
+                    AutoPodcasts.isPodcastMediaId(selectedMediaId)
+                ) {
+                    return podcastSetMediaItems(
+                        mediaItems,
+                        selectedIndex,
+                        startPositionMs,
+                        player,
+                    )
                 }
                 if (mediaItems.any { isRadioMediaId(it.mediaId) }) {
                     // Checkpoint the music position before the stream takes the engine.
@@ -304,7 +476,7 @@ class PlaybackService : MediaLibraryService() {
                     } else {
                         emptyList()
                     }
-                if (requested.isEmpty() && collection.isEmpty()) return emptySetMediaItems()
+                if (requested.isEmpty() && collection.isEmpty()) return unavailableSetMediaItems()
                 val tracks: List<Track>
                 val selected: Track
                 val index: Int
@@ -329,12 +501,25 @@ class PlaybackService : MediaLibraryService() {
                     index = tracks.indexOfFirst { it.id == selected.id }.coerceAtLeast(0)
                 }
                 // PlaybackQueue owns ordering, persistence, resume and listening history.
-                queue.start(tracks, index)
+                // A collection play-all is a safe transient ordered start that never rewrites
+                // the user's saved shuffle/repeat preference. Track selections keep that mode.
+                if (collection.isNotEmpty()) {
+                    val mode = autoCollectionStartMode()
+                    queue.start(
+                        tracks,
+                        index,
+                        order = mode.first,
+                        repeat = mode.second,
+                        persistMode = false,
+                    )
+                } else {
+                    queue.start(tracks, index)
+                }
                 // Media3 applies whatever this future returns with Player.setMediaItems(). An
                 // empty list would clear the window PlaybackQueue just installed, which is why
                 // "play" from Android Auto did nothing. Return that same window instead.
                 if (player.currentMediaItem?.mediaId != selected.id) {
-                    return emptySetMediaItems()
+                    return unavailableSetMediaItems()
                 }
                 val window = (0 until player.mediaItemCount).map(player::getMediaItemAt)
                 return Futures.immediateFuture(
@@ -436,6 +621,21 @@ class PlaybackService : MediaLibraryService() {
                     AutoLibrary.RADIO,
                     AutoLibrary.RADIO_FAVORITES,
                     AutoLibrary.RADIO_RECENTS,
+                ).forEach { session.notifyChildrenChanged(it, Int.MAX_VALUE, null) }
+            }
+        }
+
+        podcastObserver = app.scope.launch {
+            combine(
+                app.podcasts.shows,
+                app.podcasts.continueListening,
+                app.podcasts.recent,
+            ) { _, _, _ -> Unit }.collect {
+                listOf(
+                    AutoPodcasts.PODCASTS,
+                    AutoPodcasts.PODCAST_CONTINUE,
+                    AutoPodcasts.PODCAST_SUBSCRIPTIONS,
+                    AutoPodcasts.PODCAST_RECENT,
                 ).forEach { session.notifyChildrenChanged(it, Int.MAX_VALUE, null) }
             }
         }
@@ -659,11 +859,6 @@ class PlaybackService : MediaLibraryService() {
             .build()
     }
 
-    private fun emptySetMediaItems() =
-        Futures.immediateFuture(
-            MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
-        )
-
     /**
      * Returning an empty list here would be applied with Player.setMediaItems() and would stop
      * playback. A failed future instead surfaces SessionError.ERROR_NOT_SUPPORTED to the
@@ -707,6 +902,177 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
+    /** Pages a synchronously built podcast list (continue, subscriptions, recent). */
+    private fun podcastChildren(
+        nodes: List<AutoNode>,
+        page: Int,
+        pageSize: Int,
+        params: LibraryParams?,
+    ): ListenableFuture<LibraryResult<ImmutableList<androidx.media3.common.MediaItem>>> {
+        val pageItems = pageMediaItems(nodes, page, pageSize)
+        return Futures.immediateFuture(
+            LibraryResult.ofItemList(ImmutableList.copyOf(pageItems), params)
+        )
+    }
+
+    /**
+     * Loads one show's episodes on IO. The show row supplies the artwork/artist for every
+     * episode node; a removed show or an empty feed yields an empty item list, never a crash.
+     */
+    private fun podcastShowChildren(
+        parentId: String,
+        page: Int,
+        pageSize: Int,
+        params: LibraryParams?,
+    ): ListenableFuture<LibraryResult<ImmutableList<androidx.media3.common.MediaItem>>> {
+        val showId = AutoPodcasts.podcastShowIdOf(parentId)
+        if (showId == null) {
+            return Futures.immediateFuture(
+                LibraryResult.ofItemList(
+                    ImmutableList.copyOf(emptyList<androidx.media3.common.MediaItem>()),
+                    params,
+                )
+            )
+        }
+        val future =
+            SettableFuture.create<LibraryResult<ImmutableList<androidx.media3.common.MediaItem>>>()
+        app.scope.launch(Dispatchers.IO) {
+            try {
+                val before = app.podcasts.episodes(showId).value
+                val episodes = app.podcasts.loadEpisodes(showId)
+                val show = app.podcasts.show(showId)
+                val nodes =
+                    if (show == null) {
+                        emptyList()
+                    } else {
+                        AutoPodcasts.podcastEpisodeNodes(
+                            episodes,
+                            mapOf(show.id to show),
+                        )
+                    }
+                // Only announce a real change so the host does not re-request the same list.
+                if (before != episodes) {
+                    withContext(Dispatchers.Main.immediate) {
+                        session.notifyChildrenChanged(parentId, Int.MAX_VALUE, null)
+                    }
+                }
+                if (!future.isCancelled) {
+                    future.set(
+                        LibraryResult.ofItemList(
+                            ImmutableList.copyOf(pageMediaItems(nodes, page, pageSize)),
+                            params,
+                        )
+                    )
+                }
+            } catch (error: CancellationException) {
+                future.cancel(true)
+                throw error
+            } catch (error: Exception) {
+                if (!future.isCancelled) future.setException(error)
+            }
+        }
+        return future
+    }
+
+    private data class ResolvedPodcast(
+        val show: PodcastShow,
+        val episode: PodcastEpisode,
+    )
+
+    private suspend fun podcastEpisodeForId(mediaId: String): PodcastEpisode? {
+        val episodeId = podcastEpisodeIdOf(mediaId) ?: return null
+        return app.podcasts.episodeById(episodeId) ?: app.podcasts.episode(episodeId)
+    }
+
+    private fun podcastShowFor(episode: PodcastEpisode): PodcastShow =
+        app.podcasts.show(episode.showId) ?: minimalPodcastShow(episode.showId)
+
+    private fun minimalPodcastShow(showId: String): PodcastShow =
+        PodcastShow(id = showId, feedUrl = "", title = "")
+
+    /**
+     * Resolves an episode leaf directly, or the first playable episode of a show folder. A show
+     * with no playable episode resolves to null so the caller can report unavailable playback.
+     */
+    private suspend fun resolvePodcastSelection(mediaId: String): ResolvedPodcast? {
+        val episodeId = podcastEpisodeIdOf(mediaId)
+        if (episodeId != null) {
+            val episode =
+                app.podcasts.episodeById(episodeId)
+                    ?: app.podcasts.episode(episodeId)
+                    ?: return null
+            return ResolvedPodcast(podcastShowFor(episode), episode)
+        }
+        val showId = AutoPodcasts.podcastShowIdOf(mediaId) ?: return null
+        val episodes = app.podcasts.loadEpisodes(showId)
+        val episode =
+            episodes.firstOrNull(::podcastAudioPlayable)
+                ?: episodes.firstOrNull()
+                ?: return null
+        if (!podcastAudioPlayable(episode)) return null
+        val show = app.podcasts.show(showId) ?: minimalPodcastShow(showId)
+        return ResolvedPodcast(show, episode)
+    }
+
+    /**
+     * Starts a single podcast episode without installing the saved music queue. Resolution runs
+     * on IO; [app.playPodcastEpisode] itself marshals the engine start to Main, rejects HTTP and
+     * starts the progress watcher. On success the player's actual window is returned to the host.
+     */
+    private fun podcastSetMediaItems(
+        mediaItems: List<androidx.media3.common.MediaItem>,
+        startIndex: Int,
+        startPositionMs: Long,
+        player: Player,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        val selected = mediaItems.getOrNull(startIndex) ?: return unavailableSetMediaItems()
+        val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+        app.scope.launch(Dispatchers.IO) {
+            try {
+                val resolved = resolvePodcastSelection(selected.mediaId)
+                if (resolved == null) {
+                    if (!future.isCancelled) {
+                        future.setException(
+                            UnsupportedOperationException("No playable podcast episode")
+                        )
+                    }
+                    return@launch
+                }
+                val start =
+                    if (startPositionMs >= 0) startPositionMs else resolved.episode.positionMs
+                val started =
+                    app.playPodcastEpisode(
+                        resolved.show,
+                        resolved.episode,
+                        startPositionMs = start,
+                    )
+                if (!started) {
+                    if (!future.isCancelled) {
+                        future.setException(
+                            UnsupportedOperationException("Podcast playback failed")
+                        )
+                    }
+                    return@launch
+                }
+                val window =
+                    withContext(Dispatchers.Main.immediate) {
+                        MediaSession.MediaItemsWithStartPosition(
+                            (0 until player.mediaItemCount).map(player::getMediaItemAt),
+                            player.currentMediaItemIndex,
+                            player.currentPosition,
+                        )
+                    }
+                if (!future.isCancelled) future.set(window)
+            } catch (error: CancellationException) {
+                future.cancel(true)
+                throw error
+            } catch (error: Exception) {
+                if (!future.isCancelled) future.setException(error)
+            }
+        }
+        return future
+    }
+
     /** Resolves every radio leaf in an add request, preserving order and skipping failures. */
     private suspend fun resolveAddedMediaItems(
         mediaItems: List<androidx.media3.common.MediaItem>,
@@ -720,6 +1086,26 @@ class PlaybackService : MediaLibraryService() {
                         item.mediaId,
                         app.library.state.value,
                     ).map(::trackMediaItem)
+                AutoPodcasts.isPodcastEpisode(item.mediaId) -> {
+                    val episode =
+                        podcastEpisodeForId(item.mediaId)
+                            ?: throw UnsupportedOperationException(
+                                "Unknown podcast episode"
+                            )
+                    listOf(podcastNativeMediaItem(episode, podcastShowFor(episode)))
+                }
+                AutoPodcasts.isPodcastShow(item.mediaId) -> {
+                    val showId =
+                        AutoPodcasts.podcastShowIdOf(item.mediaId)
+                            ?: throw UnsupportedOperationException("Unknown podcast show")
+                    val episodes = app.podcasts.loadEpisodes(showId)
+                    val playable = episodes.filter(::podcastAudioPlayable)
+                    if (playable.isEmpty()) {
+                        throw UnsupportedOperationException("No playable podcast episode")
+                    }
+                    val show = app.podcasts.show(showId) ?: minimalPodcastShow(showId)
+                    playable.map { podcastNativeMediaItem(it, show) }
+                }
                 // Collections are browsable folders; only station leaves resolve.
                 isRadioCollectionId(item.mediaId) -> emptyList()
                 item.mediaId.startsWith(AutoLibrary.RADIO_PREFIX) ->
@@ -816,7 +1202,7 @@ class PlaybackService : MediaLibraryService() {
             persistMode = false,
         )
         if (player.currentMediaItem?.mediaId != tracks.first().id) {
-            return emptySetMediaItems()
+            return unavailableSetMediaItems()
         }
         val window = (0 until player.mediaItemCount).map(player::getMediaItemAt)
         return Futures.immediateFuture(
@@ -996,9 +1382,14 @@ class PlaybackService : MediaLibraryService() {
             offline = tr(R.string.offline_tracks),
             recent = tr(R.string.recently_added),
             library = tr(R.string.library),
+            music = tr(R.string.section_music),
             radio = tr(R.string.radio),
+            podcasts = tr(R.string.section_podcasts),
             radioFavorites = tr(R.string.radio_favorites),
             radioRecents = tr(R.string.radio_recent),
+            podcastContinue = tr(R.string.podcast_continue),
+            podcastSubscriptions = tr(R.string.podcast_subscriptions),
+            podcastRecent = tr(R.string.podcast_recent_episodes),
             suggested = tr(R.string.suggested),
         )
 
@@ -1042,6 +1433,9 @@ class PlaybackService : MediaLibraryService() {
             AutoMediaKind.ALBUM -> MediaMetadata.MEDIA_TYPE_ALBUM
             AutoMediaKind.ARTIST -> MediaMetadata.MEDIA_TYPE_ARTIST
             AutoMediaKind.RADIO -> MediaMetadata.MEDIA_TYPE_RADIO_STATION
+            AutoMediaKind.PODCAST_EPISODE -> MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE
+            // Media3 has no dedicated show type; a playable collection is the safe fallback.
+            AutoMediaKind.PODCAST_SHOW -> MediaMetadata.MEDIA_TYPE_PLAYLIST
             AutoMediaKind.FOLDER -> null
         }
 
@@ -1101,6 +1495,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         libraryObserver?.cancel()
         radioObserver?.cancel()
+        podcastObserver?.cancel()
         nowPlayingObserver?.cancel()
         logoObserver?.cancel()
         session.release()

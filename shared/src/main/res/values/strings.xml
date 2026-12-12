@@ -1005,6 +1005,13 @@
     <string name="podcast_no_episodes">No episodes available.</string>
     <string name="podcast_published">Published</string>
     <string name="podcast_show_subtitle">Follow shows and keep listening where you left off.</string>
+    <string name="podcast_discover">Discover</string>
+    <string name="podcast_search_hint">Search podcasts</string>
+    <string name="podcast_search_action">Search</string>
+    <string name="podcast_search_empty">No podcasts found.</string>
+    <string name="podcast_search_error">Could not search podcasts.</string>
+    <string name="podcast_search_loading">Searching…</string>
+    <string name="podcast_search_attribution">Search results from the Apple iTunes Search API.</string>
     <string name="radio_discover">Discover</string>
     <string name="radio_favorites_empty_title">No favourite stations yet</string>
     <string name="radio_favorites_empty_help">Search for stations and tap the heart to save them here.</string>

@@ -1,0 +1,259 @@
+package app.spotygram
+
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+private const val PODCAST_SEARCH_ENDPOINT = "https://itunes.apple.com/search"
+private const val PODCAST_SEARCH_LIMIT = 25
+private const val PODCAST_SEARCH_MAX_BYTES = 1 * 1024 * 1024
+private const val PODCAST_SEARCH_CONNECT_TIMEOUT_MILLIS = 10_000
+private const val PODCAST_SEARCH_READ_TIMEOUT_MILLIS = 15_000
+private const val PODCAST_SEARCH_CACHE_MAX_ENTRIES = 32
+private const val PODCAST_SEARCH_READ_BUFFER_BYTES = 8 * 1024
+private const val HTTP_PAYLOAD_TOO_LARGE = 413
+
+data class PodcastSearchResult(
+    val collectionId: Long,
+    val name: String,
+    val publisher: String,
+    val feedUrl: String,
+    val artworkUrl: String,
+    val genre: String,
+    val episodeCount: Int,
+)
+
+sealed class PodcastSearchOutcome {
+    data class Success(val results: List<PodcastSearchResult>) : PodcastSearchOutcome()
+
+    data class Failure(val message: String, val status: Int? = null) : PodcastSearchOutcome()
+}
+
+data class PodcastSearchRequest(val url: String)
+
+data class PodcastSearchResponse(val status: Int, val body: String)
+
+fun interface PodcastSearchTransport {
+    fun get(request: PodcastSearchRequest): PodcastSearchResponse
+}
+
+/** Keyless iTunes Search discovery for podcasts. */
+class PodcastSearchClient(
+    private val transport: PodcastSearchTransport = HttpPodcastSearchTransport(),
+    private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val sleep: suspend (Long) -> Unit = { if (it > 0) delay(it) },
+    private val minIntervalMillis: Long = 1_000L,
+    private val cacheTtlMillis: Long = 10 * 60 * 1000L,
+) {
+    private class CacheEntry(val outcome: PodcastSearchOutcome, val createdAt: Long)
+
+    private val mutex = Mutex()
+    private val cache = LinkedHashMap<String, CacheEntry>()
+    private var lastRequestAtMillis = Long.MIN_VALUE
+
+    /**
+     * Searches Apple's public iTunes Search API. A blank query is an immediate empty success.
+     * Results are cached by query/country/limit, uncached requests are spaced by
+     * [minIntervalMillis], and no failure escapes as an exception.
+     */
+    suspend fun search(query: String, countryCode: String? = null): PodcastSearchOutcome {
+        val term = query.trim()
+        if (term.isEmpty()) return PodcastSearchOutcome.Success(emptyList())
+        val country = normalizedCountry(countryCode)
+        val key = cacheKey(term, country)
+        return mutex.withLock {
+            val now = nowMillis()
+            cached(key, now)?.let { return@withLock it }
+            val wait =
+                if (lastRequestAtMillis == Long.MIN_VALUE) 0L
+                else minIntervalMillis - (now - lastRequestAtMillis)
+            if (wait > 0) sleep(wait)
+            val outcome = request(term, country)
+            lastRequestAtMillis = maxOf(nowMillis(), lastRequestAtMillis)
+            store(key, outcome, lastRequestAtMillis)
+            outcome
+        }
+    }
+
+    private suspend fun request(term: String, country: String?): PodcastSearchOutcome =
+        withContext(Dispatchers.IO) {
+            val response =
+                try {
+                    transport.get(PodcastSearchRequest(buildUrl(term, country)))
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Exception) {
+                    return@withContext PodcastSearchOutcome.Failure(
+                        error.message?.takeIf { it.isNotBlank() } ?: "search request failed",
+                    )
+                }
+            if (response.status !in 200..299) {
+                return@withContext PodcastSearchOutcome.Failure(
+                    statusMessage(response.status),
+                    response.status,
+                )
+            }
+            val results =
+                try {
+                    parseResults(response.body)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    return@withContext PodcastSearchOutcome.Failure(
+                        "invalid search response",
+                        response.status,
+                    )
+                }
+            PodcastSearchOutcome.Success(results)
+        }
+
+    private fun parseResults(body: String): List<PodcastSearchResult> {
+        val array = JSONObject(body).optJSONArray("results") ?: return emptyList()
+        val results = mutableListOf<PodcastSearchResult>()
+        val collectionIds = HashSet<Long>()
+        val feedUrls = HashSet<String>()
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val kind = item.optString("kind").trim()
+            if (kind.isNotEmpty() && !kind.equals("podcast", ignoreCase = true)) continue
+            val rawFeed = item.optString("feedUrl").trim()
+            if (rawFeed.isEmpty()) continue
+            val feedUrl = podcastNormalizeFeedUrl(rawFeed) ?: continue
+            val collectionId = item.optLong("collectionId", 0L)
+            if (collectionId > 0L && collectionId in collectionIds) continue
+            if (feedUrl in feedUrls) continue
+            if (collectionId > 0L) collectionIds.add(collectionId)
+            feedUrls.add(feedUrl)
+            val name =
+                item.optString("collectionName").trim().ifBlank {
+                    item.optString("trackName").trim()
+                }
+            if (name.isEmpty()) continue
+            val artwork =
+                podcastArtwork(
+                    item.optString("artworkUrl600").trim().ifBlank {
+                        item.optString("artworkUrl100").trim()
+                    }
+                )
+            results +=
+                PodcastSearchResult(
+                    collectionId = collectionId,
+                    name = name,
+                    publisher = item.optString("artistName").trim(),
+                    feedUrl = feedUrl,
+                    artworkUrl = artwork,
+                    genre = item.optString("primaryGenreName").trim(),
+                    episodeCount = item.optInt("trackCount", 0).coerceAtLeast(0),
+                )
+            if (results.size >= PODCAST_SEARCH_LIMIT) break
+        }
+        return results
+    }
+
+    private fun cached(key: String, now: Long): PodcastSearchOutcome? {
+        val entry = cache[key] ?: return null
+        if (now - entry.createdAt < cacheTtlMillis) return entry.outcome
+        cache.remove(key)
+        return null
+    }
+
+    private fun store(key: String, outcome: PodcastSearchOutcome, now: Long) {
+        cache.remove(key)
+        cache[key] = CacheEntry(outcome, now)
+        val iterator = cache.keys.iterator()
+        while (cache.size > PODCAST_SEARCH_CACHE_MAX_ENTRIES && iterator.hasNext()) {
+            iterator.next()
+            iterator.remove()
+        }
+    }
+
+    private fun normalizedCountry(value: String?): String? {
+        val country = value?.trim().orEmpty().uppercase(Locale.ROOT)
+        return country.takeIf { it.length == 2 && it.all { char -> char in 'A'..'Z' } }
+    }
+
+    private fun cacheKey(term: String, country: String?): String =
+        "${term.lowercase(Locale.ROOT)}|${country.orEmpty()}|$PODCAST_SEARCH_LIMIT"
+
+    private fun buildUrl(term: String, country: String?): String =
+        buildString {
+            append(PODCAST_SEARCH_ENDPOINT)
+            append("?term=")
+            append(URLEncoder.encode(term, Charsets.UTF_8.name()))
+            append("&media=podcast&entity=podcast&limit=")
+            append(PODCAST_SEARCH_LIMIT)
+            if (country != null) {
+                append("&country=")
+                append(URLEncoder.encode(country, Charsets.UTF_8.name()))
+            }
+        }
+
+    private fun statusMessage(status: Int): String =
+        when {
+            status == 403 -> "search access denied"
+            status == 429 -> "search rate limited"
+            status == 404 -> "search not found"
+            status in 500..599 -> "search server error"
+            else -> "HTTP $status"
+        }
+}
+
+/** [PodcastSearchTransport] backed by [HttpURLConnection] with HTTPS and size bounds. */
+class HttpPodcastSearchTransport : PodcastSearchTransport {
+    override fun get(request: PodcastSearchRequest): PodcastSearchResponse {
+        val target = URL(request.url)
+        if (!target.protocol.equals("https", ignoreCase = true)) {
+            throw IOException("HTTPS required")
+        }
+        val connection = target.openConnection() as HttpURLConnection
+        return try {
+            connection.connectTimeout = PODCAST_SEARCH_CONNECT_TIMEOUT_MILLIS
+            connection.readTimeout = PODCAST_SEARCH_READ_TIMEOUT_MILLIS
+            connection.instanceFollowRedirects = true
+            connection.useCaches = false
+            connection.setRequestProperty("User-Agent", RADIO_USER_AGENT)
+            connection.setRequestProperty("Accept", "application/json")
+            val status = connection.responseCode
+            if (connection.contentLengthLong > PODCAST_SEARCH_MAX_BYTES) {
+                PodcastSearchResponse(HTTP_PAYLOAD_TOO_LARGE, "")
+            } else {
+                val stream =
+                    if (status in 200..299) connection.inputStream else connection.errorStream
+                val bytes = stream?.use { readBounded(it) }
+                if (bytes == null) {
+                    PodcastSearchResponse(HTTP_PAYLOAD_TOO_LARGE, "")
+                } else {
+                    PodcastSearchResponse(status, bytes.toString(Charsets.UTF_8))
+                }
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun readBounded(input: InputStream): ByteArray? {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(PODCAST_SEARCH_READ_BUFFER_BYTES)
+        var total = 0
+        while (true) {
+            val remaining = PODCAST_SEARCH_MAX_BYTES + 1 - total
+            if (remaining <= 0) return null
+            val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+            if (read < 0) return output.toByteArray()
+            total += read
+            if (total > PODCAST_SEARCH_MAX_BYTES) return null
+            output.write(buffer, 0, read)
+        }
+    }
+}

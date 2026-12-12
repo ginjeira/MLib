@@ -63,3 +63,18 @@ scraping, no background crawl and no stream body download beyond the small
 directory response. Operators can disable the source with the
 `radio_tunein_enabled` preference (default `true`); when disabled, search uses
 Radio Browser only.
+
+## Podcast discovery and feeds
+
+Podcast discovery uses the **iTunes Search API** (`itunes.apple.com/search`)
+keyless: requests carry only the user's query terms, results are rate-limited and
+cached, and no API key is bundled. Show artwork and metadata are shown with a
+“Data from Apple Podcasts” attribution. Apple's terms and rate limits apply to
+this external dependency.
+
+Subscriptions use publisher **RSS/Atom** feeds fetched directly from the feed
+URL; the app does not scrape web pages or directory sites. Audio is played from
+HTTPS-only enclosures, and feed content is stored only as the local subscription
+catalogue (shows, episodes, progress) — there is no archival of feed bodies
+beyond that subscription storage. No account data is sent to Apple or to feed
+publishers.

@@ -1,9 +1,9 @@
-# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.74)
+# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.75)
 
-**Data:** 11-12-2026
-**Versão:** 0.1.67 (versionCode 1067), publicada em 11-12-2026 (run 48832132666). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, a 0.1.65 a da normalização v2 completa (tags por formato, ganho de álbum/tag e medido, modo álbum, rampa, limiter e Fase 4 CTA-2075/Android 15), a 0.1.66 a do Rádio (Lote 5a) e retomada automática no Android Auto, e a 0.1.67 a do redesign da rádio, player global, For You do Android Auto e fiabilidade global da rádio; a 0.1.74 acrescenta a checklist da Fase 0 dos Podcasts (897 testes desktop, 0 falhas). A 0.1.65 foi publicada em 11-12-2026 (run 48776234502); a 0.1.66 foi publicada em 11-12-2026 (run 48799760201); a 0.1.67 foi publicada em 11-12-2026 (run 48832132666).
+**Data:** 12-12-2026
+**Versão:** 0.1.67 (versionCode 1067), publicada em 11-12-2026 (run 48832132666). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, a 0.1.65 a da normalização v2 completa (tags por formato, ganho de álbum/tag e medido, modo álbum, rampa, limiter e Fase 4 CTA-2075/Android 15), a 0.1.66 a do Rádio (Lote 5a) e retomada automática no Android Auto, a 0.1.67 a do redesign da rádio, player global, For You do Android Auto e fiabilidade global da rádio, a 0.1.74 a checklist da Fase 0 dos Podcasts e a 0.1.75 a da Fase 1 dos Podcasts + correções do Android Auto (929 testes desktop, 0 falhas). A 0.1.65 foi publicada em 11-12-2026 (run 48776234502); a 0.1.66 foi publicada em 11-12-2026 (run 48799760201); a 0.1.67 foi publicada em 11-12-2026 (run 48832132666).
 **Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade, os duplicados, o equalizador personalizado/por superfície e a normalização de streaming, e as regressões de metadata/serviço.
-**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (897 testes de desktop + 52 de servidor = 949), mas não substitui saída de áudio física nem uma head-unit.
+**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (929 testes de desktop, 0 falhas, mais os testes de servidor), mas não substitui saída de áudio física nem uma head-unit.
 
 > Owner report (10-12-2026, 0.1.62): Android Auto opens and crossfade works; normalization still to evaluate.
 
@@ -167,7 +167,22 @@
 - [ ] **[0.1.74] Um episódio apenas HTTP mostra um erro claro de “não suportado”, sem crash.**
 - [ ] **[0.1.74] Um feed malformado ou acima dos limites (5 MiB/500 episódios) falha em segurança, sem corromper subscrições existentes.**
 - [ ] **[0.1.74] Remover uma subscrição e confirmar que o show e os episódios desaparecem do dispositivo.**
-- [ ] **[0.1.74] Confirmar que o separador Podcasts no Android Auto está intencionalmente ausente (Fase 1).**
+- [ ] **[0.1.74 → 0.1.75]** A ausência do separador Podcasts no Android Auto na Fase 0 foi substituída pela Fase 1; validar com a checklist abaixo.
+
+## Podcasts — Fase 1 + Android Auto (0.1.75)
+
+- [ ] **[0.1.75] Raiz do Android Auto com 3 separadores: Música, Rádio e Podcasts aparecem e navegam.**
+- [ ] **[0.1.75] Home (“Para si”) e Library (“Biblioteca”) aparecem como filhos de Música (não como separadores de raiz).**
+- [ ] **[0.1.75] For You do Android Auto continua a funcionar (isSuggested ou pasta fallback “Para si”).**
+- [ ] **[0.1.75] Podcasts no AA — Continuar, Subscrições e Recentes abrem, e show → lista de episódios navega.**
+- [ ] **[0.1.75] Reproduzir um episódio de podcast no AA com `MEDIA_TYPE_PODCAST_EPISODE`; confirmar play/pause, seek e progresso.**
+- [ ] **[0.1.75] Last-kind resume — depois de ouvir rádio e desligar, retomar no AA reconstrói a rádio; depois de um podcast, reconstrói o podcast.**
+- [ ] **[0.1.75] A fila de música não é retomada automaticamente depois de o último tipo ter sido rádio ou podcast.**
+- [ ] **[0.1.75] Play-all normal de uma playlist começa em ordem/repeat-off, sem devolver janela vazia e sem sobrepor o modo guardado.**
+- [ ] **[0.1.75] Uma playlist vazia/morta apresenta erro e não limpa o áudio atual.**
+- [ ] **[0.1.75] Discover — pesquisar na iTunes Search (sem chave), ver a atribuição “Data from Apple Podcasts” e subscrever um resultado; Add feed continua a funcionar.**
+
+**Residuais da Fase 1:** a fila/seguinte de podcast no AA é de episódio único; o watcher de progresso do podcast retomado não arranca; não há pesquisa de podcasts no AA; iTunes está sujeito a ToS/limites de taxa; e a Fase 2 (downloads/OPML/sync) e esta validação em dispositivo/AA continuam pendentes.
 
 ## 12. Resultado
 
@@ -190,8 +205,10 @@
 | Normalização v2 (0.1.65) | PENDENTE | — |
 | Rádio (0.1.66) | PENDENTE | — |
 | Redesign + For You + TuneIn (0.1.67) | PENDENTE | — |
+| Podcasts Fase 0 (0.1.74) | PENDENTE | — |
+| Podcasts Fase 1 + AA (0.1.75) | PENDENTE | — |
 | Metadata/serviço | PENDENTE | — |
 
-**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade, a 0.1.63 acrescenta Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 acrescenta Lote 3 (EQ por superfície) e a normalização de streaming, a 0.1.65 a normalização v2, a 0.1.66 o Rádio (Lote 5a) e a retomada automática no Android Auto, e a 0.1.67 o redesign da rádio, o player global, o For You do Android Auto e a fiabilidade global da rádio, todos por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
+**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade, a 0.1.63 acrescenta Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 acrescenta Lote 3 (EQ por superfície) e a normalização de streaming, a 0.1.65 a normalização v2, a 0.1.66 o Rádio (Lote 5a) e a retomada automática no Android Auto, a 0.1.67 o redesign da rádio, o player global, o For You do Android Auto e a fiabilidade global da rádio, a 0.1.74 a Fase 0 dos Podcasts e a 0.1.75 a Fase 1 dos Podcasts e as correções do Android Auto, todos por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
 (ganho de álbum, limiter dinâmico, gapless, ganho medido no desktop, análise remota/streaming,
 validação de dispositivo) continuam abertas.

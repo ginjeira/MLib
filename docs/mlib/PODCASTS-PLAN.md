@@ -1,17 +1,31 @@
 # MLib — Podcasts plan
 
 **Date:** 12-12-2026
-**Status:** Phase 0 implemented in 0.1.74 (12-12-2026); Phase 1/2 pending
+**Status:** Phase 0 published in 0.1.74; Phase 1 implemented in 0.1.75; Phase 2 pending
 
-This document records the approved direction for adding Podcasts to MLib (LMGL point 13, Lote 5b), with the Phase 0 implementation status summarized below. It remains the reference for the approved decisions and later phases; a feature described here must not be described as implemented until its acceptance criteria have evidence.
+This document records the approved direction for adding Podcasts to MLib (LMGL point 13, Lote 5b), with the Phase 0 and Phase 1 implementation status summarized below. It remains the reference for the approved decisions and later phases; a feature described here must not be described as implemented until its acceptance criteria have evidence.
 
-## Implementation status (Phase 0)
+## Implementation status (Phase 0 and Phase 1)
 
-Phase 0 is implemented in 0.1.74 (12-12-2026), locally and not published:
+### Phase 0 — published in 0.1.74 (12-12-2026)
 
 - **Implemented:** RSS/Atom/iTunes feed parser with secure XML (DTD/external entities disabled, 5 MiB/500-episode caps); conditional GET (`ETag`/`Last-Modified`); additive SQLite schema 17 (`podcast_shows`/`podcast_episodes`); local-only subscriptions, show/episode storage and progress; phone Podcasts with Continue/Subscriptions/Add feed/Settings; on-demand episode playback (`isLive=false`) with seek/resume, 5 s progress persistence, 95% played, and mini/full player. HTTPS audio only, with a clear error for HTTP-only enclosures.
-- **Verification:** 897 desktop tests, 0 failures; live RSS smoke test passed (Planet Money, 355 episodes, HTTPS audio). Device/Android Auto validation pending.
-- **Residual (not in Phase 0):** iTunes discovery, Android Auto Podcasts (Música/Rádio/Podcasts 3-tab root), downloads/OPML, per-show speed, chapters/transcripts, video, sync, HTTP-only enclosures and desktop.
+- **Verification:** 897 desktop tests, 0 failures; live RSS smoke test passed (Planet Money, 355 episodes, HTTPS audio). Published in 0.1.74; device/Android Auto validation pending.
+
+### Phase 1 — implemented in 0.1.75 (12-12-2026)
+
+- **Discover:** keyless iTunes Search API on the phone (`itunes.apple.com/search`), carrying query terms only, with caching, rate limiting and “Data from Apple Podcasts” attribution; subscribing from a result resolves the public feed URL, and Add feed remains available.
+- **Android Auto:** the root now mirrors the phone's three sections as **Música/Rádio/Podcasts**; Home (“Para si”) and Library (“Biblioteca”) moved under Música, and Podcasts is the third root tab. Podcast browse exposes Continue/Subscriptions/Recent plus show → episode lists, and single episodes play on demand with `MEDIA_TYPE_PODCAST_EPISODE`.
+- **Last-kind and resume:** podcast playback records `LastMediaKind.PODCAST`; the restored music queue is only applied when the last kind was MUSIC; when the last kind was radio or podcast, `onPlaybackResumption` rebuilds the corresponding radio/podcast playback instead of restoring stale music.
+- **Verification:** 929 desktop tests, 0 failures. Published state pending: Phase 1 is implemented and tested locally in 0.1.75; device/Android Auto validation pending.
+
+### Residuals (not in Phase 1)
+
+- **Android Auto podcast queue:** playback/next is single-episode (no multi-episode podcast queue yet).
+- **Resumption progress:** a resumed podcast starts playback but the podcast progress watcher is not started.
+- **No Android Auto podcast search** in v1.
+- **iTunes:** external keyless dependency subject to Apple's ToS and rate limits.
+- **Phase 2 and device validation:** downloads/OPML/sync remain pending, as does device/Android Auto validation.
 
 ## Goals
 

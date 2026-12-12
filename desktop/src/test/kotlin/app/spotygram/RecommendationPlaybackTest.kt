@@ -105,6 +105,16 @@ class RecommendationPlaybackTest {
     }
 
     @Test
+    fun collectionPlayAllIsOrderedWithoutChangingRecommendations() {
+        val collection = autoCollectionStartMode()
+
+        assertEquals(PlaybackOrder.ORDERED, collection.first)
+        assertEquals(Player.REPEAT_MODE_OFF, collection.second)
+        // Recommendation starts stay exactly as before.
+        assertEquals(recommendationStartMode(), PlaybackMode(collection.first, collection.second))
+    }
+
+    @Test
     fun playlistNodeIsAPlayableLeafWithSafeArtwork() {
         val state =
             LibraryState(

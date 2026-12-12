@@ -59,11 +59,14 @@ class CarPlaybackPolicyTest {
     }
 
     @Test
-    fun lastKindParsesOnlyRadioAsRadio() {
+    fun lastKindParsesOnlyKnownKinds() {
         assertEquals(LastMediaKind.RADIO, LastMediaKind.from("radio"))
         assertEquals(LastMediaKind.MUSIC, LastMediaKind.from("music"))
+        assertEquals(LastMediaKind.PODCAST, LastMediaKind.from("podcast"))
+        assertEquals(LastMediaKind.PODCAST, LastMediaKind.from("  podcast  "))
         assertEquals(LastMediaKind.MUSIC, LastMediaKind.from(null))
         assertEquals(LastMediaKind.MUSIC, LastMediaKind.from("other"))
+        assertEquals(LastMediaKind.MUSIC, LastMediaKind.from(""))
     }
 
     @Test
@@ -136,6 +139,87 @@ class CarPlaybackPolicyTest {
                 station = http,
             ),
         )
+    }
+
+    @Test
+    fun onlyMusicLastKindInstallsTheRestoredQueue() {
+        assertTrue(shouldInstallRestoredMusic(LastMediaKind.MUSIC))
+        assertFalse(shouldInstallRestoredMusic(LastMediaKind.RADIO))
+        assertFalse(shouldInstallRestoredMusic(LastMediaKind.PODCAST))
+    }
+
+    @Test
+    fun podcastLastKindResumesItsEpisode() {
+        assertEquals(
+            "episode:1",
+            resumePodcastEpisodeForCar(
+                enabled = true,
+                isPlaying = false,
+                kind = LastMediaKind.PODCAST,
+                episodeId = "episode:1",
+            ),
+        )
+    }
+
+    @Test
+    fun otherLastKindDoesNotResumeAPodcast() {
+        assertNull(
+            resumePodcastEpisodeForCar(
+                enabled = true,
+                isPlaying = false,
+                kind = LastMediaKind.MUSIC,
+                episodeId = "episode:1",
+            )
+        )
+        assertNull(
+            resumePodcastEpisodeForCar(
+                enabled = true,
+                isPlaying = false,
+                kind = LastMediaKind.RADIO,
+                episodeId = "episode:1",
+            )
+        )
+    }
+
+    @Test
+    fun podcastResumeRequiresEnabledIdleAndAnEpisode() {
+        assertNull(
+            resumePodcastEpisodeForCar(
+                enabled = false,
+                isPlaying = false,
+                kind = LastMediaKind.PODCAST,
+                episodeId = "episode:1",
+            )
+        )
+        assertNull(
+            resumePodcastEpisodeForCar(
+                enabled = true,
+                isPlaying = true,
+                kind = LastMediaKind.PODCAST,
+                episodeId = "episode:1",
+            )
+        )
+        assertNull(
+            resumePodcastEpisodeForCar(
+                enabled = true,
+                isPlaying = false,
+                kind = LastMediaKind.PODCAST,
+                episodeId = null,
+            )
+        )
+        assertNull(
+            resumePodcastEpisodeForCar(
+                enabled = true,
+                isPlaying = false,
+                kind = LastMediaKind.PODCAST,
+                episodeId = "   ",
+            )
+        )
+    }
+
+    @Test
+    fun autoCollectionStartModeIsOrderedWithRepeatOff() {
+        assertEquals(PlaybackOrder.ORDERED to Player.REPEAT_MODE_OFF, autoCollectionStartMode())
     }
 
     private fun station(uuid: String, url: String = "https://stream.example/$uuid") =

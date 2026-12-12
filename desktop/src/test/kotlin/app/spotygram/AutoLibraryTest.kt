@@ -20,9 +20,14 @@ class AutoLibraryTest {
             offline = "Offline",
             recent = "Recent",
             library = "Library",
+            music = "Music",
             radio = "Radio",
+            podcasts = "Podcasts",
             radioFavorites = "Radio favorites",
             radioRecents = "Radio recents",
+            podcastContinue = "Continue",
+            podcastSubscriptions = "Subscriptions",
+            podcastRecent = "Recent episodes",
         )
 
     @After
@@ -93,13 +98,70 @@ class AutoLibraryTest {
     )
 
     @Test
-    fun rootOffersHomeLibraryAndRadio() {
-        val ids = AutoLibrary.root(labels).map { it.id }
+    fun rootOffersMusicRadioAndPodcasts() {
+        val nodes = AutoLibrary.root(labels)
         assertEquals(
-            listOf(AutoLibrary.HOME, AutoLibrary.LIBRARY, AutoLibrary.RADIO),
-            ids,
+            listOf(AutoLibrary.MUSIC, AutoLibrary.RADIO, AutoLibrary.PODCASTS),
+            nodes.map { it.id },
         )
-        assertTrue(AutoLibrary.root(labels).none { it.playable })
+        assertEquals(listOf("Music", "Radio", "Podcasts"), nodes.map { it.title })
+        assertTrue(nodes.none { it.playable })
+        assertTrue(nodes.none { it.playableCollection })
+    }
+
+    @Test
+    fun musicGroupsHomeAndLibrary() {
+        val nodes = AutoLibrary.children(AutoLibrary.MUSIC, library(), labels)
+        assertEquals(
+            listOf(AutoLibrary.HOME, AutoLibrary.LIBRARY),
+            nodes.map { it.id },
+        )
+        assertEquals(listOf("Home", "Library"), nodes.map { it.title })
+        assertTrue(nodes.none { it.playable })
+        assertTrue(nodes.none { it.playableCollection })
+    }
+
+    @Test
+    fun podcastsExposeContinueSubscriptionsAndRecentFolders() {
+        val nodes = AutoLibrary.children(AutoLibrary.PODCASTS, library(), labels)
+        assertEquals(
+            listOf(
+                AutoPodcasts.PODCAST_CONTINUE,
+                AutoPodcasts.PODCAST_SUBSCRIPTIONS,
+                AutoPodcasts.PODCAST_RECENT,
+            ),
+            nodes.map { it.id },
+        )
+        assertEquals(
+            listOf("Continue", "Subscriptions", "Recent episodes"),
+            nodes.map { it.title },
+        )
+        assertTrue(nodes.none { it.playable })
+        assertTrue(nodes.none { it.playableCollection })
+    }
+
+    @Test
+    fun itemResolvesMusicAndPodcastFolders() {
+        val state = library()
+        assertEquals(AutoLibrary.MUSIC, AutoLibrary.item(AutoLibrary.MUSIC, state, labels)?.id)
+        assertEquals("Music", AutoLibrary.item(AutoLibrary.MUSIC, state, labels)?.title)
+        assertEquals(
+            AutoLibrary.PODCASTS,
+            AutoLibrary.item(AutoLibrary.PODCASTS, state, labels)?.id,
+        )
+        assertEquals("Podcasts", AutoLibrary.item(AutoLibrary.PODCASTS, state, labels)?.title)
+        assertEquals(
+            AutoPodcasts.PODCAST_CONTINUE,
+            AutoLibrary.item(AutoPodcasts.PODCAST_CONTINUE, state, labels)?.id,
+        )
+        assertEquals(
+            AutoPodcasts.PODCAST_SUBSCRIPTIONS,
+            AutoLibrary.item(AutoPodcasts.PODCAST_SUBSCRIPTIONS, state, labels)?.id,
+        )
+        assertEquals(
+            AutoPodcasts.PODCAST_RECENT,
+            AutoLibrary.item(AutoPodcasts.PODCAST_RECENT, state, labels)?.id,
+        )
     }
 
     @Test
@@ -279,7 +341,7 @@ class AutoLibraryTest {
             AutoLibrary.item(AutoLibrary.SUGGESTED, library(), labels)?.id,
         )
         assertEquals(
-            listOf(AutoLibrary.HOME, AutoLibrary.LIBRARY, AutoLibrary.RADIO),
+            listOf(AutoLibrary.MUSIC, AutoLibrary.RADIO, AutoLibrary.PODCASTS),
             AutoLibrary.root(labels).map { it.id },
         )
         assertTrue(AutoLibrary.children(AutoLibrary.SUGGESTED, library(), labels).isEmpty())
@@ -568,6 +630,70 @@ class AutoLibraryTest {
         assertEquals(
             listOf("track:2", "track:3"),
             AutoLibrary.children("artist:alpha", state, labels).map { it.id },
+        )
+    }
+
+    @Test
+    fun emptyAndAllUnavailablePlaylistsAreNotPlayable() {
+        val state =
+            library(
+                tracks = listOf(track("dead", available = false)),
+                playlists =
+                    listOf(
+                        Playlist(id = 7, name = "Empty", tracks = emptyList()),
+                        Playlist(id = 8, name = "Dead", tracks = listOf("dead")),
+                    ),
+            )
+        val empty = AutoLibrary.children(AutoLibrary.PLAYLISTS, state, labels)[0]
+        val dead = AutoLibrary.children(AutoLibrary.PLAYLISTS, state, labels)[1]
+        assertFalse(empty.playableCollection)
+        assertFalse(dead.playableCollection)
+        assertFalse(empty.isPlayableNode())
+        assertFalse(dead.isPlayableNode())
+        assertTrue(AutoLibrary.children("playlist:7", state, labels).isEmpty())
+        assertTrue(AutoLibrary.children("playlist:8", state, labels).isEmpty())
+        assertFalse(AutoLibrary.item("playlist:7", state, labels)!!.isPlayableNode())
+        assertFalse(AutoLibrary.item("playlist:8", state, labels)!!.isPlayableNode())
+    }
+
+    @Test
+    fun unavailablePlaylistMemberFallsBackToPlayableDuplicateAlias() {
+        val dead =
+            track("dead", title = "One More Time", artist = "Daft Punk", available = false)
+        val alias =
+            track("alias", title = "One More Time", artist = "Daft Punk", available = true)
+        val state =
+            library(
+                tracks = listOf(dead, alias),
+                playlists =
+                    listOf(
+                        Playlist(id = 7, name = "Road trip", tracks = listOf("dead"))
+                    ),
+            )
+        val node = AutoLibrary.children(AutoLibrary.PLAYLISTS, state, labels).single()
+        assertTrue(node.playableCollection)
+        assertEquals(
+            listOf("track:alias"),
+            AutoLibrary.children("playlist:7", state, labels).map { it.id },
+        )
+        assertEquals(
+            listOf("alias"),
+            AutoRecommendations.playlistTracks("rec:playlist:7", state).map { it.id },
+        )
+    }
+
+    @Test
+    fun normalPlayablePlaylistStaysPlayable() {
+        val state =
+            library(
+                tracks = listOf(track("1"), track("2")),
+                playlists = listOf(Playlist(id = 7, name = "Road trip", tracks = listOf("2", "1"))),
+            )
+        val node = AutoLibrary.children(AutoLibrary.PLAYLISTS, state, labels).single()
+        assertTrue(node.playableCollection)
+        assertEquals(
+            listOf("track:2", "track:1"),
+            AutoLibrary.children("playlist:7", state, labels).map { it.id },
         )
     }
 

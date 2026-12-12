@@ -17,6 +17,7 @@ import org.json.JSONObject
 private const val MAX_IMPORT_BYTES = 1L * 1024 * 1024 * 1024
 private const val LAST_MEDIA_KIND_KEY = "last_media_kind"
 private const val LAST_RADIO_UUID_KEY = "last_radio_uuid"
+private const val LAST_PODCAST_EPISODE_KEY = "last_podcast_episode"
 private const val PODCAST_PROGRESS_INTERVAL_MS = 5_000L
 private const val PODCAST_TRANSITION_GRACE_STEPS = 4
 private const val PODCAST_TRANSITION_GRACE_STEP_MS = 500L
@@ -168,6 +169,7 @@ class SpotygramApp(val platform: Platform) {
     val podcasts by lazy {
         PodcastRepository(scope, library.podcastStore, PodcastFeedClient())
     }
+    val podcastSearch by lazy { PodcastSearchClient() }
     val recommendationEngine by lazy {
         RecommendationEngine(
             listOf(
@@ -417,16 +419,60 @@ class SpotygramApp(val platform: Platform) {
             .apply()
     }
 
+    /** Records a successfully started podcast episode as the last playback. */
+    fun recordLastPodcast(episodeId: String) {
+        val id = episodeId.trim()
+        if (id.isEmpty()) return
+        prefs
+            .edit()
+            .putString(LAST_MEDIA_KIND_KEY, LastMediaKind.PODCAST.key)
+            .putString(LAST_PODCAST_EPISODE_KEY, id)
+            .apply()
+    }
+
+    fun lastMediaKind(): LastMediaKind =
+        LastMediaKind.from(prefs.getString(LAST_MEDIA_KIND_KEY, null))
+
+    fun lastRadioUuid(): String? =
+        prefs.getString(LAST_RADIO_UUID_KEY, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun lastPodcastEpisodeId(): String? =
+        prefs.getString(LAST_PODCAST_EPISODE_KEY, null)?.trim()?.takeIf { it.isNotEmpty() }
+
     /**
      * Car auto-resume honours the last playback kind: a stored radio station restarts as a
-     * stream, otherwise the restored music queue resumes. A missing station, an HTTP-only
-     * snapshot that cannot be resolved, or a failed stream start also falls back to music.
+     * stream, a stored podcast episode resumes as an external audio stream, otherwise the
+     * restored music queue resumes. A missing station/episode, an HTTP-only snapshot that
+     * cannot be resolved, or a failed start also falls back to music.
      * The setting stays off by default.
      */
     fun resumeLastForCar() {
         val enabled = androidAutoAutoplay.value
         if (!enabled) return
         val kind = LastMediaKind.from(prefs.getString(LAST_MEDIA_KIND_KEY, null))
+        val episodeId =
+            resumePodcastEpisodeForCar(
+                enabled = enabled,
+                isPlaying = player?.isPlaying == true,
+                kind = kind,
+                episodeId = lastPodcastEpisodeId(),
+            )
+        if (episodeId != null) {
+            // Resolve the show/episode off the main thread, then start via the marshaling entry
+            // point. A missing episode or a rejected HTTP-only stream falls back to music.
+            scope.launch {
+                val resolved =
+                    withContext(Dispatchers.IO) {
+                        val episode = podcasts.episodeById(episodeId)
+                        val show = episode?.let { podcasts.show(it.showId) }
+                        if (episode != null && show != null) show to episode else null
+                    }
+                val started =
+                    resolved != null && playPodcastEpisode(resolved.first, resolved.second)
+                if (!started) playback?.resumeForCar()
+            }
+            return
+        }
         val station =
             resumeStationForCar(
                 enabled = enabled,
@@ -501,6 +547,7 @@ class SpotygramApp(val platform: Platform) {
                 )
             if (started) {
                 if (startPositionMs > 0) player?.seekTo(startPositionMs)
+                recordLastPodcast(episode.id)
                 startPodcastProgressWatcher(episode)
                 true
             } else {

@@ -37,7 +37,25 @@ enum class AutoMediaKind {
     ALBUM,
     ARTIST,
     RADIO,
+    PODCAST_EPISODE,
+    PODCAST_SHOW,
     FOLDER,
+}
+
+/**
+ * Resolves a playlist's stored members to playable tracks. A member that is missing or cannot
+ * play falls back to a playable duplicate alias. Duplicates are collapsed by track id while the
+ * playlist's stored order is preserved.
+ */
+internal fun LibraryState.playablePlaylistTracks(playlist: Playlist): List<Track> {
+    val seen = HashSet<String>()
+    return playlist.tracks.mapNotNull { id ->
+        val track = byId[id]
+        val resolved =
+            track?.takeIf { it.local || it.available }
+                ?: duplicates.aliases(id).firstOrNull { it.local || it.available }
+        resolved?.takeIf { seen.add(it.id) }
+    }
 }
 
 /** A collection node is both browsable and playable as a whole. */
@@ -50,6 +68,8 @@ fun AutoNode.mediaKind(): AutoMediaKind =
         id.startsWith(AutoLibrary.ALBUM_PREFIX) -> AutoMediaKind.ALBUM
         id.startsWith(AutoLibrary.ARTIST_PREFIX) -> AutoMediaKind.ARTIST
         id.startsWith(AutoLibrary.RADIO_PREFIX) -> AutoMediaKind.RADIO
+        AutoPodcasts.isPodcastEpisode(id) -> AutoMediaKind.PODCAST_EPISODE
+        AutoPodcasts.isPodcastShow(id) -> AutoMediaKind.PODCAST_SHOW
         else -> AutoMediaKind.FOLDER
     }
 
@@ -59,10 +79,12 @@ fun AutoNode.mediaKind(): AutoMediaKind =
  */
 object AutoLibrary {
     const val ROOT = "mlib:root"
+    const val MUSIC = "mlib:music"
     const val HOME = "mlib:home"
     const val SUGGESTED = "mlib:suggested"
     const val LIBRARY = "mlib:library"
     const val RADIO = "mlib:radio"
+    const val PODCASTS = AutoPodcasts.PODCASTS
     const val RADIO_FAVORITES = "mlib:radio_favorites"
     const val RADIO_RECENTS = "mlib:radio_recents"
     const val ALL_TRACKS = "mlib:tracks"
@@ -124,17 +146,22 @@ object AutoLibrary {
         val offline: String,
         val recent: String,
         val library: String = "",
+        val music: String = "",
         val radio: String = "",
+        val podcasts: String = "",
         val radioFavorites: String = "",
         val radioRecents: String = "",
+        val podcastContinue: String = "",
+        val podcastSubscriptions: String = "",
+        val podcastRecent: String = "",
         val suggested: String = "For you",
     )
 
     fun root(labels: Labels): List<AutoNode> =
         listOf(
-            folder(HOME, labels.home),
-            folder(LIBRARY, labels.library),
+            folder(MUSIC, labels.music),
             folder(RADIO, labels.radio),
+            folder(PODCASTS, labels.podcasts),
         )
 
     fun children(
@@ -146,6 +173,17 @@ object AutoLibrary {
     ): List<AutoNode> =
         when (parentId) {
             ROOT -> root(labels)
+            MUSIC ->
+                listOf(
+                    folder(HOME, labels.home),
+                    folder(LIBRARY, labels.library),
+                )
+            PODCASTS ->
+                listOf(
+                    folder(AutoPodcasts.PODCAST_CONTINUE, labels.podcastContinue),
+                    folder(AutoPodcasts.PODCAST_SUBSCRIPTIONS, labels.podcastSubscriptions),
+                    folder(AutoPodcasts.PODCAST_RECENT, labels.podcastRecent),
+                )
             HOME ->
                 listOf(
                     folder(SUGGESTED, labels.suggested),
@@ -201,10 +239,18 @@ object AutoLibrary {
     ): AutoNode? =
         when {
             id == ROOT -> folder(ROOT, labels.home)
+            id == MUSIC -> folder(MUSIC, labels.music)
             id == HOME -> folder(HOME, labels.home)
             id == SUGGESTED -> folder(SUGGESTED, labels.suggested)
             id == LIBRARY -> folder(LIBRARY, labels.library)
             id == RADIO -> folder(RADIO, labels.radio)
+            id == PODCASTS -> folder(PODCASTS, labels.podcasts)
+            id == AutoPodcasts.PODCAST_CONTINUE ->
+                folder(AutoPodcasts.PODCAST_CONTINUE, labels.podcastContinue)
+            id == AutoPodcasts.PODCAST_SUBSCRIPTIONS ->
+                folder(AutoPodcasts.PODCAST_SUBSCRIPTIONS, labels.podcastSubscriptions)
+            id == AutoPodcasts.PODCAST_RECENT ->
+                folder(AutoPodcasts.PODCAST_RECENT, labels.podcastRecent)
             id == RADIO_FAVORITES -> folder(RADIO_FAVORITES, labels.radioFavorites)
             id == RADIO_RECENTS -> folder(RADIO_RECENTS, labels.radioRecents)
             id == ALL_TRACKS -> collection(ALL_TRACKS, labels.allTracks)
@@ -258,8 +304,7 @@ object AutoLibrary {
             parentId.startsWith(PLAYLIST_PREFIX) -> {
                 val playlistId = parentId.removePrefix(PLAYLIST_PREFIX).toLongOrNull()
                 val playlist = library.playlists.firstOrNull { it.id == playlistId }
-                playlist?.tracks.orEmpty().mapNotNull(library.byId::get)
-                    .playable().map(::trackNode)
+                playlist?.let { library.playablePlaylistTracks(it) }.orEmpty().map(::trackNode)
             }
             parentId.startsWith(ARTIST_PREFIX) -> {
                 val artist = parentId.removePrefix(ARTIST_PREFIX)
@@ -316,10 +361,11 @@ object AutoLibrary {
     }
 
     private fun playlistNode(playlist: Playlist, library: LibraryState): AutoNode {
+        val playableTracks = library.playablePlaylistTracks(playlist)
         val artwork =
             collectionArtwork(
                 playlist.coverUrl,
-                playlist.tracks.mapNotNull(library.byId::get),
+                playableTracks,
             )
         val fallback =
             if (artwork.first.isBlank() && artwork.second == null) {
@@ -332,7 +378,7 @@ object AutoLibrary {
             title = playlist.name,
             artworkUrl = fallback.first,
             artworkData = fallback.second,
-            playableCollection = true,
+            playableCollection = playableTracks.isNotEmpty(),
         )
     }
 

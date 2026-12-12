@@ -78,10 +78,7 @@ object AutoRecommendations {
         }
 
     private fun playableTracks(mediaId: String, library: LibraryState): List<Track> =
-        playlist(mediaId, library)
-            ?.tracks.orEmpty()
-            .mapNotNull(library.byId::get)
-            .filter { it.local || it.available }
+        playlist(mediaId, library)?.let { library.playablePlaylistTracks(it) }.orEmpty()
 
     /**
      * Recommendation artwork is limited to HTTPS/data. A blank playlist cover falls back to

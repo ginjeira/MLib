@@ -208,6 +208,9 @@ class PodcastRepository(
 
     fun episode(id: String): PodcastEpisode? = synchronized(indexLock) { index[id] }
 
+    suspend fun episodeById(id: String): PodcastEpisode? =
+        withContext(Dispatchers.IO) { store.episode(id) }
+
     fun show(id: String): PodcastShow? = _shows.value.firstOrNull { it.id == id }
 
     fun reload() {

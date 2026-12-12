@@ -457,8 +457,9 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     cursor = restored.cursor
                     if (restored.mode.order != mode.order) resetOrder(current)
                     // An active radio stream owns the engine; keep the restored queue in memory
-                    // without replacing the stream. An explicit music start exits external mode.
-                    if (!exo.isExternalMode()) {
+                    // without replacing the stream. A radio last-kind also keeps the saved queue
+                    // in memory only, so Android Auto never installs/auto-resumes the wrong item.
+                    if (!exo.isExternalMode() && shouldInstallRestoredMusic(app.lastMediaKind())) {
                         if (app.musicCache.state.value.clearing) {
                             cleanupPosition = restored.position
                         } else {

@@ -55,6 +55,44 @@ internal fun radioNativeMediaItem(
     return builder.build()
 }
 
+/**
+ * Builds the native MediaItem for a podcast episode. The audio URI is an external HTTPS stream,
+ * but the media id stays in the `podcast:episode:*` namespace so the service can recognize it
+ * before Media3 resolves any URI. Podcasts are never live, so no LiveConfiguration is attached.
+ */
+@UnstableApi
+internal fun podcastNativeMediaItem(episode: PodcastEpisode, show: PodcastShow?): MediaItem {
+    val streamUri = Uri.parse(episode.audioUrl)
+    val showTitle = show?.title?.trim()?.takeIf { it.isNotEmpty() }
+    val artwork = podcastArtwork(episode.imageUrl.ifBlank { show?.imageUrl.orEmpty() })
+    val metadata =
+        MediaMetadata.Builder()
+            .setTitle(episode.title.trim())
+            .setIsPlayable(true)
+            .setIsBrowsable(false)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
+    showTitle?.let {
+        metadata.setArtist(it)
+        metadata.setAlbumTitle(it)
+    }
+    safeExternalArtworkUri(artwork)?.let(metadata::setArtworkUri)
+    val builder =
+        MediaItem.Builder()
+            .setMediaId(podcastMediaId(episode.id))
+            .setUri(streamUri)
+            .setMediaMetadata(metadata.build())
+            .setRequestMetadata(
+                MediaItem.RequestMetadata.Builder().setMediaUri(streamUri).build()
+            )
+    val safeMime =
+        episode.mimeType.trim().takeIf {
+            it.startsWith("audio/", ignoreCase = true) ||
+                it.startsWith("application/", ignoreCase = true)
+        }
+    externalStreamMimeType(episode.audioUrl, safeMime)?.let(builder::setMimeType)
+    return builder.build()
+}
+
 /** Normalizes a controller-supplied external item without losing its live hint. */
 @UnstableApi
 internal fun MediaItem.asExternalStreamItem(): MediaItem {
