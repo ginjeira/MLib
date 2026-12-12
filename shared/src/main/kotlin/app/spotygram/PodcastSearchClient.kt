@@ -21,7 +21,7 @@ private const val PODCAST_TOP_CHART_ENDPOINT = "https://rss.marketingtools.apple
 private const val PODCAST_LOOKUP_ENDPOINT = "https://itunes.apple.com/lookup"
 private const val PODCAST_SEARCH_LIMIT = 25
 private const val PODCAST_TOP_CACHE_TTL_MILLIS = 30 * 60 * 1000L
-private const val PODCAST_TOP_FALLBACK_COUNTRY = "US"
+private const val PODCAST_TOP_FALLBACK_TERM = "podcast"
 private const val PODCAST_SEARCH_MAX_BYTES = 1 * 1024 * 1024
 private const val PODCAST_SEARCH_CONNECT_TIMEOUT_MILLIS = 10_000
 private const val PODCAST_SEARCH_READ_TIMEOUT_MILLIS = 15_000
@@ -31,13 +31,15 @@ private const val HTTP_PAYLOAD_TOO_LARGE = 413
 
 /**
  * Maps an app locale to the two-letter storefront used by Apple's podcast charts and search.
- * A valid locale country wins, otherwise Portuguese defaults to Portugal and everything else to
- * the United States.
+ * Portuguese locales always default to Portugal because the app ships a PT-PT UI; other languages
+ * use a valid locale country when present and otherwise fall back to the United States. The region
+ * chips can still select other storefronts such as BR or GB explicitly.
  */
 internal fun podcastRegionCode(locale: Locale): String {
+    if (locale.language.equals("pt", ignoreCase = true)) return "PT"
     val country = locale.country.uppercase(Locale.ROOT)
     if (country.length == 2 && country.all { char -> char in 'A'..'Z' }) return country
-    return if (locale.language.equals("pt", ignoreCase = true)) "PT" else "US"
+    return "US"
 }
 
 data class PodcastSearchResult(
@@ -127,10 +129,11 @@ class PodcastSearchClient(
     /**
      * Loads Apple's public top podcast chart for [countryCode], then resolves feed URLs with the
      * iTunes lookup API. The chart has no feeds, so both requests share one rate-spaced operation.
-     * When the requested country fails or has no chart entries, the US chart is tried instead so
-     * Discover never ends up empty for unsupported regions. Results keep chart order, are capped at
-     * [PODCAST_SEARCH_LIMIT], and successful results are cached for [topCacheTtlMillis]. Failures are
-     * not cached, so a later call can try again. No failure escapes as an exception.
+     * When the requested country's chart fails or has no entries, a same-country iTunes Search
+     * fallback (`term=podcast`) supplies discovery instead; another country's chart is never
+     * requested. Results keep chart order, are capped at [PODCAST_SEARCH_LIMIT], and successful
+     * results are cached under `top:<country>` for [topCacheTtlMillis]. Failures are not cached, so
+     * a later call can try again. No failure escapes as an exception.
      */
     suspend fun top(countryCode: String? = null): PodcastSearchOutcome {
         val country = topCountry(countryCode)
@@ -142,36 +145,34 @@ class PodcastSearchClient(
                 if (lastRequestAtMillis == Long.MIN_VALUE) 0L
                 else minIntervalMillis - (now - lastRequestAtMillis)
             if (wait > 0) sleep(wait)
-            val outcome = requestTop(country)
+            val chartOutcome = requestTop(country)
             lastRequestAtMillis = maxOf(nowMillis(), lastRequestAtMillis)
-            val useFallback = country != PODCAST_TOP_FALLBACK_COUNTRY && outcome.needsTopFallback()
-            val resolved =
-                if (useFallback) requestTop(PODCAST_TOP_FALLBACK_COUNTRY) else outcome
+            val finalOutcome = resolveTopOutcome(chartOutcome, country)
             lastRequestAtMillis = maxOf(nowMillis(), lastRequestAtMillis)
-            val finalOutcome =
-                when {
-                    resolved is PodcastSearchOutcome.Success -> resolved
-                    outcome is PodcastSearchOutcome.Failure -> outcome
-                    else -> resolved
-                }
             if (finalOutcome is PodcastSearchOutcome.Success) {
                 store(key, finalOutcome, lastRequestAtMillis, topCacheTtlMillis)
-                if (useFallback) {
-                    store(
-                        "top:$PODCAST_TOP_FALLBACK_COUNTRY",
-                        finalOutcome,
-                        lastRequestAtMillis,
-                        topCacheTtlMillis,
-                    )
-                }
             }
             finalOutcome
         }
     }
 
-    private fun PodcastSearchOutcome.needsTopFallback(): Boolean =
-        this is PodcastSearchOutcome.Failure ||
-            (this is PodcastSearchOutcome.Success && results.isEmpty())
+    private suspend fun resolveTopOutcome(
+        chartOutcome: PodcastSearchOutcome,
+        country: String,
+    ): PodcastSearchOutcome {
+        if (chartOutcome is PodcastSearchOutcome.Success && chartOutcome.results.isNotEmpty()) {
+            return chartOutcome
+        }
+        val searchOutcome = request(PODCAST_TOP_FALLBACK_TERM, country)
+        if (searchOutcome is PodcastSearchOutcome.Success && searchOutcome.results.isNotEmpty()) {
+            return searchOutcome
+        }
+        return when {
+            chartOutcome is PodcastSearchOutcome.Failure -> chartOutcome
+            searchOutcome is PodcastSearchOutcome.Failure -> searchOutcome
+            else -> PodcastSearchOutcome.Failure("no podcasts found for $country")
+        }
+    }
 
     private suspend fun requestTop(country: String): PodcastSearchOutcome =
         withContext(Dispatchers.IO) {

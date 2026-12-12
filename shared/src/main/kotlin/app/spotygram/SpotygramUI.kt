@@ -31,7 +31,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -75,43 +74,70 @@ private fun SectionSwitcherMenu(
     onSelect: (Int) -> Unit,
     onSettings: () -> Unit,
 ) {
-    DropdownMenu(
-        expanded = expanded,
+    if (!expanded) return
+    Popup(
+        popupPositionProvider = SectionSwitcherPositionProvider,
         onDismissRequest = onDismiss,
-        offset = DpOffset(0.dp, -220.dp),
         properties = PopupProperties(focusable = true),
     ) {
-        DropdownMenuItem(
-            text = { Text(sectionLabel(SECTION_MUSIC)) },
-            leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null) },
-            trailingIcon = {
-                if (section == SECTION_MUSIC) Icon(Icons.Rounded.Check, contentDescription = null)
-            },
-            onClick = { onSelect(SECTION_MUSIC) },
-        )
-        DropdownMenuItem(
-            text = { Text(sectionLabel(SECTION_RADIO)) },
-            leadingIcon = { Icon(Icons.Rounded.Radio, contentDescription = null) },
-            trailingIcon = {
-                if (section == SECTION_RADIO) Icon(Icons.Rounded.Check, contentDescription = null)
-            },
-            onClick = { onSelect(SECTION_RADIO) },
-        )
-        DropdownMenuItem(
-            text = { Text(sectionLabel(SECTION_PODCASTS)) },
-            leadingIcon = { Icon(Icons.Rounded.Headphones, contentDescription = null) },
-            trailingIcon = {
-                if (section == SECTION_PODCASTS)
-                    Icon(Icons.Rounded.Check, contentDescription = null)
-            },
-            onClick = { onSelect(SECTION_PODCASTS) },
-        )
-        HorizontalDivider()
-        DropdownMenuItem(
-            text = { Text(tr(R.string.settings)) },
-            leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-            onClick = onSettings,
-        )
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            tonalElevation = 3.dp,
+            shadowElevation = 8.dp,
+        ) {
+            Column(Modifier.widthIn(min = 200.dp, max = 280.dp)) {
+                DropdownMenuItem(
+                    text = { Text(sectionLabel(SECTION_MUSIC)) },
+                    leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null) },
+                    trailingIcon = {
+                        if (section == SECTION_MUSIC)
+                            Icon(Icons.Rounded.Check, contentDescription = null)
+                    },
+                    onClick = { onSelect(SECTION_MUSIC) },
+                )
+                DropdownMenuItem(
+                    text = { Text(sectionLabel(SECTION_RADIO)) },
+                    leadingIcon = { Icon(Icons.Rounded.Radio, contentDescription = null) },
+                    trailingIcon = {
+                        if (section == SECTION_RADIO)
+                            Icon(Icons.Rounded.Check, contentDescription = null)
+                    },
+                    onClick = { onSelect(SECTION_RADIO) },
+                )
+                DropdownMenuItem(
+                    text = { Text(sectionLabel(SECTION_PODCASTS)) },
+                    leadingIcon = { Icon(Icons.Rounded.Headphones, contentDescription = null) },
+                    trailingIcon = {
+                        if (section == SECTION_PODCASTS)
+                            Icon(Icons.Rounded.Check, contentDescription = null)
+                    },
+                    onClick = { onSelect(SECTION_PODCASTS) },
+                )
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text(tr(R.string.settings)) },
+                    leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                    onClick = onSettings,
+                )
+            }
+        }
+    }
+}
+
+private object SectionSwitcherPositionProvider : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val x =
+            (anchorBounds.right - popupContentSize.width)
+                .coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width))
+        val y =
+            (anchorBounds.top - popupContentSize.height)
+                .coerceIn(0, maxOf(0, windowSize.height - popupContentSize.height))
+        return IntOffset(x, y)
     }
 }
 

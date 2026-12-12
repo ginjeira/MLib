@@ -80,7 +80,10 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
     var messageError by remember { mutableStateOf(false) }
     var confirmRemoveId by remember { mutableStateOf<String?>(null) }
     var regionCode by rememberSaveable {
-        mutableStateOf(podcastRegionCode(app.platform.locale))
+        mutableStateOf(
+            app.prefs.getString("podcast_region", null)?.takeIf { it in setOf("PT", "BR", "US", "GB") }
+                ?: podcastRegionCode(app.platform.locale)
+        )
     }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchRequestId by remember { mutableStateOf(0) }
@@ -248,6 +251,7 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
     fun selectRegion(code: String) {
         if (regionCode == code) return
         regionCode = code
+        app.prefs.edit().putString("podcast_region", code).apply()
         searchResults = emptyList()
         searchPerformed = false
         searchError = null

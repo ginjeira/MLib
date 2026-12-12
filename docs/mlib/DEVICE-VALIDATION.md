@@ -1,9 +1,9 @@
-# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.78)
+# MLib — validação em dispositivo e Android Auto (0.1.60 → 0.1.79)
 
 **Data:** 12-12-2026
-**Versão:** **0.1.78** (versionCode 1078), em preparação; a última publicada foi a 0.1.67 (versionCode 1067), em 11-12-2026 (run 48832132666). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, a 0.1.65 a da normalização v2 completa (tags por formato, ganho de álbum/tag e medido, modo álbum, rampa, limiter e Fase 4 CTA-2075/Android 15), a 0.1.66 a do Rádio (Lote 5a) e retomada automática no Android Auto, a 0.1.67 a do redesign da rádio, player global, For You do Android Auto e fiabilidade global da rádio, a 0.1.74 a checklist da Fase 0 dos Podcasts, a 0.1.75 a da Fase 1 dos Podcasts + correções do Android Auto e a 0.1.76 o complemento da Fase 1 (Discover com Top/categorias e watcher no AA; 938 testes desktop, 0 falhas), e a 0.1.77 o fallback do Discover para os EUA com Retry (942 testes desktop, 0 falhas), e a 0.1.78 a navegação one-handed (menu de secção na barra inferior) e a região do Discover por idioma/locale com chips PT/BR/US/GB (948 testes desktop, 0 falhas). A 0.1.65 foi publicada em 11-12-2026 (run 48776234502); a 0.1.66 foi publicada em 11-12-2026 (run 48799760201); a 0.1.67 foi publicada em 11-12-2026 (run 48832132666).
+**Versão:** **0.1.79** (versionCode 1079), em preparação; a última publicada foi a 0.1.67 (versionCode 1067), em 11-12-2026 (run 48832132666). A checklist de loudness abaixo é a da 0.1.60 e continua válida; a 0.1.62 acrescenta a checklist do latch de crossfade, a 0.1.63 a de Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 a de Lote 3 (EQ por superfície) e normalização de streaming, a 0.1.65 a da normalização v2 completa (tags por formato, ganho de álbum/tag e medido, modo álbum, rampa, limiter e Fase 4 CTA-2075/Android 15), a 0.1.66 a do Rádio (Lote 5a) e retomada automática no Android Auto, a 0.1.67 a do redesign da rádio, player global, For You do Android Auto e fiabilidade global da rádio, a 0.1.74 a checklist da Fase 0 dos Podcasts, a 0.1.75 a da Fase 1 dos Podcasts + correções do Android Auto e a 0.1.76 o complemento da Fase 1 (Discover com Top/categorias e watcher no AA; 938 testes desktop, 0 falhas), e a 0.1.77 o fallback do Discover para os EUA com Retry (942 testes desktop, 0 falhas), e a 0.1.78 a navegação one-handed (menu de secção na barra inferior) e a região do Discover por idioma/locale com chips PT/BR/US/GB (948 testes desktop, 0 falhas), e a 0.1.79 a ancoragem do menu de secção diretamente acima do 4.º botão e o fallback PT no mesmo país, sem EUA não solicitado (949 testes desktop, 0 falhas). A 0.1.65 foi publicada em 11-12-2026 (run 48776234502); a 0.1.66 foi publicada em 11-12-2026 (run 48799760201); a 0.1.67 foi publicada em 11-12-2026 (run 48832132666).
 **Âmbito:** checklist de aceitação manual em dispositivo Android e Android Auto/DHU para a normalização de loudness medida (P1), o crossfade, os duplicados, o equalizador personalizado/por superfície e a normalização de streaming, e as regressões de metadata/serviço.
-**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (948 testes de desktop, 0 falhas, mais os testes de servidor), mas não substitui saída de áudio física nem uma head-unit.
+**Estado global:** **PENDENTE / NÃO VALIDADO.** A CI de baseline corre (949 testes de desktop, 0 falhas, mais os testes de servidor), mas não substitui saída de áudio física nem uma head-unit.
 
 > Owner report (10-12-2026, 0.1.62): Android Auto opens and crossfade works; normalization still to evaluate.
 
@@ -208,6 +208,13 @@
 - [ ] **[0.1.78] Discover — com a app em português, abre na região Portugal; os chips PT/BR/US/GB mudam o Top e as pesquisas por categoria para a loja do país selecionado.**
 - [ ] **[0.1.78] Discover — “Portugal” deixa de ser apenas um termo de pesquisa por texto e o fallback/retry do top regional continua a funcionar.**
 
+## Menu de secção ancorado e fallback PT (0.1.79)
+
+- [ ] **[0.1.79] O menu de secção abre diretamente acima do 4.º botão (fundo no topo do botão, alinhado à direita), não a meio do ecrã.**
+- [ ] **[0.1.79] Discover em português — com o top PT em falha/vazio, o fallback mostra resultados da loja PT e não destaques dos EUA; os EUA só aparecem quando o chip US é explicitamente selecionado.**
+- [ ] **[0.1.79] O fallback PT não enche a lista com resultados dos EUA nem guarda um fallback dos EUA em cache; os chips PT/BR/US/GB continuam a funcionar.**
+- [ ] **[0.1.79] A região selecionada (por exemplo BR) mantém-se depois de reiniciar a app; sem escolha explícita, a app em português abre em Portugal.**
+
 ## 12. Resultado
 
 | Área | Estado | Evidência / notas |
@@ -234,8 +241,9 @@
 | Podcasts Fase 1 complemento (0.1.76) | PENDENTE | — |
 | Podcasts hotfix Discover fallback/Retry (0.1.77) | PENDENTE | — |
 | Navegação one-handed + região Discover (0.1.78) | PENDENTE | — |
+| Menu ancorado + fallback PT (0.1.79) | PENDENTE | — |
 | Metadata/serviço | PENDENTE | — |
 
-**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade, a 0.1.63 acrescenta Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 acrescenta Lote 3 (EQ por superfície) e a normalização de streaming, a 0.1.65 a normalização v2, a 0.1.66 o Rádio (Lote 5a) e a retomada automática no Android Auto, a 0.1.67 o redesign da rádio, o player global, o For You do Android Auto e a fiabilidade global da rádio, a 0.1.74 a Fase 0 dos Podcasts e a 0.1.75 a Fase 1 dos Podcasts e as correções do Android Auto, e a 0.1.76 o complemento da Fase 1 (Discover com Top/categorias e watcher no AA), e a 0.1.77 o fallback do Discover para os EUA com Retry, e a 0.1.78 a navegação one-handed e a região do Discover por idioma/locale, todos por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
+**Conclusão:** nenhuma área foi validada em dispositivo; a 0.1.62 acrescenta a correção do latch de agendamento/ganho do crossfade, a 0.1.63 acrescenta Lote 1+2 (duplicados e EQ personalizado), a 0.1.64 acrescenta Lote 3 (EQ por superfície) e a normalização de streaming, a 0.1.65 a normalização v2, a 0.1.66 o Rádio (Lote 5a) e a retomada automática no Android Auto, a 0.1.67 o redesign da rádio, o player global, o For You do Android Auto e a fiabilidade global da rádio, a 0.1.74 a Fase 0 dos Podcasts e a 0.1.75 a Fase 1 dos Podcasts e as correções do Android Auto, e a 0.1.76 o complemento da Fase 1 (Discover com Top/categorias e watcher no AA), e a 0.1.77 o fallback do Discover para os EUA com Retry, e a 0.1.78 a navegação one-handed e a região do Discover por idioma/locale, e a 0.1.79 a ancoragem do menu de secção acima do 4.º botão e o fallback PT no mesmo país sem EUA não solicitado, todos por validar em dispositivo/Android Auto/DHU. As limitações de âmbito
 (ganho de álbum, limiter dinâmico, gapless, ganho medido no desktop, análise remota/streaming,
 validação de dispositivo) continuam abertas.

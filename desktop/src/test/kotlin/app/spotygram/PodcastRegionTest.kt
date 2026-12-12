@@ -11,8 +11,10 @@ class PodcastRegionTest {
     }
 
     @Test
-    fun portugueseBrazilUsesBr() {
-        assertEquals("BR", podcastRegionCode(Locale.forLanguageTag("pt-BR")))
+    fun portugueseBrazilDefaultsToPt() {
+        // The app ships a PT-PT UI, so any Portuguese locale defaults to Portugal. Brazil remains
+        // selectable through the Discover region chips.
+        assertEquals("PT", podcastRegionCode(Locale.forLanguageTag("pt-BR")))
     }
 
     @Test
