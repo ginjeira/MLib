@@ -929,7 +929,7 @@ private fun RadioStationRow(
                 IconButton(onClick = onPlay, enabled = playEnabled) {
                     Icon(
                         Icons.Rounded.PlayArrow,
-                        tr(R.string.radio_station_actions),
+                        tr(R.string.radio_play_station, station.name),
                         tint =
                             if (playEnabled) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),

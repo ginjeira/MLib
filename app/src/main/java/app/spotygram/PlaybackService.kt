@@ -4,7 +4,6 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import android.os.Process
-import androidx.media3.common.C
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Metadata
 import androidx.media3.common.Player
@@ -396,9 +395,18 @@ class PlaybackService : MediaLibraryService() {
                     return future
                 }
                 if (kind != LastMediaKind.RADIO) {
+                    // Only the music path is left here. Return the player's real queue so the
+                    // controller can resume it; an empty list would be applied and stop
+                    // playback, so report a failed future instead.
+                    val currentPlayer = session.player
+                    val items =
+                        (0 until currentPlayer.mediaItemCount).map(currentPlayer::getMediaItemAt)
+                    if (items.isEmpty()) return unavailableSetMediaItems()
                     return Futures.immediateFuture(
                         MediaSession.MediaItemsWithStartPosition(
-                            emptyList(), C.INDEX_UNSET, C.TIME_UNSET,
+                            items,
+                            currentPlayer.currentMediaItemIndex,
+                            currentPlayer.currentPosition,
                         )
                     )
                 }
@@ -1183,20 +1191,23 @@ class PlaybackService : MediaLibraryService() {
             .build()
     }
 
-    private fun trackMediaItem(track: Track): androidx.media3.common.MediaItem =
-        androidx.media3.common.MediaItem.Builder()
+    private fun trackMediaItem(track: Track): androidx.media3.common.MediaItem {
+        val album = app.library.state.value.albumTitleByTrack[track.id]
+        return androidx.media3.common.MediaItem.Builder()
             .setMediaId("${AutoLibrary.TRACK_PREFIX}${track.id}")
             .setUri(Uri.parse("mlib://track/${Uri.encode(track.id)}"))
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(track.title)
                     .setArtist(track.artist.takeIf { it.isNotBlank() })
+                    .apply { album?.let { setAlbumTitle(it) } }
                     .setIsPlayable(true)
                     .setIsBrowsable(false)
                     .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
                     .build()
             )
             .build()
+    }
 
     /**
      * Starts a recommended playlist from its first track in stored order. PlaybackQueue

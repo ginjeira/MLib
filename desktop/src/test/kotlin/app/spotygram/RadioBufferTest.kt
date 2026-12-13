@@ -1,6 +1,7 @@
 package app.spotygram
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,6 +67,45 @@ class RadioBufferTest {
         (-10..140).forEach { value ->
             val once = allowedRadioBufferSeconds(value)
             assertEquals(once, allowedRadioBufferSeconds(once))
+        }
+    }
+
+    @Test
+    fun retryCountScalesWithTheAllowedBuffer() {
+        assertEquals(15, radioRetryCount(15))
+        assertEquals(18, radioRetryCount(30))
+        assertEquals(21, radioRetryCount(45))
+        assertEquals(24, radioRetryCount(60))
+        assertEquals(30, radioRetryCount(90))
+        assertEquals(36, radioRetryCount(120))
+    }
+
+    @Test
+    fun retryCountNormalisesAndStaysWithinBudget() {
+        assertEquals(15, radioRetryCount(0))
+        assertEquals(15, radioRetryCount(-1))
+        assertEquals(15, radioRetryCount(22))
+        assertEquals(18, radioRetryCount(23))
+        assertEquals(36, radioRetryCount(Int.MAX_VALUE))
+        (-1000..1000).forEach { value ->
+            assertTrue(radioRetryCount(value) in 12..36)
+        }
+    }
+
+    @Test
+    fun permanentStatusesAre4xxExceptTimeoutEarlyAndRateLimit() {
+        listOf(400, 401, 403, 404, 410, 451, 499).forEach { code ->
+            assertTrue("status $code should be permanent", isPermanentRadioHttpStatus(code))
+        }
+        listOf(408, 425, 429).forEach { code ->
+            assertFalse("status $code should be retried", isPermanentRadioHttpStatus(code))
+        }
+    }
+
+    @Test
+    fun non4xxStatusesAreNotPermanent() {
+        listOf(-1, 0, 200, 204, 301, 302, 399, 500, 502, 503, 504).forEach { code ->
+            assertFalse("status $code should not be permanent", isPermanentRadioHttpStatus(code))
         }
     }
 }

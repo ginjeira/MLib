@@ -15,9 +15,10 @@ import com.google.common.util.concurrent.ListenableFuture
  * The queue, crossfade player and ExoPlayer keep the original item/timeline. Only the state
  * exposed to [androidx.media3.session.MediaLibrarySession] (phone notification and Android
  * Auto) is rebuilt, so no stream is restarted and live items stay non-seekable. For radio the
- * artist (or song when the stream sends no artist) is the primary title and the song is the
- * secondary artist line, with the station in album/subtitle. Music tracks use the same
- * artist-primary, song-secondary order. Playback queue entries are never rewritten.
+ * artist (or song when the stream sends no artist) is the primary title, the song is the
+ * secondary line and the station stays the album title. Music tracks use the artist-primary,
+ * song-secondary order. Duplicate or blank secondary lines are cleared. Playback queue entries
+ * are never rewritten, and a running crossfade keeps its own label/badge.
  */
 @UnstableApi
 internal class RadioSessionPlayer(
@@ -42,6 +43,11 @@ internal class RadioSessionPlayer(
                 item,
                 radioSessionMetadata(item, now, station(uuid)),
             )
+        }
+        val underlying = getPlayer()
+        if (underlying is CrossfadePlayer && underlying.isCrossfadeMetadataActive) {
+            // Keep the composite's crossfade label/badge instead of rewriting the item.
+            return state
         }
         val metadata = musicSessionMetadata(item) ?: return state
         return state.withCurrentMetadata(index, item, metadata)
@@ -77,42 +83,43 @@ private fun radioSessionMetadata(
     val baseTitle = base.title?.toString().orEmpty()
     val stationName =
         now.stationName.ifBlank { station?.name.orEmpty() }.ifBlank { baseTitle }
-    val title = now.artist.ifBlank { now.songTitle }.ifBlank { stationName }.ifBlank { baseTitle }
-    val artist =
-        now.songTitle.takeIf { it.isNotBlank() && it != title }
-            ?: stationName.takeIf { it.isNotBlank() && it != title }
+    val lines =
+        radioNowPlayingLines(
+            artist = now.artist,
+            songTitle = now.songTitle,
+            stationName = stationName,
+            baseTitle = baseTitle,
+        )
     val artwork =
         safeExternalArtworkUri(now.artworkUri)
             ?: safeExternalArtworkUri(station?.logoUrl)
             ?: safeExternalArtworkUri(base.artworkUri?.toString())
     return base.buildUpon()
-        .setTitle(title)
-        .apply { artist?.let { setArtist(it) } }
-        .apply {
-            stationName.takeIf(String::isNotBlank)?.let {
-                setAlbumTitle(it)
-                setSubtitle(it)
-            }
-        }
+        .setTitle(lines.primary)
+        .setArtist(lines.secondary)
+        .setSubtitle(lines.secondary)
+        .apply { lines.album?.let { setAlbumTitle(it) } }
         .apply { artwork?.let { setArtworkUri(it) } }
         .build()
 }
 
 /**
  * Reorders a music item's display metadata so Android Auto shows the artist on the primary
- * line and the song on the secondary line. The item's media id, artwork, media type and all
- * other metadata fields are preserved. Items without both artist and title are left untouched.
+ * line and the song on the secondary line. The item's media id, artwork, media type and album
+ * title are preserved. Items without both artist and title are left untouched.
  */
 private fun musicSessionMetadata(item: MediaItem): MediaMetadata? {
     val base = item.mediaMetadata
-    val artist = base.artist?.toString().orEmpty()
-    val title = base.title?.toString().orEmpty()
-    if (artist.isBlank() || title.isBlank()) return null
-    val subtitle =
-        base.subtitle?.toString().orEmpty().ifBlank { base.albumTitle?.toString().orEmpty() }
+    val lines =
+        musicNowPlayingLines(
+            artist = base.artist?.toString().orEmpty(),
+            title = base.title?.toString().orEmpty(),
+            albumTitle = base.albumTitle?.toString(),
+        ) ?: return null
     return base.buildUpon()
-        .setTitle(artist)
-        .setArtist(title)
-        .apply { subtitle.takeIf(String::isNotBlank)?.let { setSubtitle(it) } }
+        .setTitle(lines.primary)
+        .setArtist(lines.secondary)
+        .setSubtitle(lines.secondary)
+        .apply { lines.album?.let { setAlbumTitle(it) } }
         .build()
 }

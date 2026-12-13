@@ -84,7 +84,7 @@ class CarPlaybackPolicyTest {
     }
 
     @Test
-    fun musicLastKindFallsBackToMusicQueue() {
+    fun musicLastKindDoesNotRestartRadio() {
         assertNull(
             resumeStationForCar(
                 enabled = true,
@@ -116,7 +116,7 @@ class CarPlaybackPolicyTest {
     }
 
     @Test
-    fun missingRadioFallsBackToMusicQueue() {
+    fun missingRadioDoesNotFallBackToMusic() {
         assertNull(
             resumeStationForCar(
                 enabled = true,

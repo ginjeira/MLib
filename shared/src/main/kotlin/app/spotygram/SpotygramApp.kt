@@ -453,52 +453,50 @@ class SpotygramApp(val platform: Platform) {
 
     /**
      * Car auto-resume honours the last playback kind: a stored radio station restarts as a
-     * stream, a stored podcast episode resumes as an external audio stream, otherwise the
-     * restored music queue resumes. A missing station/episode, an HTTP-only snapshot that
-     * cannot be resolved, or a failed start also falls back to music.
+     * stream, a stored podcast episode resumes as an external audio stream, and only a stored
+     * music queue resumes through [PlaybackQueue.resumeForCar]. A missing station/episode or a
+     * failed stream start does nothing; it never falls back to the restored music queue.
      * The setting stays off by default.
      */
     fun resumeLastForCar() {
         val enabled = androidAutoAutoplay.value
         if (!enabled) return
         val kind = LastMediaKind.from(prefs.getString(LAST_MEDIA_KIND_KEY, null))
-        val episodeId =
-            resumePodcastEpisodeForCar(
-                enabled = enabled,
-                isPlaying = player?.isPlaying == true,
-                kind = kind,
-                episodeId = lastPodcastEpisodeId(),
-            )
-        if (episodeId != null) {
-            // Resolve the show/episode off the main thread, then start via the marshaling entry
-            // point. A missing episode or a rejected HTTP-only stream falls back to music.
-            scope.launch {
-                val resolved =
-                    withContext(Dispatchers.IO) {
-                        val episode = podcasts.episodeById(episodeId)
-                        val show = episode?.let { podcasts.show(it.showId) }
-                        if (episode != null && show != null) show to episode else null
-                    }
-                val started =
-                    resolved != null && playPodcastEpisode(resolved.first, resolved.second)
-                if (!started) playback?.resumeForCar()
+        val isPlaying = player?.isPlaying == true
+        when (kind) {
+            LastMediaKind.PODCAST -> {
+                val episodeId =
+                    resumePodcastEpisodeForCar(
+                        enabled = enabled,
+                        isPlaying = isPlaying,
+                        kind = kind,
+                        episodeId = lastPodcastEpisodeId(),
+                    ) ?: return
+                // Resolve the show/episode off the main thread, then start via the marshaling
+                // entry point. A missing episode or a rejected stream simply does nothing.
+                scope.launch {
+                    val resolved =
+                        withContext(Dispatchers.IO) {
+                            val episode = podcasts.episodeById(episodeId)
+                            val show = episode?.let { podcasts.show(it.showId) }
+                            if (episode != null && show != null) show to episode else null
+                        }
+                    if (resolved != null) playPodcastEpisode(resolved.first, resolved.second)
+                }
             }
-            return
-        }
-        val station =
-            resumeStationForCar(
-                enabled = enabled,
-                isPlaying = player?.isPlaying == true,
-                kind = kind,
-                station =
-                    prefs.getString(LAST_RADIO_UUID_KEY, null)?.let { radio.station(it) },
-            )
-        if (station != null) {
-            scope.launch {
-                if (!radio.playAndRecord(station)) playback?.resumeForCar()
+            LastMediaKind.RADIO -> {
+                val station =
+                    resumeStationForCar(
+                        enabled = enabled,
+                        isPlaying = isPlaying,
+                        kind = kind,
+                        station =
+                            prefs.getString(LAST_RADIO_UUID_KEY, null)?.let { radio.station(it) },
+                    ) ?: return
+                // A failed stream start is not a music resumption: leave playback untouched.
+                scope.launch { radio.playAndRecord(station) }
             }
-        } else {
-            playback?.resumeForCar()
+            LastMediaKind.MUSIC -> playback?.resumeForCar()
         }
     }
 

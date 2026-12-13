@@ -111,6 +111,8 @@
     <string name="settings_area_downloads">Downloads, bot e fontes</string>
     <string name="settings_area_account">Conta e sincronização</string>
     <string name="settings_area_about">Atualizações e sobre</string>
+    <string name="settings_area_expanded">Expandido</string>
+    <string name="settings_area_collapsed">Recolhido</string>
     <string name="sources">Origens</string>
     <string name="stop">Parar</string>
     <string name="system_default">Predefinição do sistema</string>
@@ -714,7 +716,7 @@
     <string name="crossfade_mini_accessibility">Crossfade: %1$s para %2$s. Toca para abrir o leitor.</string>
     <string name="crossfade_metadata_crossfade">Crossfade: %1$s → %2$s</string>
     <string name="radio_buffer">Buffer da rádio</string>
-    <string name="radio_buffer_help">Guarda até %1$d s do direto, para que uma perda temporária de rede não interrompa a reprodução. A rádio continua em direto e não fica disponível offline.</string>
+    <string name="radio_buffer_help">Guarda até %1$d s do direto como objetivo para rádio em direto. Não é armazenamento offline, e uma ligação bloqueada pode demorar até ao timeout de leitura HTTP (~15 s) a ser detetada.</string>
     <string name="radio_buffer_seconds">%1$d s</string>
     <string name="chat_picker_no_destinations">Não foram encontrados grupos ou canais com permissão de escrita na tua conta Telegram.</string>
     <string name="archive_channel_ready">Canal de arquivo pronto</string>
@@ -975,6 +977,7 @@
     <string name="radio_source_tunein">TuneIn</string>
     <string name="radio_via_source">via %1$s</string>
     <string name="radio_station_actions">Ações da estação</string>
+    <string name="radio_play_station">Reproduzir %1$s</string>
     <string name="radio_open_homepage">Abrir página inicial</string>
     <string name="radio_favorite_limit">A lista de favoritos está cheia.</string>
     <string name="radio_favorite_limit_help">Remova um favorito antes de adicionar outra estação.</string>
@@ -1089,11 +1092,11 @@
     <string name="manual_section_music">"Música"</string>
     <string name="manual_music_body">"Música organiza a biblioteca por álbuns, artistas, listas de reprodução e favoritos, e mostra as músicas guardadas para uso offline. Use a pesquisa para filtrar a biblioteca e Transferir para guardar uma música no dispositivo. Importe ficheiros de áudio deste dispositivo quando não quiser usar o Telegram.\n\nA reprodução inclui equalizador, normalização de volume e crossfade quando o dispositivo o permite. Estas opções de áudio aplicam-se a este dispositivo e não são sincronizadas."</string>
     <string name="manual_section_radio">"Rádio"</string>
-    <string name="manual_radio_body">"Descubra estações por país, género, idioma e codec, guarde favoritas, pesquise por nome, adicione URLs de stream HTTPS personalizados ou importe listas M3U/PLS. Quando disponível, o TuneIn é usado como fonte de pesquisa adicional. Só são suportados streams HTTPS.\n\nAs verificações de saúde avisam sobre streams indisponíveis. O buffer da rádio guarda até 30 segundos por predefinição, para que uma perda breve de rede não interrompa a reprodução. A rádio continua em direto e não fica disponível offline."</string>
+    <string name="manual_radio_body">"Descubra estações por país, género, idioma e codec, guarde favoritas, pesquise por nome, adicione URLs de stream HTTPS personalizados ou importe listas M3U/PLS. Quando disponível, o TuneIn é usado como fonte de pesquisa adicional. Só são suportados streams HTTPS.\n\nAs verificações de saúde avisam sobre streams indisponíveis. O buffer da rádio tem como objetivo até 30 segundos por predefinição (configurável); não é armazenamento offline, e uma ligação bloqueada pode demorar até ao timeout de leitura HTTP (~15 s) a ser detetada. A rádio continua em direto e não fica disponível offline."</string>
     <string name="manual_section_podcasts">"Podcasts"</string>
     <string name="manual_podcast_body">"Descubra podcasts por região. A região segue as definições do telemóvel por predefinição e pode ser alterada em Descobrir. Também pode adicionar um feed RSS ou Atom por URL.\n\nAs subscrições podem ser reordenadas. O progresso é guardado e um episódio é marcado como ouvido aos 95%. Só é reproduzido áudio HTTPS. Nesta fase, os episódios não são transferidos e o progresso dos podcasts não é sincronizado entre dispositivos."</string>
     <string name="manual_section_settings">"Definições por áreas"</string>
-    <string name="manual_settings_body">"As definições serão agrupadas por áreas: reprodução e áudio; biblioteca e metadados; armazenamento e transferências; conta e sincronização; aparência e idioma; Android Auto; e atualizações e acerca. As próprias opções mantêm-se iguais; este manual explica as funcionalidades que controlam."</string>
+    <string name="manual_settings_body">"As definições já estão agrupadas por áreas: Música e aquisição; Reprodução e áudio; Biblioteca e metadados; Aparência e idioma; Partilha; Android Auto; Armazenamento e cache; Downloads, bot e fontes; Conta e sincronização; Atualizações e sobre. O manual permanece no topo. As próprias opções mantêm-se iguais; este manual explica as funcionalidades que controlam."</string>
     <string name="manual_section_sync">"Sincronização e conta"</string>
     <string name="manual_sync_body">"A sincronização de música usa a sua conta Telegram e um canal privado e silenciado no seu arquivo. Instale a mesma chave de recuperação em todos os dispositivos e guarde-a em segurança; o código de recuperação não é enviado para o Telegram. A sincronização abrange dados da biblioteca de música, como álbuns, listas de reprodução, favoritos e algumas definições da biblioteca.\n\nAs rádios favoritas e as subscrições de podcasts ficam locais a cada dispositivo nesta fase. O progresso dos podcasts não é sincronizado."</string>
     <string name="manual_section_privacy">"Privacidade e rede"</string>

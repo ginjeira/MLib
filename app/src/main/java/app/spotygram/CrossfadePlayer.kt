@@ -93,6 +93,10 @@ class CrossfadePlayer(
     /** True while an external (HTTP/HLS) stream owns the active engine. */
     fun isExternalMode(): Boolean = externalMode
 
+    /** True while the notification/Auto metadata carries the crossfade label and badge. */
+    val isCrossfadeMetadataActive: Boolean
+        get() = metadataMode != CrossfadeMetadataMode.NONE
+
     fun setEqualizerCurve(curve: EqualizerCurve) {
         effectsA.setEqualizerCurve(curve)
         effectsB.setEqualizerCurve(curve)

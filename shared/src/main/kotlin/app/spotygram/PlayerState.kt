@@ -95,7 +95,12 @@ fun togglePlayback(player: Player?) {
     if (player.isPlaying || player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
         player.pause()
     else {
-        if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
+        if (AutoRecommendations.isRadio(player.currentMediaItem?.mediaId.orEmpty())) {
+            // Live radio has no meaningful resume point: restart at the live edge.
+            player.seekToDefaultPosition()
+        } else if (player.playbackState == Player.STATE_ENDED) {
+            player.seekToDefaultPosition()
+        }
         player.prepare()
         player.play()
     }

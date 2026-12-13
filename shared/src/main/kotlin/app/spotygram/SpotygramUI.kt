@@ -228,7 +228,7 @@ fun SpotygramUI(
         mutableIntStateOf(app.prefs.getInt("last_radio_tab", 0).coerceIn(0, 2))
     }
     var podcastTab by rememberSaveable {
-        mutableIntStateOf(app.prefs.getInt("last_podcast_tab", 0).takeIf { it in 0..3 } ?: 0)
+        mutableIntStateOf(app.prefs.getInt("last_podcast_tab", 0).takeIf { it in 0..2 } ?: 0)
     }
     var lastPodcastDestination by remember {
         mutableIntStateOf(app.prefs.getInt("last_podcast_tab", 0).coerceIn(0, 2))
@@ -238,6 +238,7 @@ fun SpotygramUI(
     var metadata by rememberSaveable { mutableStateOf(false) }
     var sectionMenuOpen by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf("") }
+    var manualBackToEmbedded by remember { mutableStateOf(false) }
     var acquisitionSeed by remember { mutableStateOf("") }
     var acquisitionPrefillOnly by remember { mutableStateOf(false) }
     var selectedTrackId by remember { mutableStateOf<String?>(null) }
@@ -366,7 +367,7 @@ fun SpotygramUI(
         if (section == SECTION_RADIO && radioTab !in 0..2) {
             radioTab = lastRadioDestination.coerceIn(0, 2)
         }
-        if (section == SECTION_PODCASTS && podcastTab !in 0..3) {
+        if (section == SECTION_PODCASTS && podcastTab !in 0..2) {
             podcastTab = lastPodcastDestination.coerceIn(0, 2)
         }
     }
@@ -536,9 +537,6 @@ fun SpotygramUI(
         if (index == SECTION_RADIO && radioTab == 3) {
             radioTab = lastRadioDestination.coerceIn(0, 2)
         }
-        if (index == SECTION_PODCASTS && podcastTab == 3) {
-            podcastTab = lastPodcastDestination.coerceIn(0, 2)
-        }
         if (index == SECTION_MUSIC && tab == -3) navigate(-1)
         selectSection(index)
     }
@@ -703,7 +701,10 @@ fun SpotygramUI(
                     navigate(4)
                 },
                 onMetadata = onMetadata,
-                onManual = { sheet = "manual" },
+                onManual = {
+                    manualBackToEmbedded = embeddedInDock
+                    sheet = "manual"
+                },
                 onClose = onClose,
                 onBack = onBack,
                 embeddedInDock = embeddedInDock,
@@ -743,7 +744,7 @@ fun SpotygramUI(
             "manual" ->
                 ManualScreen(
                     app,
-                    onBack = { sheet = "settings" },
+                    onBack = { sheet = if (manualBackToEmbedded) "" else "settings" },
                     onClose = ::closeSheet,
                 )
         }
@@ -765,18 +766,12 @@ fun SpotygramUI(
                 (fullPlayer ||
                     musicBack ||
                     (section == SECTION_RADIO && radioTab == 3) ||
-                    (section == SECTION_PODCASTS && podcastTab == 3) ||
                     connect)
     ) {
         when {
             fullPlayer -> fullPlayer = false
             section == SECTION_RADIO && radioTab == 3 -> {
                 radioTab = lastRadioDestination.coerceIn(0, 2)
-                browse = false
-                metadata = false
-            }
-            section == SECTION_PODCASTS && podcastTab == 3 -> {
-                podcastTab = lastPodcastDestination.coerceIn(0, 2)
                 browse = false
                 metadata = false
             }
@@ -797,7 +792,8 @@ fun SpotygramUI(
         }
     }
     BackHandler(enabled = sheet.isNotEmpty()) {
-        if (sheet == "cache" || sheet == "sharingSettings" || sheet == "manual") sheet = "settings"
+        if (sheet == "manual") sheet = if (manualBackToEmbedded) "" else "settings"
+        else if (sheet == "cache" || sheet == "sharingSettings") sheet = "settings"
         else closeSheet()
     }
     CompositionLocalProvider(

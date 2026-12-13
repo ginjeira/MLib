@@ -25,6 +25,7 @@ fun shouldAutoResumeOnCarConnection(
 /**
  * A fresh service must not install the saved music queue when the last playback was radio or
  * a podcast; Android Auto would resume the restored music item instead of the stream/episode.
+ * A failed stream start therefore does not fall back to music either.
  */
 fun shouldInstallRestoredMusic(kind: LastMediaKind): Boolean = kind == LastMediaKind.MUSIC
 
@@ -37,9 +38,9 @@ fun autoCollectionStartMode(): Pair<PlaybackOrder, Int> =
 
 /**
  * Selects the stored station to restart for car auto-resume. A missing station or a music
- * last-kind returns null so the caller can fall back to the restored music queue. An
- * HTTP-only snapshot is still returned because playAndRecord re-resolves it and reports
- * failure, which triggers the same music fallback.
+ * last-kind returns null so the caller does nothing. An HTTP-only snapshot is still returned
+ * because playAndRecord re-resolves it and reports failure, which is also ignored rather than
+ * falling back to the restored music queue.
  */
 fun resumeStationForCar(
     enabled: Boolean,
@@ -51,7 +52,7 @@ fun resumeStationForCar(
 
 /**
  * Selects the stored podcast episode to restart for car auto-resume. A missing episode or any
- * other last-kind returns null so the caller can fall back to the restored music queue.
+ * other last-kind returns null so the caller does nothing.
  */
 fun resumePodcastEpisodeForCar(
     enabled: Boolean,

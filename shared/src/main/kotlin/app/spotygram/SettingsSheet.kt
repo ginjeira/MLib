@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
@@ -75,7 +77,16 @@ private fun SettingsAreaHeader(
     Column {
         Row(
             Modifier.fillMaxWidth()
-                .clickable(role = Role.Button, onClick = onToggle)
+                .toggleable(
+                    value = expanded,
+                    role = Role.Button,
+                    onValueChange = { onToggle() },
+                )
+                .semantics {
+                    stateDescription =
+                        if (expanded) tr(R.string.settings_area_expanded)
+                        else tr(R.string.settings_area_collapsed)
+                }
                 .heightIn(min = 56.dp)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -83,7 +94,7 @@ private fun SettingsAreaHeader(
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { heading() },
             )
             Icon(
                 if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -343,21 +354,23 @@ fun SettingsSheet(
                             },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
-                    ListItem(
-                        headlineContent = { Text(tr(R.string.radio_buffer)) },
-                        supportingContent = {
-                            Text(tr(R.string.radio_buffer_help, radioBufferSeconds))
-                        },
-                        leadingContent = { Icon(Icons.Rounded.CloudQueue, null) },
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(tr(R.string.radio_buffer_seconds, radioBufferSeconds))
-                                Icon(Icons.Rounded.ChevronRight, null)
-                            }
-                        },
-                        modifier = Modifier.clickable { radioBufferDialog = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
+                    if (!app.platform.isDesktop) {
+                        ListItem(
+                            headlineContent = { Text(tr(R.string.radio_buffer)) },
+                            supportingContent = {
+                                Text(tr(R.string.radio_buffer_help, radioBufferSeconds))
+                            },
+                            leadingContent = { Icon(Icons.Rounded.CloudQueue, null) },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(tr(R.string.radio_buffer_seconds, radioBufferSeconds))
+                                    Icon(Icons.Rounded.ChevronRight, null)
+                                }
+                            },
+                            modifier = Modifier.clickable { radioBufferDialog = true },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                    }
                 }
                 item(key = "positions") {
                     Row(
@@ -1731,7 +1744,10 @@ fun SettingsSheet(
             title = { Text(tr(R.string.radio_buffer)) },
             text = {
                 Column(
-                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                        .selectableGroup(),
                 ) {
                     Text(
                         tr(R.string.radio_buffer_help, radioBufferSeconds),
@@ -1741,12 +1757,19 @@ fun SettingsSheet(
                     )
                     RADIO_BUFFER_SECONDS.forEach { seconds ->
                         val selected = seconds == radioBufferSeconds
-                        TextButton(
-                            onClick = {
-                                app.changeRadioBufferSeconds(seconds)
-                                radioBufferDialog = false
-                            },
-                            modifier = Modifier.fillMaxWidth(),
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        app.changeRadioBufferSeconds(seconds)
+                                        radioBufferDialog = false
+                                    },
+                                )
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 tr(R.string.radio_buffer_seconds, seconds),

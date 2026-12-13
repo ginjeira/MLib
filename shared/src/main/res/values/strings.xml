@@ -307,6 +307,8 @@
     <string name="settings_area_downloads">"Downloads, bot &amp; sources"</string>
     <string name="settings_area_account">"Account &amp; sync"</string>
     <string name="settings_area_about">"Updates &amp; about"</string>
+    <string name="settings_area_expanded">"Expanded"</string>
+    <string name="settings_area_collapsed">"Collapsed"</string>
     <string name="show_password">"Show password"</string>
     <string name="shuffled_queue">"Shuffled queue"</string>
     <string name="sources_empty">"Add a profile, Saved Messages, a music channel or a group chat."</string>
@@ -709,7 +711,7 @@
     <string name="crossfade_mini_accessibility">Crossfade: %1$s to %2$s. Tap to open the player.</string>
     <string name="crossfade_metadata_crossfade">Crossfade: %1$s → %2$s</string>
     <string name="radio_buffer">Radio buffer</string>
-    <string name="radio_buffer_help">Buffers up to %1$d s of the live stream, so a temporary network loss does not stop playback. Radio stays live and is not available offline.</string>
+    <string name="radio_buffer_help">Buffers up to %1$d s of the live stream as a target for live radio. It is not offline storage, and a stalled connection can take up to the HTTP read timeout (~15 s) to detect.</string>
     <string name="radio_buffer_seconds">%1$d s</string>
     <string name="chat_picker_no_destinations">No writable groups or channels were found in your Telegram account.</string>
     <string name="archive_channel_ready">Archive channel ready</string>
@@ -970,6 +972,7 @@
     <string name="radio_source_tunein">TuneIn</string>
     <string name="radio_via_source">via %1$s</string>
     <string name="radio_station_actions">Station actions</string>
+    <string name="radio_play_station">Play %1$s</string>
     <string name="radio_open_homepage">Open homepage</string>
     <string name="radio_favorite_limit">Favourites list is full.</string>
     <string name="radio_favorite_limit_help">Remove a favourite before adding another station.</string>
@@ -1084,11 +1087,11 @@
     <string name="manual_section_music">"Music"</string>
     <string name="manual_music_body">"Music organises your library by albums, artists, playlists and favourites, and shows songs saved for offline use. Use search to filter the library and Download to keep a song on the device. Import audio files from this device when you do not want to use Telegram.\n\nPlayback includes an equalizer, volume normalisation and crossfade where the device supports them. These audio options apply to this device and are not synced."</string>
     <string name="manual_section_radio">"Radio"</string>
-    <string name="manual_radio_body">"Discover stations by country, genre, language and codec, save favourites, search by name, add custom HTTPS stream URLs or import M3U/PLS playlists. When available, TuneIn is used as an additional search source. Only HTTPS streams are supported.\n\nStation health checks warn about unavailable streams. The radio buffer keeps up to 30 seconds by default, so a short network drop does not stop playback. Radio remains live and is not available offline."</string>
+    <string name="manual_radio_body">"Discover stations by country, genre, language and codec, save favourites, search by name, add custom HTTPS stream URLs or import M3U/PLS playlists. When available, TuneIn is used as an additional search source. Only HTTPS streams are supported.\n\nStation health checks warn about unavailable streams. The radio buffer targets up to 30 seconds by default (configurable); it is not offline storage, and a stalled connection can take up to the HTTP read timeout (~15 s) to detect. Radio remains live and is not available offline."</string>
     <string name="manual_section_podcasts">"Podcasts"</string>
     <string name="manual_podcast_body">"Discover podcasts by region. The region follows your phone settings by default and can be changed in Discover. You can also add an RSS or Atom feed by URL.\n\nSubscriptions can be reordered. Playback progress is saved, and an episode is marked played at 95%. Only HTTPS audio is played. This phase does not download episodes or sync podcast progress between devices."</string>
     <string name="manual_section_settings">"Settings by area"</string>
-    <string name="manual_settings_body">"Settings will be grouped by area: playback and audio; library and metadata; storage and downloads; account and sync; appearance and language; Android Auto; and updates and about. The options themselves are unchanged; this manual explains the features they control."</string>
+    <string name="manual_settings_body">"Settings are grouped by area: Music &amp; acquisition; Playback &amp; audio; Library &amp; metadata; Appearance &amp; language; Sharing; Android Auto; Storage &amp; cache; Downloads, bot &amp; sources; Account &amp; sync; Updates &amp; about. The manual stays at the top. The options themselves are unchanged; this manual explains the features they control."</string>
     <string name="manual_section_sync">"Sync and account"</string>
     <string name="manual_sync_body">"Music sync uses your Telegram account and a private, muted channel in your archive. Install the same recovery key on every device and keep it safe; the recovery code is not sent to Telegram. Sync covers music library data such as albums, playlists, favourites and selected library settings.\n\nRadio favourites and podcast subscriptions stay local to each device in this phase. Podcast progress does not sync."</string>
     <string name="manual_section_privacy">"Privacy and network"</string>

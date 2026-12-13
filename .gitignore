@@ -1,5 +1,6 @@
 .gradle/
 .kotlin/
+.kilo/
 .idea/
 **/build/
 local.properties
@@ -12,3 +13,6 @@ release-private.pem
 *.aab
 *.log
 native/
+docs/mlib/LMGL.md
+tools/__pycache__/
+**/__pycache__/

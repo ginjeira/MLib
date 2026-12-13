@@ -181,6 +181,15 @@ data class LibraryState(
             albums.forEach { album -> album.tracks.forEach { trackId -> putIfAbsent(trackId, album.id) } }
         }
     }
+    /** Album title for tracks that belong to an Album row; first association wins. */
+    val albumTitleByTrack: Map<String, String> by lazy {
+        buildMap {
+            albums.forEach { album ->
+                val title = album.title.trim()
+                if (title.isNotEmpty()) album.tracks.forEach { putIfAbsent(it, title) }
+            }
+        }
+    }
     internal val albumYearByTrack by lazy {
         buildMap {
             albums.forEach { album ->

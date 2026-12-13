@@ -741,33 +741,6 @@ internal fun PodcastScreen(app: SpotygramApp, tab: Int) {
                     )
                 }
             }
-            else -> {
-                item(key = "settings") {
-                    Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            tr(R.string.podcast_subscriptions),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            "${shows.size}",
-                            style = MaterialTheme.typography.headlineMedium,
-                        )
-                        OutlinedButton(enabled = !busy, onClick = ::refreshAll) {
-                            Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(tr(R.string.podcast_refresh_all))
-                        }
-                        Text(
-                            tr(R.string.podcast_source_note),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
         }
     }
 
