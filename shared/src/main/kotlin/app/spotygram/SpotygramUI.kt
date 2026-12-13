@@ -274,7 +274,7 @@ fun SpotygramUI(
     val widePanel = LocalConfiguration.current.screenWidthDp >= 600
     // Resizing must not replace an open popup's scene with a sheet during measurement.
     val trackPopup = if (sheet.isNotEmpty()) remember { widePanel } else widePanel
-    val settingsPage = sheet in setOf("settings", "sharingSettings", "cache")
+    val settingsPage = sheet in setOf("settings", "sharingSettings", "cache", "manual")
     fun notifyBackgroundAcquisition() {
         if (sheet == "acquisition" && app.acquisition.state.value.acquiring)
             app.notices.tryEmit(tr(R.string.acquisition_background_running))
@@ -703,6 +703,7 @@ fun SpotygramUI(
                     navigate(4)
                 },
                 onMetadata = onMetadata,
+                onManual = { sheet = "manual" },
                 onClose = onClose,
                 onBack = onBack,
                 embeddedInDock = embeddedInDock,
@@ -737,6 +738,12 @@ fun SpotygramUI(
                         connect = true
                         app.telegram.start()
                     },
+                    onClose = ::closeSheet,
+                )
+            "manual" ->
+                ManualScreen(
+                    app,
+                    onBack = { sheet = "settings" },
                     onClose = ::closeSheet,
                 )
         }
@@ -790,7 +797,8 @@ fun SpotygramUI(
         }
     }
     BackHandler(enabled = sheet.isNotEmpty()) {
-        if (sheet == "cache" || sheet == "sharingSettings") sheet = "settings" else closeSheet()
+        if (sheet == "cache" || sheet == "sharingSettings" || sheet == "manual") sheet = "settings"
+        else closeSheet()
     }
     CompositionLocalProvider(
         LocalGlassState provides glassState,
@@ -1885,7 +1893,8 @@ fun SpotygramUI(
                                 when (sheet) {
                                     "settings",
                                     "sharingSettings",
-                                    "cache" -> settingsContent()
+                                    "cache",
+                                    "manual" -> settingsContent()
                                     "acquisition" ->
                                         AcquisitionSheet(
                                             app,

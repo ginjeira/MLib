@@ -841,80 +841,101 @@ private fun RadioStationRow(
     onRequestLogo: () -> Unit = {},
 ) {
     LaunchedEffect(station.uuid) { onRequestLogo() }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
     ) {
-        StationArtwork(logoOverride ?: station.logoUrl, 52.dp, label = station.name)
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    station.name,
-                    Modifier.weight(1f, fill = false),
-                    style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.width(6.dp))
-                LiveBadge()
+                StationArtwork(logoOverride ?: station.logoUrl, 56.dp, label = station.name)
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(
+                        station.name,
+                        Modifier.fillMaxWidth(),
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val subtitle = stationSubtitle(station)
+                    if (subtitle.isNotEmpty())
+                        Text(
+                            subtitle,
+                            Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                }
             }
-            val subtitle = stationSubtitle(station)
-            if (subtitle.isNotEmpty())
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            if (station.isTuneIn)
-                Text(
-                    tr(R.string.radio_via_source, tr(R.string.radio_source_tunein)),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            if (health == RadioHealthStatus.UNHEALTHY)
-                Text(
-                    tr(R.string.radio_station_unavailable),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            if (!station.isHttpsPlayable)
-                Text(
-                    tr(R.string.radio_https_only),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-        }
-        val homepage = station.homepage.trim()
-        if (homepage.startsWith("https://", true) || homepage.startsWith("http://", true))
-            IconButton(onClick = { onOpenHomepage(homepage) }) {
-                Icon(
-                    Icons.Rounded.OpenInNew,
-                    tr(R.string.radio_open_homepage),
-                    Modifier.size(20.dp),
-                )
+            Column(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    LiveBadge()
+                    if (station.isTuneIn)
+                        Text(
+                            tr(R.string.radio_via_source, tr(R.string.radio_source_tunein)),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                }
+                if (health == RadioHealthStatus.UNHEALTHY)
+                    Text(
+                        tr(R.string.radio_station_unavailable),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                if (!station.isHttpsPlayable)
+                    Text(
+                        tr(R.string.radio_https_only),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
             }
-        IconToggleButton(checked = favorite, onCheckedChange = { onToggleFavorite() }) {
-            Icon(
-                if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                tr(
-                    if (favorite) R.string.radio_favorite_remove
-                    else R.string.radio_favorite_add
-                ),
-                tint =
-                    if (favorite) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        IconButton(onClick = onPlay, enabled = playEnabled) {
-            Icon(
-                Icons.Rounded.PlayArrow,
-                tr(R.string.radio_station_actions),
-                tint =
-                    if (playEnabled) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-            )
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val homepage = station.homepage.trim()
+                if (homepage.startsWith("https://", true) || homepage.startsWith("http://", true))
+                    IconButton(onClick = { onOpenHomepage(homepage) }) {
+                        Icon(
+                            Icons.Rounded.OpenInNew,
+                            tr(R.string.radio_open_homepage),
+                            Modifier.size(20.dp),
+                        )
+                    }
+                IconToggleButton(checked = favorite, onCheckedChange = { onToggleFavorite() }) {
+                    Icon(
+                        if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        tr(
+                            if (favorite) R.string.radio_favorite_remove
+                            else R.string.radio_favorite_add
+                        ),
+                        tint =
+                            if (favorite) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = onPlay, enabled = playEnabled) {
+                    Icon(
+                        Icons.Rounded.PlayArrow,
+                        tr(R.string.radio_station_actions),
+                        tint =
+                            if (playEnabled) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                    )
+                }
+            }
         }
     }
 }

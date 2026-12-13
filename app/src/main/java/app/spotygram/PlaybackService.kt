@@ -10,7 +10,6 @@ import androidx.media3.common.Metadata
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.metadata.icy.IcyInfo
@@ -51,6 +50,8 @@ class PlaybackService : MediaLibraryService() {
     private var podcastObserver: Job? = null
     private var nowPlayingObserver: Job? = null
     private var logoObserver: Job? = null
+    private var radioBufferObserver: Job? = null
+    private val radioBufferConfig = RadioBufferConfig()
     private var browseTracks: List<String> = emptyList()
     private val app get() = (application as AndroidApplication).model
 
@@ -95,6 +96,12 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         AutoLibrary.allowedLocalRoots = listOf(app.filesDir, app.cacheDir)
+        radioBufferConfig.radioBufferMs = app.radioBufferSeconds.value * 1000
+        radioBufferObserver = app.scope.launch {
+            app.radioBufferSeconds.collect { seconds ->
+                radioBufferConfig.radioBufferMs = seconds * 1000
+            }
+        }
         setMediaNotificationProvider(DefaultMediaNotificationProvider(this).apply {
             setSmallIcon(R.drawable.ic_notification)
         })
@@ -666,6 +673,7 @@ class PlaybackService : MediaLibraryService() {
                     item: androidx.media3.common.MediaItem?,
                     reason: Int,
                 ) {
+                    radioBufferConfig.radioMode = item?.radioStationUuid() != null
                     beginRadioItem(item)
                     ensurePodcastProgressWatcher(player, item)
                 }
@@ -854,11 +862,12 @@ class PlaybackService : MediaLibraryService() {
                 // HTTP factory keeps the ICY handshake explicit for routed radio streams.
                 .setDefaultRequestProperties(mapOf("Icy-MetaData" to "1"))
         return ExoPlayer.Builder(this)
-            .setLoadControl(DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15000, 30000, 1000, 2000).build())
+            .setLoadControl(RadioAwareLoadControl(radioBufferConfig))
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(
                     RoutingDataSourceFactory(telegramSource, httpSource)
+                ).setLoadErrorHandlingPolicy(
+                    RadioAwareLoadErrorHandlingPolicy(radioBufferConfig)
                 )
             )
             .setAudioAttributes(
@@ -1512,6 +1521,7 @@ class PlaybackService : MediaLibraryService() {
         podcastObserver?.cancel()
         nowPlayingObserver?.cancel()
         logoObserver?.cancel()
+        radioBufferObserver?.cancel()
         session.release()
         queue.close()
         app.crossfadeState.value = CrossfadeUiState.IDLE

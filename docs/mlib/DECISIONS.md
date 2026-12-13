@@ -234,3 +234,25 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 **Rationale:** Section switching and settings were split between a top selector and a top-right gear, both hard to reach one-handed on tall phones. A single bottom menu keeps the primary destinations untouched and consolidates the two secondary actions without changing the car surface.\
 **Residual:** Settings now takes two taps (open the menu, then Definições), and device/Android Auto validation of the new menu and Back behaviour remains pending.\
 **Implementation note (0.1.81, 12-12-2026):** In the Podcasts section the section-menu entry **Definições** now opens the global Settings sheet (`sheet = "settings"`) instead of setting `podcastTab = 3`, which opened an empty podcast tab. The four-item menu, its anchoring and the other sections are unchanged. Verification: **955 desktop tests, 0 failures**; device validation pending.
+
+## D-033 — Buffer de rádio (implemented in 0.1.82)
+
+**Status:** Accepted — implemented in 0.1.82 (not published); device validation pending \
+**Decision:** Live radio keeps a **forward buffer**, **30 s by default**, configurable to **15/30/45/60/90/120 s** in Settings → Radio. The buffer is **radio-only**: it is implemented by a mutable `DefaultLoadControl` subclass (`RadioAwareLoadControl`) switched by `RadioBufferConfig.radioMode`, while music and podcast buffering keeps the stock 15/30 s decisions. A radio-aware retry policy (`RadioAwareLoadErrorHandlingPolicy`) retries a stream long enough for the configured buffer to survive a short outage. Values are local to the device and are not synced. \
+**Rationale:** A short mobile-network loss should not stop a live station. A forward buffer bridges brief outages without turning radio into an offline/download feature or changing how music is buffered. \
+**Explicit exclusions / residuals:** Radio stays **live and not available offline**; the buffer does not make streams seekable, does not record, and does not download episodes/tracks. The setting only affects the Android load control. Do not claim offline radio, downloaded radio, or device-validated buffering. \
+**Implementation constraints:** Keep `RadioBufferConfig.radioMode` true only while a radio session is active so music/podcast decisions fall back to stock defaults. Persist the chosen duration through the existing local settings path; `allowedRadioBufferSeconds` normalises out-of-range values to the nearest offered duration (ties to the shorter one). Validation on device/Android Auto/DHU remains pending.
+
+## D-034 — Manual da app e definições por áreas (implemented in 0.1.82)
+
+**Status:** Accepted — implemented in 0.1.82 (not published); device validation pending \
+**Decision:** Settings gains a **top item “Manual da app”** opening a dedicated `ManualScreen`, and the remaining options are grouped into **collapsible areas** (for example music/acquisition, playback/audio, library/metadata, appearance/language, sharing, Android Auto, storage/cache, downloads/bot/sources, account/sync and updates/about). The manual covers **initial Telegram setup**, the **destination channel**, the **bot**, **music**, **radio including the buffer**, **podcasts**, the **settings areas**, **sync**, **privacy/network** and **troubleshooting**, and is written to be readable without Telegram (local mode). \
+**Rationale:** Settings had grown long and hard to scan, and users needed an in-app explanation of the main workflows and options instead of external documentation. Collapsible areas keep each group short while the manual provides the explanatory layer. \
+**Explicit exclusions / residuals:** The manual is static/on-device text; it introduces no new network calls. Area expansion is **session-local** (not persisted across restarts). The settings **“Definições”** entry continues to open the **global Settings sheet** (including from the Podcasts section menu, fixed in 0.1.81). Do not describe the manual as replacing provider terms/privacy policies or as device-validated.
+
+## D-035 — Android Auto now-playing: artista na linha principal (implemented in 0.1.82)
+
+**Status:** Accepted — implemented in 0.1.82 (not published); device validation pending \
+**Decision:** In **Android Auto now-playing**, the **artist/singer** is shown on the **primary `title` line** and the **song** on the **secondary `artist`/subtitle line** for both radio and music. For radio, the station stays in the album/subtitle context, and when a stream sends no artist the song (or station name) fills the primary line. **Podcast episodes are unchanged**. Playback queue entries are not rewritten; only the display metadata is reordered. \
+**Rationale:** The owner requested artist-first presentation in the car, matching how the primary line is read at a glance while the song remains visible on the secondary line. \
+**Explicit exclusions / residuals:** This is a display-only change for the car now-playing surface; it does not alter phone metadata, persisted queue items, ICY parsing or podcast metadata. Validation on device/Android Auto/DHU remains pending.

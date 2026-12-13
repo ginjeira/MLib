@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -15,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -64,6 +66,50 @@ internal fun SettingsHeader(
     }
 }
 
+@Composable
+private fun SettingsAreaHeader(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    Column {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(role = Role.Button, onClick = onToggle)
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+    }
+}
+
+fun LazyListScope.settingsArea(
+    id: String,
+    title: String,
+    expandedAreas: MutableMap<String, Boolean>,
+    content: LazyListScope.() -> Unit,
+) {
+    item(key = "area:$id") {
+        SettingsAreaHeader(
+            title = title,
+            expanded = expandedAreas[id] == true,
+            onToggle = { expandedAreas[id] = expandedAreas[id] != true },
+        )
+    }
+    if (expandedAreas[id] == true) content()
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun SettingsSheet(
@@ -80,6 +126,7 @@ fun SettingsSheet(
     onAcquisition: () -> Unit,
     onSources: () -> Unit,
     onMetadata: () -> Unit,
+    onManual: () -> Unit,
     onClose: () -> Unit,
     onBack: (() -> Unit)? = null,
     embeddedInDock: Boolean = false,
@@ -114,6 +161,7 @@ fun SettingsSheet(
     val loudnessTargetLufs by app.loudnessTargetLufs.collectAsStateWithLifecycle()
     val loudnessCeilingDbtp by app.loudnessCeilingDbtp.collectAsStateWithLifecycle()
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
+    val radioBufferSeconds by app.radioBufferSeconds.collectAsStateWithLifecycle()
     val crossfadeSupported = !app.platform.isDesktop
     val measuredLoudnessSupported = app.platform.supportsLoudnessAnalysis
     var editingResume by rememberSaveable { mutableStateOf(false) }
@@ -129,11 +177,13 @@ fun SettingsSheet(
     var loudnessTargetDialog by remember { mutableStateOf(false) }
     var loudnessCeilingDialog by remember { mutableStateOf(false) }
     var crossfadeDialog by remember { mutableStateOf(false) }
+    var radioBufferDialog by remember { mutableStateOf(false) }
     var changelogOpen by remember { mutableStateOf(false) }
     var duplicateDialog by remember { mutableStateOf(false) }
     var recoveryCode by remember { mutableStateOf("") }
     var syncKeyInput by remember { mutableStateOf("") }
     var syncKeyError by rememberSaveable { mutableStateOf("") }
+    val expandedAreas = remember { mutableStateMapOf<String, Boolean>() }
     val clipboard = LocalClipboardManager.current
     Column(Modifier.fillMaxWidth()) {
         SettingsHeader(R.string.settings, onClose, onBack)
@@ -153,613 +203,708 @@ fun SettingsSheet(
                     bottom = if (embeddedInDock) LocalDockInset.current + 16.dp else 16.dp,
                 ),
         ) {
-            item(key = "acquisition") {
+            item(key = "manual") {
                 ListItem(
-                    headlineContent = { Text(tr(R.string.music_acquisition)) },
-                    supportingContent = { Text(tr(R.string.acquisition_help)) },
-                    leadingContent = { Icon(Icons.Rounded.Search, null) },
+                    headlineContent = { Text(tr(R.string.manual)) },
+                    supportingContent = { Text(tr(R.string.manual_settings_help)) },
+                    leadingContent = { Icon(Icons.AutoMirrored.Rounded.MenuBook, null) },
                     trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
-                    modifier = Modifier.clickable(onClick = onAcquisition),
+                    modifier = Modifier.clickable(onClick = onManual),
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }
-            item(key = "sleep") {
-                ActionRow(Icons.Rounded.Bedtime, tr(R.string.sleep_timer)) {
-                    sleepDialog = true
+
+            settingsArea(
+                id = "music",
+                title = tr(R.string.settings_area_music),
+                expandedAreas = expandedAreas,
+            ) {
+                item(key = "acquisition") {
+                    ListItem(
+                        headlineContent = { Text(tr(R.string.music_acquisition)) },
+                        supportingContent = { Text(tr(R.string.acquisition_help)) },
+                        leadingContent = { Icon(Icons.Rounded.Search, null) },
+                        trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                        modifier = Modifier.clickable(onClick = onAcquisition),
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
                 }
             }
-            item(key = "audio_quality") {
-                Text(
-                    tr(R.string.audio_quality),
-                    Modifier.padding(top = 8.dp, bottom = 8.dp),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                ListItem(
-                    headlineContent = { Text(tr(R.string.equalizer)) },
-                    supportingContent = {
-                        Text(equalizerSummary(currentEqualizer, currentCarEqualizer))
-                    },
-                    leadingContent = { Icon(Icons.Rounded.Equalizer, null) },
-                    trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
-                    modifier =
-                        Modifier.clickable {
-                            equalizerTarget =
-                                if (carSession) EqualizerTarget.CAR else EqualizerTarget.DEVICE
-                            equalizerDialog = true
-                        },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                ListItem(
-                    headlineContent = { Text(tr(R.string.volume_normalization)) },
-                    supportingContent = {
-                        Text(
-                            loudnessModeLabel(loudnessMode, measuredLoudnessSupported)
-                        )
-                    },
-                    leadingContent = { Icon(Icons.Rounded.VolumeDown, null) },
-                    trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
-                    modifier = Modifier.clickable { loudnessModeDialog = true },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                if (loudnessMode != LoudnessMode.OFF) {
+
+            settingsArea(
+                id = "playback",
+                title = tr(R.string.settings_area_playback),
+                expandedAreas = expandedAreas,
+            ) {
+                item(key = "sleep") {
+                    ActionRow(Icons.Rounded.Bedtime, tr(R.string.sleep_timer)) {
+                        sleepDialog = true
+                    }
+                }
+                item(key = "audio_quality") {
                     Text(
-                        tr(R.string.loudness_auto_help),
-                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        tr(R.string.audio_quality),
+                        Modifier.padding(top = 8.dp, bottom = 8.dp),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    ListItem(
+                        headlineContent = { Text(tr(R.string.equalizer)) },
+                        supportingContent = {
+                            Text(equalizerSummary(currentEqualizer, currentCarEqualizer))
+                        },
+                        leadingContent = { Icon(Icons.Rounded.Equalizer, null) },
+                        trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                        modifier =
+                            Modifier.clickable {
+                                equalizerTarget =
+                                    if (carSession) EqualizerTarget.CAR else EqualizerTarget.DEVICE
+                                equalizerDialog = true
+                            },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(tr(R.string.volume_normalization)) },
+                        supportingContent = {
+                            Text(
+                                loudnessModeLabel(loudnessMode, measuredLoudnessSupported)
+                            )
+                        },
+                        leadingContent = { Icon(Icons.Rounded.VolumeDown, null) },
+                        trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                        modifier = Modifier.clickable { loudnessModeDialog = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    if (loudnessMode != LoudnessMode.OFF) {
+                        Text(
+                            tr(R.string.loudness_auto_help),
+                            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (measuredLoudnessSupported && loudnessMode == LoudnessMode.MEASURED) {
+                        ListItem(
+                            headlineContent = { Text(tr(R.string.volume_target_lufs)) },
+                            supportingContent = {
+                                Text(
+                                    tr(
+                                        R.string.volume_target_lufs_value,
+                                        formatLufs(loudnessTargetLufs),
+                                    )
+                                )
+                            },
+                            leadingContent = { Icon(Icons.Rounded.GraphicEq, null) },
+                            trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                            modifier = Modifier.clickable { loudnessTargetDialog = true },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                        ListItem(
+                            headlineContent = { Text(tr(R.string.volume_ceiling_dbtp)) },
+                            supportingContent = {
+                                Text(
+                                    tr(
+                                        R.string.volume_ceiling_dbtp_value,
+                                        formatCeiling(loudnessCeilingDbtp),
+                                    )
+                                )
+                            },
+                            leadingContent = { Icon(Icons.Rounded.Speed, null) },
+                            trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                            modifier = Modifier.clickable { loudnessCeilingDialog = true },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                    }
+                    ListItem(
+                        headlineContent = { Text(tr(R.string.volume_preamp)) },
+                        supportingContent = {
+                            Text(
+                                tr(R.string.volume_preamp_value, formatPreamp(normalizePreampDb))
+                            )
+                        },
+                        leadingContent = { Icon(Icons.Rounded.VolumeUp, null) },
+                        trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                        modifier = Modifier.clickable { preampDialog = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(tr(R.string.crossfade)) },
+                        supportingContent = {
+                            Text(
+                                if (!crossfadeSupported) tr(R.string.crossfade_android_only)
+                                else if (crossfadeSeconds <= 0) tr(R.string.crossfade_off)
+                                else crossfadeLabel(crossfadeSeconds)
+                            )
+                        },
+                        leadingContent = { Icon(Icons.Rounded.SwapVert, null) },
+                        trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                        modifier =
+                            Modifier.clickable(enabled = crossfadeSupported) {
+                                crossfadeDialog = true
+                            },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(tr(R.string.radio_buffer)) },
+                        supportingContent = {
+                            Text(tr(R.string.radio_buffer_help, radioBufferSeconds))
+                        },
+                        leadingContent = { Icon(Icons.Rounded.CloudQueue, null) },
+                        trailingContent = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(tr(R.string.radio_buffer_seconds, radioBufferSeconds))
+                                Icon(Icons.Rounded.ChevronRight, null)
+                            }
+                        },
+                        modifier = Modifier.clickable { radioBufferDialog = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                }
+                item(key = "positions") {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .toggleable(
+                                value = resumeLongAudio,
+                                role = Role.Switch,
+                                onValueChange = app::changeResumeLongAudio,
+                            )
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(tr(R.string.resume_long_audio))
+                            Text(
+                                tr(R.string.resume_long_audio_help),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        GlassSwitch(checked = resumeLongAudio, onCheckedChange = null)
+                    }
+                    ListItem(
+                        headlineContent = { Text(tr(R.string.resume_threshold)) },
+                        supportingContent = {
+                            Column {
+                                Text(tr(R.string.resume_threshold_minutes, resumeMinutes))
+                                Text(
+                                    tr(R.string.resume_threshold_help),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        leadingContent = { Icon(Icons.Rounded.History, null) },
+                        trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                        modifier = Modifier.clickable { editingResume = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    HorizontalDivider(
+                        Modifier.padding(vertical = 16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    )
+                }
+            }
+
+            settingsArea(
+                id = "library",
+                title = tr(R.string.settings_area_library),
+                expandedAreas = expandedAreas,
+            ) {
+                item(key = "health") {
+                    val unavailable =
+                        library.tracks.count { !it.available && !it.local && !it.imported }
+                    val duplicates = library.duplicates.groupCount()
+                    val noCover = library.tracks.count { it.art.isBlank() }
+                    Text(
+                        tr(R.string.library_health),
+                        Modifier.padding(top = 8.dp, bottom = 8.dp),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        if (unavailable + duplicates + noCover == 0) {
+                            tr(R.string.library_health_ok)
+                        } else {
+                            tr(R.string.library_health_summary, unavailable, duplicates, noCover)
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-                if (measuredLoudnessSupported && loudnessMode == LoudnessMode.MEASURED) {
-                    ListItem(
-                        headlineContent = { Text(tr(R.string.volume_target_lufs)) },
-                        supportingContent = {
-                            Text(
-                                tr(
-                                    R.string.volume_target_lufs_value,
-                                    formatLufs(loudnessTargetLufs),
-                                )
+                    ActionRow(
+                        Icons.Rounded.Tune,
+                        tr(R.string.metadata_center),
+                        supportingText = tr(R.string.metadata_center_help),
+                    ) {
+                        onMetadata()
+                    }
+                    ActionRow(Icons.Rounded.Build, tr(R.string.repair_library)) {
+                        app.action {
+                            val repaired = app.repairUnavailableLibrary()
+                            app.notices.emit(
+                                if (repaired == 0) tr(R.string.library_repair_none)
+                                else tr(R.string.library_repaired, repaired)
                             )
-                        },
-                        leadingContent = { Icon(Icons.Rounded.GraphicEq, null) },
-                        trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
-                        modifier = Modifier.clickable { loudnessTargetDialog = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(tr(R.string.volume_ceiling_dbtp)) },
-                        supportingContent = {
-                            Text(
-                                tr(
-                                    R.string.volume_ceiling_dbtp_value,
-                                    formatCeiling(loudnessCeilingDbtp),
+                        }
+                    }
+                    ActionRow(Icons.Rounded.ContentCopy, tr(R.string.review_duplicates)) {
+                        duplicateDialog = true
+                    }
+                    ActionRow(Icons.Rounded.ContentCopy, tr(R.string.export_library)) {
+                        app.action {
+                            val file = app.library.exportFile()
+                            app.platform.shareFile(file, "application/json")
+                            app.notices.emit(tr(R.string.export_library_done))
+                        }
+                    }
+                    if (app.platform.supportsAppLock) {
+                        ListItem(
+                            headlineContent = { Text(tr(R.string.app_lock)) },
+                            supportingContent = { Text(tr(R.string.app_lock_help)) },
+                            trailingContent = {
+                                GlassSwitch(
+                                    checked = appLock,
+                                    onCheckedChange = {
+                                        appLock = it
+                                        app.prefs.edit().putBoolean("app_lock", it).apply()
+                                    },
                                 )
-                            )
-                        },
-                        leadingContent = { Icon(Icons.Rounded.Speed, null) },
-                        trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
-                        modifier = Modifier.clickable { loudnessCeilingDialog = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                }
-                ListItem(
-                    headlineContent = { Text(tr(R.string.volume_preamp)) },
-                    supportingContent = {
-                        Text(
-                            tr(R.string.volume_preamp_value, formatPreamp(normalizePreampDb))
-                        )
-                    },
-                    leadingContent = { Icon(Icons.Rounded.VolumeUp, null) },
-                    trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
-                    modifier = Modifier.clickable { preampDialog = true },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                ListItem(
-                    headlineContent = { Text(tr(R.string.crossfade)) },
-                    supportingContent = {
-                        Text(
-                            if (!crossfadeSupported) tr(R.string.crossfade_android_only)
-                            else if (crossfadeSeconds <= 0) tr(R.string.crossfade_off)
-                            else crossfadeLabel(crossfadeSeconds)
-                        )
-                    },
-                    leadingContent = { Icon(Icons.Rounded.SwapVert, null) },
-                    trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
-                    modifier =
-                        Modifier.clickable(enabled = crossfadeSupported) {
-                            crossfadeDialog = true
-                        },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-            }
-            item(key = "health") {
-                val unavailable =
-                    library.tracks.count { !it.available && !it.local && !it.imported }
-                val duplicates = library.duplicates.groupCount()
-                val noCover = library.tracks.count { it.art.isBlank() }
-                Text(
-                    tr(R.string.library_health),
-                    Modifier.padding(top = 8.dp, bottom = 8.dp),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    if (unavailable + duplicates + noCover == 0) {
-                        tr(R.string.library_health_ok)
-                    } else {
-                        tr(R.string.library_health_summary, unavailable, duplicates, noCover)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ActionRow(
-                    Icons.Rounded.Tune,
-                    tr(R.string.metadata_center),
-                    supportingText = tr(R.string.metadata_center_help),
-                ) {
-                    onMetadata()
-                }
-                ActionRow(Icons.Rounded.Build, tr(R.string.repair_library)) {
-                    app.action {
-                        val repaired = app.repairUnavailableLibrary()
-                        app.notices.emit(
-                            if (repaired == 0) tr(R.string.library_repair_none)
-                            else tr(R.string.library_repaired, repaired)
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         )
                     }
-                }
-                ActionRow(Icons.Rounded.ContentCopy, tr(R.string.review_duplicates)) {
-                    duplicateDialog = true
-                }
-                ActionRow(Icons.Rounded.ContentCopy, tr(R.string.export_library)) {
-                    app.action {
-                        val file = app.library.exportFile()
-                        app.platform.shareFile(file, "application/json")
-                        app.notices.emit(tr(R.string.export_library_done))
-                    }
-                }
-                if (app.platform.supportsAppLock) {
                     ListItem(
-                        headlineContent = { Text(tr(R.string.app_lock)) },
-                        supportingContent = { Text(tr(R.string.app_lock_help)) },
+                        headlineContent = { Text(tr(R.string.auto_download_favorites)) },
+                        supportingContent = {
+                            Text(tr(R.string.auto_download_favorites_help))
+                        },
                         trailingContent = {
                             GlassSwitch(
-                                checked = appLock,
+                                checked = autoDownloadFavorites,
                                 onCheckedChange = {
-                                    appLock = it
-                                    app.prefs.edit().putBoolean("app_lock", it).apply()
+                                    autoDownloadFavorites = it
+                                    app.prefs.edit()
+                                        .putBoolean("auto_download_favorites", it)
+                                        .apply()
+                                },
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(tr(R.string.dedup_destination_only)) },
+                        supportingContent = { Text(tr(R.string.dedup_destination_only_help)) },
+                        trailingContent = {
+                            GlassSwitch(
+                                checked = dedupDestinationOnly,
+                                onCheckedChange = {
+                                    dedupDestinationOnly = it
+                                    app.prefs.edit()
+                                        .putBoolean("dedup_destination_only", it)
+                                        .apply()
                                 },
                             )
                         },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
                 }
-                ListItem(
-                    headlineContent = { Text(tr(R.string.auto_download_favorites)) },
-                    supportingContent = {
-                        Text(tr(R.string.auto_download_favorites_help))
-                    },
-                    trailingContent = {
-                        GlassSwitch(
-                            checked = autoDownloadFavorites,
-                            onCheckedChange = {
-                                autoDownloadFavorites = it
-                                app.prefs.edit()
-                                    .putBoolean("auto_download_favorites", it)
-                                    .apply()
-                            },
-                        )
-                    },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                ListItem(
-                    headlineContent = { Text(tr(R.string.dedup_destination_only)) },
-                    supportingContent = { Text(tr(R.string.dedup_destination_only_help)) },
-                    trailingContent = {
-                        GlassSwitch(
-                            checked = dedupDestinationOnly,
-                            onCheckedChange = {
-                                dedupDestinationOnly = it
-                                app.prefs.edit()
-                                    .putBoolean("dedup_destination_only", it)
-                                    .apply()
-                            },
-                        )
-                    },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-            }
-            item(key = "appearance") {
-                Text(
-                    tr(R.string.appearance),
-                    Modifier.padding(top = 8.dp, bottom = 8.dp),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                val selectedTheme = resolvedTheme(theme, isSystemInDarkTheme())
-                Row(Modifier.fillMaxWidth().liquidGlass(22.dp).padding(4.dp)) {
-                    listOf(
-                        "light" to tr(R.string.light_theme),
-                        "dark" to tr(R.string.dark_theme),
-                        "amoled" to tr(R.string.amoled_theme),
-                        "contrast" to tr(R.string.contrast_theme),
-                    )
-                        .forEach { (key, label) ->
-                            Box(
-                                Modifier.weight(1f)
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .then(
-                                        if (selectedTheme == key)
-                                            Modifier.liquidGlass(24.dp, tint = spectrumAccent(0))
-                                        else Modifier
-                                    )
-                                    .clickable { app.changeTheme(key) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color =
-                                        if (selectedTheme == key) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                }
-                ActionRow(Icons.Rounded.Language, tr(R.string.language)) {
-                    app.platform.languageSettings(app)
-                }
-                Text(
-                    tr(R.string.language_help),
-                    Modifier.padding(horizontal = 12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HorizontalDivider(
-                    Modifier.padding(vertical = 16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                )
-            }
-            item(key = "sharing") {
-                ListItem(
-                    headlineContent = { Text(tr(R.string.share_settings)) },
-                    supportingContent = { Text(tr(R.string.share_settings_help)) },
-                    leadingContent = { Icon(Icons.Rounded.IosShare, null) },
-                    trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
-                    modifier = Modifier.clickable(onClick = onSharing),
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-            }
-            item(key = "positions") {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .toggleable(
-                            value = resumeLongAudio,
-                            role = Role.Switch,
-                            onValueChange = app::changeResumeLongAudio,
-                        )
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(tr(R.string.resume_long_audio))
-                        Text(
-                            tr(R.string.resume_long_audio_help),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    GlassSwitch(checked = resumeLongAudio, onCheckedChange = null)
-                }
-                ListItem(
-                    headlineContent = { Text(tr(R.string.resume_threshold)) },
-                    supportingContent = {
-                        Column {
-                            Text(tr(R.string.resume_threshold_minutes, resumeMinutes))
+                item(key = "duplicates") {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .toggleable(
+                                value = hideDuplicates,
+                                role = Role.Switch,
+                                onValueChange = app::changeHideDuplicates,
+                            )
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(tr(R.string.hide_duplicates))
                             Text(
-                                tr(R.string.resume_threshold_help),
+                                tr(R.string.hide_duplicates_help),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                    },
-                    leadingContent = { Icon(Icons.Rounded.History, null) },
-                    trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
-                    modifier = Modifier.clickable { editingResume = true },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                HorizontalDivider(
-                    Modifier.padding(vertical = 16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                )
-            }
-            item(key = "android_auto") {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .toggleable(
-                            value = androidAutoAutoplay,
-                            role = Role.Switch,
-                            onValueChange = app::changeAndroidAutoAutoplay,
-                        )
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(tr(R.string.android_auto_autoplay))
-                        Text(
-                            tr(R.string.android_auto_autoplay_help),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        GlassSwitch(checked = hideDuplicates, onCheckedChange = null)
                     }
-                    GlassSwitch(checked = androidAutoAutoplay, onCheckedChange = null)
-                }
-                HorizontalDivider(
-                    Modifier.padding(vertical = 16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                )
-            }
-            item(key = "duplicates") {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .toggleable(
-                            value = hideDuplicates,
-                            role = Role.Switch,
-                            onValueChange = app::changeHideDuplicates,
-                        )
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(tr(R.string.hide_duplicates))
-                        Text(
-                            tr(R.string.hide_duplicates_help),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    GlassSwitch(checked = hideDuplicates, onCheckedChange = null)
                 }
             }
-            item(key = "local") {
-                val localCount =
-                    if (hideDuplicates) library.localRecordingCount else library.localTracks.size
-                ListItem(
-                    headlineContent = { Text(tr(R.string.on_device)) },
-                    supportingContent = {
-                        Text("${trackCount(localCount)} · ${bytes(library.localSize)}")
-                    },
-                    leadingContent = { Icon(Icons.Rounded.DownloadForOffline, null) },
-                    trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
-                    modifier = Modifier.clickable(onClick = onLocal),
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                Text(
-                    tr(R.string.local_storage_help),
-                    Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            item(key = "listening-cache") {
-                val listening by app.listeningCache.state.collectAsStateWithLifecycle()
-                Row(
-                    Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(tr(R.string.discard_listened))
-                        Text(
-                            tr(R.string.discard_listened_help),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    GlassSwitch(
-                        checked = listening.enabled,
-                        onCheckedChange = { app.listeningCache.setEnabled(it) },
-                        enabled = !listening.changing,
-                    )
-                }
-                Text(
-                    tr(R.string.discard_listened_limits),
-                    Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (listening.changing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (listening.deferred) {
-                    Text(
-                        tr(R.string.temporary_cleanup_deferred),
-                        Modifier.padding(horizontal = 12.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    TextButton(onClick = { app.listeningCache.retry() }) {
-                        Text(tr(R.string.retry_temporary_cleanup))
-                    }
-                }
-                ListItem(
-                    headlineContent = { Text(tr(R.string.clear_music_cache)) },
-                    supportingContent = { Text(tr(R.string.cache_settings_help)) },
-                    leadingContent = { Icon(Icons.Rounded.DeleteSweep, null) },
-                    trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
-                    modifier = Modifier.clickable(onClick = onCache),
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-            }
-            item(key = "downloads") {
-                val syncState by app.cloudSync.state.collectAsStateWithLifecycle()
-                var wifi by
-                    remember(syncState.lastSync) {
-                        mutableStateOf(app.prefs.getBoolean("wifi_only", false))
-                    }
-                val download by app.downloading.collectAsStateWithLifecycle()
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(tr(R.string.wifi_only))
-                        Text(
-                            tr(R.string.wifi_only_help),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    GlassSwitch(
-                        wifi,
-                        {
-                            wifi = it
-                            app.changeSetting("wifi_only", it)
-                        },
-                    )
-                }
-                if (download.queued > 0)
-                    Text(
-                        tr(
-                            R.string.download_progress,
-                            download.queued,
-                            (download.progress * 100).toInt(),
-                        ),
-                        Modifier.padding(12.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                ActionRow(Icons.Rounded.Download, tr(R.string.resume_downloads), onClick = onResume)
-                if (download.queued > 0)
-                    ActionRow(Icons.Rounded.Close, tr(R.string.stop_downloads)) {
-                        app.platform.stopDownloads(app)
-                    }
-                ActionRow(Icons.Rounded.Add, tr(R.string.import_files), onClick = onImport)
-                ActionRow(Icons.Rounded.Widgets, tr(R.string.sources), onClick = onSources)
-                ActionRow(Icons.Rounded.Forum, tr(R.string.music_bot_setup_action)) {
-                    app.action {
-                        val activated = app.acquisition.activateBot()
-                        app.notices.emit(
-                            tr(
-                                if (activated) R.string.music_bot_activated
-                                else R.string.music_bot_already_used
-                            )
-                        )
-                    }
-                }
-                val archiveSource =
-                    library.sources.firstOrNull {
-                        it.title.equals("MLib Archive", ignoreCase = true)
-                    }
-                if (archiveSource == null) {
-                    ActionRow(Icons.Rounded.CreateNewFolder, tr(R.string.create_archive_channel)) {
-                        confirmArchive = true
-                    }
-                } else {
-                    ListItem(
-                        headlineContent = { Text(tr(R.string.archive_channel_ready)) },
-                        supportingContent = {
-                            Text(tr(R.string.archive_channel_ready_help, archiveSource.title))
-                        },
-                        leadingContent = { Icon(Icons.Rounded.Folder, null) },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                }
 
-                ActionRow(Icons.Rounded.Build, tr(R.string.repair_library)) {
-                    app.action {
-                        val repaired = app.repairUnavailableLibrary()
-                        app.notices.emit(
-                            if (repaired == 0) tr(R.string.library_repair_none)
-                            else tr(R.string.library_repaired, repaired)
-                        )
-                    }
-                }
-                HorizontalDivider(
-                    Modifier.padding(vertical = 16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                )
-            }
-            item(key = "account") {
-                val syncState by app.cloudSync.state.collectAsStateWithLifecycle()
-                ActionRow(
-                    Icons.Rounded.Forum,
-                    if (connected) tr(R.string.logout_telegram) else tr(R.string.connect_telegram),
-                    onClick = if (connected) onLogout else onConnect,
-                )
-                if (connected) {
-                    ListItem(
-                        headlineContent = { Text(tr(R.string.sync_title)) },
-                        supportingContent = {
-                            val status =
-                                tr(
-                                    when (syncState.phase) {
-                                        "ready" -> R.string.sync_ready
-                                        "syncing" -> R.string.sync_working
-                                        "error" -> R.string.sync_paused
-                                        else -> R.string.sync_offline
-                                    }
-                                )
-                            Text(
-                                when {
-                                    syncState.phase == "key_required" -> tr(R.string.sync_suspended_key_required)
-                                    syncState.phase == "error" && syncState.error.isNotBlank() -> "$status\n${syncState.error}"
-                                    else -> status
-                                }
-                            )
-                        },
-                        leadingContent = {
-                            Icon(
-                                if (syncState.phase == "ready") Icons.Rounded.CloudDone
-                                else Icons.Rounded.CloudSync,
-                                null,
-                            )
-                        },
-                        trailingContent =
-                            if (syncState.phase == "error") {
-                                {
-                                    IconButton(onClick = { app.cloudSync.retry() }) {
-                                        Icon(Icons.Rounded.Refresh, tr(R.string.retry_chat_loading))
-                                    }
-                                }
-                            } else null,
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    if (syncState.phase == "error") {
-                        ActionRow(
-                            Icons.Rounded.Build,
-                            tr(R.string.sync_repair),
-                            onClick = { repairSync = true },
-                        )
-                    }
-                    ActionRow(
-                        Icons.Rounded.Key,
-                        tr(R.string.sync_key_settings),
-                        onClick = {
-                            recoveryCode = app.cloudSync.recoveryCode().orEmpty()
-                            syncKeyInput = ""
-                            syncKeyError = ""
-                            editingSyncKey = true
-                        },
-                    )
-                }
-            }
-            item(key = "updates") {
-                UpdateSettings(app)
-            }
-            item(key = "about") {
-                TextButton(
-                    onClick = { changelogOpen = true },
-                    contentPadding = PaddingValues(vertical = 4.dp),
-                    modifier = Modifier.padding(top = 12.dp),
-                ) {
+            settingsArea(
+                id = "appearance",
+                title = tr(R.string.settings_area_appearance),
+                expandedAreas = expandedAreas,
+            ) {
+                item(key = "appearance") {
                     Text(
-                        "MLib ${BuildConfig.VERSION_NAME} · ${tr(R.string.changelog)}",
+                        tr(R.string.appearance),
+                        Modifier.padding(top = 8.dp, bottom = 8.dp),
                         style = MaterialTheme.typography.titleMedium,
                     )
+                    val selectedTheme = resolvedTheme(theme, isSystemInDarkTheme())
+                    Row(Modifier.fillMaxWidth().liquidGlass(22.dp).padding(4.dp)) {
+                        listOf(
+                            "light" to tr(R.string.light_theme),
+                            "dark" to tr(R.string.dark_theme),
+                            "amoled" to tr(R.string.amoled_theme),
+                            "contrast" to tr(R.string.contrast_theme),
+                        )
+                            .forEach { (key, label) ->
+                                Box(
+                                    Modifier.weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(24.dp))
+                                        .then(
+                                            if (selectedTheme == key)
+                                                Modifier.liquidGlass(24.dp, tint = spectrumAccent(0))
+                                            else Modifier
+                                        )
+                                        .clickable { app.changeTheme(key) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color =
+                                            if (selectedTheme == key) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                    }
+                    ActionRow(Icons.Rounded.Language, tr(R.string.language)) {
+                        app.platform.languageSettings(app)
+                    }
+                    Text(
+                        tr(R.string.language_help),
+                        Modifier.padding(horizontal = 12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    HorizontalDivider(
+                        Modifier.padding(vertical = 16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    )
                 }
-                Text(
-                    tr(R.string.app_description),
-                    Modifier.padding(vertical = 12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(24.dp))
+            }
+
+            settingsArea(
+                id = "sharing",
+                title = tr(R.string.settings_area_sharing),
+                expandedAreas = expandedAreas,
+            ) {
+                item(key = "sharing") {
+                    ListItem(
+                        headlineContent = { Text(tr(R.string.share_settings)) },
+                        supportingContent = { Text(tr(R.string.share_settings_help)) },
+                        leadingContent = { Icon(Icons.Rounded.IosShare, null) },
+                        trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                        modifier = Modifier.clickable(onClick = onSharing),
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                }
+            }
+
+            settingsArea(
+                id = "android_auto",
+                title = tr(R.string.settings_area_android_auto),
+                expandedAreas = expandedAreas,
+            ) {
+                item(key = "android_auto") {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .toggleable(
+                                value = androidAutoAutoplay,
+                                role = Role.Switch,
+                                onValueChange = app::changeAndroidAutoAutoplay,
+                            )
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(tr(R.string.android_auto_autoplay))
+                            Text(
+                                tr(R.string.android_auto_autoplay_help),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        GlassSwitch(checked = androidAutoAutoplay, onCheckedChange = null)
+                    }
+                    HorizontalDivider(
+                        Modifier.padding(vertical = 16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    )
+                }
+            }
+
+            settingsArea(
+                id = "storage",
+                title = tr(R.string.settings_area_storage),
+                expandedAreas = expandedAreas,
+            ) {
+                item(key = "local") {
+                    val localCount =
+                        if (hideDuplicates) library.localRecordingCount else library.localTracks.size
+                    ListItem(
+                        headlineContent = { Text(tr(R.string.on_device)) },
+                        supportingContent = {
+                            Text("${trackCount(localCount)} · ${bytes(library.localSize)}")
+                        },
+                        leadingContent = { Icon(Icons.Rounded.DownloadForOffline, null) },
+                        trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                        modifier = Modifier.clickable(onClick = onLocal),
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    Text(
+                        tr(R.string.local_storage_help),
+                        Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                item(key = "listening-cache") {
+                    val listening by app.listeningCache.state.collectAsStateWithLifecycle()
+                    Row(
+                        Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(tr(R.string.discard_listened))
+                            Text(
+                                tr(R.string.discard_listened_help),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        GlassSwitch(
+                            checked = listening.enabled,
+                            onCheckedChange = { app.listeningCache.setEnabled(it) },
+                            enabled = !listening.changing,
+                        )
+                    }
+                    Text(
+                        tr(R.string.discard_listened_limits),
+                        Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (listening.changing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (listening.deferred) {
+                        Text(
+                            tr(R.string.temporary_cleanup_deferred),
+                            Modifier.padding(horizontal = 12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextButton(onClick = { app.listeningCache.retry() }) {
+                            Text(tr(R.string.retry_temporary_cleanup))
+                        }
+                    }
+                    ListItem(
+                        headlineContent = { Text(tr(R.string.clear_music_cache)) },
+                        supportingContent = { Text(tr(R.string.cache_settings_help)) },
+                        leadingContent = { Icon(Icons.Rounded.DeleteSweep, null) },
+                        trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                        modifier = Modifier.clickable(onClick = onCache),
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                }
+            }
+
+            settingsArea(
+                id = "downloads",
+                title = tr(R.string.settings_area_downloads),
+                expandedAreas = expandedAreas,
+            ) {
+                item(key = "downloads") {
+                    val syncState by app.cloudSync.state.collectAsStateWithLifecycle()
+                    var wifi by
+                        remember(syncState.lastSync) {
+                            mutableStateOf(app.prefs.getBoolean("wifi_only", false))
+                        }
+                    val download by app.downloading.collectAsStateWithLifecycle()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(tr(R.string.wifi_only))
+                            Text(
+                                tr(R.string.wifi_only_help),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        GlassSwitch(
+                            wifi,
+                            {
+                                wifi = it
+                                app.changeSetting("wifi_only", it)
+                            },
+                        )
+                    }
+                    if (download.queued > 0)
+                        Text(
+                            tr(
+                                R.string.download_progress,
+                                download.queued,
+                                (download.progress * 100).toInt(),
+                            ),
+                            Modifier.padding(12.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    ActionRow(Icons.Rounded.Download, tr(R.string.resume_downloads), onClick = onResume)
+                    if (download.queued > 0)
+                        ActionRow(Icons.Rounded.Close, tr(R.string.stop_downloads)) {
+                            app.platform.stopDownloads(app)
+                        }
+                    ActionRow(Icons.Rounded.Add, tr(R.string.import_files), onClick = onImport)
+                    ActionRow(Icons.Rounded.Widgets, tr(R.string.sources), onClick = onSources)
+                    ActionRow(Icons.Rounded.Forum, tr(R.string.music_bot_setup_action)) {
+                        app.action {
+                            val activated = app.acquisition.activateBot()
+                            app.notices.emit(
+                                tr(
+                                    if (activated) R.string.music_bot_activated
+                                    else R.string.music_bot_already_used
+                                )
+                            )
+                        }
+                    }
+                    val archiveSource =
+                        library.sources.firstOrNull {
+                            it.title.equals("MLib Archive", ignoreCase = true)
+                        }
+                    if (archiveSource == null) {
+                        ActionRow(Icons.Rounded.CreateNewFolder, tr(R.string.create_archive_channel)) {
+                            confirmArchive = true
+                        }
+                    } else {
+                        ListItem(
+                            headlineContent = { Text(tr(R.string.archive_channel_ready)) },
+                            supportingContent = {
+                                Text(tr(R.string.archive_channel_ready_help, archiveSource.title))
+                            },
+                            leadingContent = { Icon(Icons.Rounded.Folder, null) },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                    }
+
+                    ActionRow(Icons.Rounded.Build, tr(R.string.repair_library)) {
+                        app.action {
+                            val repaired = app.repairUnavailableLibrary()
+                            app.notices.emit(
+                                if (repaired == 0) tr(R.string.library_repair_none)
+                                else tr(R.string.library_repaired, repaired)
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        Modifier.padding(vertical = 16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    )
+                }
+            }
+
+            settingsArea(
+                id = "account",
+                title = tr(R.string.settings_area_account),
+                expandedAreas = expandedAreas,
+            ) {
+                item(key = "account") {
+                    val syncState by app.cloudSync.state.collectAsStateWithLifecycle()
+                    ActionRow(
+                        Icons.Rounded.Forum,
+                        if (connected) tr(R.string.logout_telegram) else tr(R.string.connect_telegram),
+                        onClick = if (connected) onLogout else onConnect,
+                    )
+                    if (connected) {
+                        ListItem(
+                            headlineContent = { Text(tr(R.string.sync_title)) },
+                            supportingContent = {
+                                val status =
+                                    tr(
+                                        when (syncState.phase) {
+                                            "ready" -> R.string.sync_ready
+                                            "syncing" -> R.string.sync_working
+                                            "error" -> R.string.sync_paused
+                                            else -> R.string.sync_offline
+                                        }
+                                    )
+                                Text(
+                                    when {
+                                        syncState.phase == "key_required" -> tr(R.string.sync_suspended_key_required)
+                                        syncState.phase == "error" && syncState.error.isNotBlank() -> "$status\n${syncState.error}"
+                                        else -> status
+                                    }
+                                )
+                            },
+                            leadingContent = {
+                                Icon(
+                                    if (syncState.phase == "ready") Icons.Rounded.CloudDone
+                                    else Icons.Rounded.CloudSync,
+                                    null,
+                                )
+                            },
+                            trailingContent =
+                                if (syncState.phase == "error") {
+                                    {
+                                        IconButton(onClick = { app.cloudSync.retry() }) {
+                                            Icon(Icons.Rounded.Refresh, tr(R.string.retry_chat_loading))
+                                        }
+                                    }
+                                } else null,
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                        if (syncState.phase == "error") {
+                            ActionRow(
+                                Icons.Rounded.Build,
+                                tr(R.string.sync_repair),
+                                onClick = { repairSync = true },
+                            )
+                        }
+                        ActionRow(
+                            Icons.Rounded.Key,
+                            tr(R.string.sync_key_settings),
+                            onClick = {
+                                recoveryCode = app.cloudSync.recoveryCode().orEmpty()
+                                syncKeyInput = ""
+                                syncKeyError = ""
+                                editingSyncKey = true
+                            },
+                        )
+                    }
+                }
+            }
+
+            settingsArea(
+                id = "about",
+                title = tr(R.string.settings_area_about),
+                expandedAreas = expandedAreas,
+            ) {
+                item(key = "updates") {
+                    UpdateSettings(app)
+                }
+                item(key = "about") {
+                    TextButton(
+                        onClick = { changelogOpen = true },
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                        modifier = Modifier.padding(top = 12.dp),
+                    ) {
+                        Text(
+                            "MLib ${BuildConfig.VERSION_NAME} · ${tr(R.string.changelog)}",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                    Text(
+                        tr(R.string.app_description),
+                        Modifier.padding(vertical = 12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(24.dp))
+                }
             }
         }
     }
@@ -1577,6 +1722,43 @@ fun SettingsSheet(
             },
             confirmButton = {
                 TextButton(onClick = { crossfadeDialog = false }) { Text(tr(R.string.cancel)) }
+            },
+        )
+    }
+    if (radioBufferDialog) {
+        GlassDialog(
+            onDismissRequest = { radioBufferDialog = false },
+            title = { Text(tr(R.string.radio_buffer)) },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        tr(R.string.radio_buffer_help, radioBufferSeconds),
+                        Modifier.padding(bottom = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    RADIO_BUFFER_SECONDS.forEach { seconds ->
+                        val selected = seconds == radioBufferSeconds
+                        TextButton(
+                            onClick = {
+                                app.changeRadioBufferSeconds(seconds)
+                                radioBufferDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                tr(R.string.radio_buffer_seconds, seconds),
+                                Modifier.weight(1f),
+                            )
+                            if (selected) Icon(Icons.Rounded.Check, contentDescription = null)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { radioBufferDialog = false }) { Text(tr(R.string.cancel)) }
             },
         )
     }

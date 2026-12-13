@@ -135,6 +135,13 @@ class SpotygramApp(val platform: Platform) {
     val crossfadeSeconds by lazy {
         MutableStateFlow(allowedCrossfadeSeconds(prefs.getInt("crossfade_seconds", 0)))
     }
+    val radioBufferSeconds by lazy {
+        MutableStateFlow(
+            allowedRadioBufferSeconds(
+                prefs.getInt("radio_buffer_seconds", DEFAULT_RADIO_BUFFER_SECONDS)
+            )
+        )
+    }
     /**
      * In-process crossfade snapshot shared by every UI surface. The engine publishes it at the
      * existing ramp steps; Phase 2 notification/Auto metadata reads the same state.
@@ -269,6 +276,10 @@ class SpotygramApp(val platform: Platform) {
             loudnessCeilingFrom(prefs.getFloat("loudness_ceiling_dbtp", -1f))
         crossfadeSeconds.value =
             allowedCrossfadeSeconds(prefs.getInt("crossfade_seconds", 0))
+        radioBufferSeconds.value =
+            allowedRadioBufferSeconds(
+                prefs.getInt("radio_buffer_seconds", DEFAULT_RADIO_BUFFER_SECONDS)
+            )
         crossfadeState.value = CrossfadeUiState.IDLE
         libraryReady = scope.async {
             try {
@@ -803,6 +814,12 @@ class SpotygramApp(val platform: Platform) {
         prefs.edit().putInt("crossfade_seconds", seconds).apply()
         crossfadeSeconds.value = seconds
         crossfadeState.value = CrossfadeUiState.IDLE
+    }
+
+    fun changeRadioBufferSeconds(value: Int) {
+        val seconds = allowedRadioBufferSeconds(value)
+        prefs.edit().putInt("radio_buffer_seconds", seconds).apply()
+        radioBufferSeconds.value = seconds
     }
 
     fun changeSetting(key: String, value: Any) = changeSettings(mapOf(key to value))
