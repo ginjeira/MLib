@@ -131,7 +131,7 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 ## D-021 — Settled MLib identity
 
 **Status:** Accepted\
-**Decision:** The application is `MLib`; Android release package `pt.ginjeira.mlib`, debug package `pt.ginjeira.mlib.dev`; build state uses `MLIB_STATE`; the current version is `0.1.83`. This settles the identity question in D-011.\
+**Decision:** The application is `MLib`; Android release package `pt.ginjeira.mlib`, debug package `pt.ginjeira.mlib.dev`; build state uses `MLIB_STATE`; the current version is `0.1.84` (0.1.83 published; 0.1.84 in preparation). This settles the identity question in D-011.\
 **Rationale:** The independent identity is implemented and validated in the build and release configuration. It prevents coexistence and update conflicts with Spotygram.\
 **Implementation constraints:** The inherited Kotlin source namespace `app.spotygram` is retained temporarily; it is not the Android install identity. Do not reuse Spotygram data directories, keys, sessions or CloudSync channels.
 
@@ -237,7 +237,7 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 
 ## D-033 — Buffer de rádio (implemented in 0.1.82)
 
-**Status:** Accepted — implemented in 0.1.82; audit fixes in 0.1.83 (in preparation); device validation pending \
+**Status:** Accepted — implemented in 0.1.82; audit fixes in 0.1.83 (published, 13-12-2026); device validation pending \
 **Audit note (0.1.83):** Radio retry now scales with the configured buffer, permanent HTTP 4xx fails fast (except 408/425/429), the allocator target is raised for long buffers, a paused radio item seeks to the live/default position before playing, and the setting is hidden on desktop. The 30 s default remains a target rather than offline radio, and detecting a stalled network can take about the 15 s HTTP read timeout. \
 **Decision:** Live radio keeps a **forward buffer**, **30 s by default**, configurable to **15/30/45/60/90/120 s** in Settings → Radio. The buffer is **radio-only**: it is implemented by a mutable `DefaultLoadControl` subclass (`RadioAwareLoadControl`) switched by `RadioBufferConfig.radioMode`, while music and podcast buffering keeps the stock 15/30 s decisions. A radio-aware retry policy (`RadioAwareLoadErrorHandlingPolicy`) retries a stream long enough for the configured buffer to survive a short outage. Values are local to the device and are not synced. \
 **Rationale:** A short mobile-network loss should not stop a live station. A forward buffer bridges brief outages without turning radio into an offline/download feature or changing how music is buffered. \
@@ -246,7 +246,7 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 
 ## D-034 — Manual da app e definições por áreas (implemented in 0.1.82)
 
-**Status:** Accepted — implemented in 0.1.82; audit fixes in 0.1.83 (in preparation); device validation pending \
+**Status:** Accepted — implemented in 0.1.82; audit fixes in 0.1.83 (published, 13-12-2026); device validation pending \
 **Audit note (0.1.83):** Settings areas are toggleable with state descriptions and headings for accessibility, the buffer chooser is selectable, and the radio buffer row is hidden on desktop. The manual Back returns to the embedded settings, and the manual text now uses present tense and the actual area names. The stale podcast tab 3 is removed, so the Podcasts settings entry opens the global sheet. \
 **Decision:** Settings gains a **top item “Manual da app”** opening a dedicated `ManualScreen`, and the remaining options are grouped into **collapsible areas** (for example music/acquisition, playback/audio, library/metadata, appearance/language, sharing, Android Auto, storage/cache, downloads/bot/sources, account/sync and updates/about). The manual covers **initial Telegram setup**, the **destination channel**, the **bot**, **music**, **radio including the buffer**, **podcasts**, the **settings areas**, **sync**, **privacy/network** and **troubleshooting**, and is written to be readable without Telegram (local mode). \
 **Rationale:** Settings had grown long and hard to scan, and users needed an in-app explanation of the main workflows and options instead of external documentation. Collapsible areas keep each group short while the manual provides the explanatory layer. \
@@ -254,8 +254,9 @@ Record decisions and unresolved questions here. Add new decisions rather than si
 
 ## D-035 — Now-playing: artista na linha principal em todas as superfícies (implemented in 0.1.82)
 
-**Status:** Accepted — implemented in 0.1.82; audit fixes in 0.1.83 (in preparation); device validation pending \
+**Status:** Accepted — implemented in 0.1.82; audit fixes in 0.1.83 (published, 13-12-2026); queue-entry consistency in 0.1.84 (in preparation); device validation pending \
 **Audit note (0.1.83, H1 accepted):** The accepted behaviour is confirmed as artist-first on **all** now-playing surfaces (phone notification, lock screen, Bluetooth and Android Auto) for both radio and music, with podcast episodes unchanged. A shared line helper removes duplicate station text from the secondary/album lines, the queue track item keeps the song-first base so RadioSessionPlayer remains the single artist-first producer, and the play button’s content description is station-specific. Crossfade metadata is preserved while a crossfade is active. \
-**Decision:** On **all now-playing surfaces** — **phone notification, lock screen, Bluetooth and Android Auto** — the **artist/singer** is shown on the **primary `title` line** and the **song** on the **secondary `artist`/subtitle line** for both radio and music. For radio, the station stays in the album/subtitle context, and when a stream sends no artist the song (or station name) fills the primary line. **Podcast episodes are unchanged**. Playback queue entries are not rewritten; only the display metadata is reordered. \
+**Update (0.1.84, queue consistency):** `RadioSessionPlayer` now applies the artist-first metadata to **all non-external session playlist entries**, not only the current item, so the Android Auto/session queue rows and the current now-playing stay consistent; external radio/podcast entries are not rewritten, and a running crossfade keeps its own label/badge. The stored queue base remains song-first; only the session display metadata is rebuilt. \
+**Decision:** On **all now-playing surfaces** — **phone notification, lock screen, Bluetooth and Android Auto** — the **artist/singer** is shown on the **primary `title` line** and the **song** on the **secondary `artist`/subtitle line** for both radio and music. For radio, the station stays in the album/subtitle context, and when a stream sends no artist the song (or station name) fills the primary line. **Podcast episodes are unchanged**. The session display metadata for queue entries is rebuilt artist-first; the stored base items are not rewritten. \
 **Rationale:** The owner requested artist-first presentation, matching how the primary line is read at a glance while the song remains visible on the secondary line; keeping the same order on every surface avoids the phone and car showing different metadata. \
 **Explicit exclusions / residuals:** This is a display-only change for the now-playing surfaces named above; it intentionally reorders phone notification/lock-screen/Bluetooth metadata as well as Android Auto. It does not alter persisted queue items, ICY parsing, podcast metadata or podcast episodes. Validation on device/Android Auto/DHU remains pending.

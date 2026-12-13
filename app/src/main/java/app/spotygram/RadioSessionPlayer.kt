@@ -17,8 +17,9 @@ import com.google.common.util.concurrent.ListenableFuture
  * Auto) is rebuilt, so no stream is restarted and live items stay non-seekable. For radio the
  * artist (or song when the stream sends no artist) is the primary title, the song is the
  * secondary line and the station stays the album title. Music tracks use the artist-primary,
- * song-secondary order. Duplicate or blank secondary lines are cleared. Playback queue entries
- * are never rewritten, and a running crossfade keeps its own label/badge.
+ * song-secondary order for the current item and every other non-external queue entry, so the
+ * session playlist is consistent. Duplicate or blank secondary lines are cleared. External
+ * podcast/radio items are never rewritten, and a running crossfade keeps its own label/badge.
  */
 @UnstableApi
 internal class RadioSessionPlayer(
@@ -32,40 +33,56 @@ internal class RadioSessionPlayer(
     override fun getState(): SimpleBasePlayer.State {
         val state = super.getState()
         val index = state.currentMediaItemIndex
-        val data = state.playlist.getOrNull(index) ?: return state
+        val data = state.playlist.getOrNull(index) ?: return state.withMusicMetadata()
         val item = data.mediaItem
         if (item.isExternalStreamItem()) {
-            val uuid = item.radioStationUuid() ?: return state
+            val uuid = item.radioStationUuid() ?: return state.withMusicMetadata()
             val now = nowPlaying()
-            if (now.stationUuid.isBlank() || now.stationUuid != uuid) return state
-            return state.withCurrentMetadata(
-                index,
-                item,
-                radioSessionMetadata(item, now, station(uuid)),
-            )
+            if (now.stationUuid.isBlank() || now.stationUuid != uuid) {
+                return state.withMusicMetadata()
+            }
+            val metadata = radioSessionMetadata(item, now, station(uuid))
+            return state.withSessionMetadata { position, entry ->
+                if (position == index) entry.withMetadata(item, metadata)
+                else entry.withMusicMetadata()
+            }
         }
         val underlying = getPlayer()
         if (underlying is CrossfadePlayer && underlying.isCrossfadeMetadataActive) {
             // Keep the composite's crossfade label/badge instead of rewriting the item.
             return state
         }
-        val metadata = musicSessionMetadata(item) ?: return state
-        return state.withCurrentMetadata(index, item, metadata)
+        return state.withMusicMetadata()
     }
 
-    private fun SimpleBasePlayer.State.withCurrentMetadata(
-        index: Int,
+    private fun SimpleBasePlayer.State.withMusicMetadata(): SimpleBasePlayer.State =
+        withSessionMetadata { _, entry -> entry.withMusicMetadata() }
+
+    /**
+     * Rebuilds [playlist] in place, letting [transform] rebuild each entry's media item and
+     * metadata. Every other field of the [SimpleBasePlayer.MediaItemData] (uid, tracks, positions,
+     * duration, periods, live configuration and the media id) is preserved.
+     */
+    private fun SimpleBasePlayer.State.withSessionMetadata(
+        transform: (position: Int, entry: SimpleBasePlayer.MediaItemData) ->
+            SimpleBasePlayer.MediaItemData,
+    ): SimpleBasePlayer.State {
+        val playlist = playlist.mapIndexed(transform)
+        return buildUpon().setPlaylist(playlist).build()
+    }
+
+    private fun SimpleBasePlayer.MediaItemData.withMusicMetadata(): SimpleBasePlayer.MediaItemData {
+        if (mediaItem.isExternalStreamItem()) return this
+        val metadata = musicSessionMetadata(mediaItem) ?: return this
+        return withMetadata(mediaItem, metadata)
+    }
+
+    private fun SimpleBasePlayer.MediaItemData.withMetadata(
         item: MediaItem,
         metadata: MediaMetadata,
-    ): SimpleBasePlayer.State {
+    ): SimpleBasePlayer.MediaItemData {
         val updated = item.buildUpon().setMediaMetadata(metadata).build()
-        val playlist =
-            playlist.mapIndexed { position, entry ->
-                if (position == index)
-                    entry.buildUpon().setMediaItem(updated).setMediaMetadata(metadata).build()
-                else entry
-            }
-        return buildUpon().setPlaylist(playlist).build()
+        return buildUpon().setMediaItem(updated).setMediaMetadata(metadata).build()
     }
 
     override fun handleStop(): ListenableFuture<*> {
