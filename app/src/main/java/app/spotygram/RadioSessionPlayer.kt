@@ -99,7 +99,7 @@ internal class RadioSessionPlayer(
     }
 }
 
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun radioSessionMetadata(
     item: MediaItem,
     now: RadioNowPlaying,
