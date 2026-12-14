@@ -2,7 +2,7 @@
 
 This directory contains the product specification, architecture, source-project feature matrix, MCat integration assessment, decisions, roadmap and implementation records.
 
-**Release status:** 0.1.94 is the latest published release (14-12-2026); 0.1.95 is in preparation; device/Android Auto acceptance for 0.1.94 is still pending.
+**Release status:** 0.1.95 is the latest published release (14-12-2026); device/Android Auto acceptance for 0.1.95 is still pending.
 
 | Document | Purpose |
 | --- | --- |
