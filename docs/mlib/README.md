@@ -2,7 +2,7 @@
 
 This directory contains the product specification, architecture, source-project feature matrix, MCat integration assessment, decisions, roadmap and implementation records.
 
-**Release status:** 0.1.86 is the latest published release (14-12-2026); 0.1.87 is in preparation.
+**Release status:** 0.1.87 is the latest published release (14-12-2026).
 
 | Document | Purpose |
 | --- | --- |
