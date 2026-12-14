@@ -99,6 +99,7 @@ internal class RadioSessionPlayer(
     }
 }
 
+@OptIn(UnstableApi::class)
 private fun radioSessionMetadata(
     item: MediaItem,
     now: RadioNowPlaying,
