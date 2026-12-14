@@ -938,6 +938,38 @@ class RadioRepositoryTest {
     }
 
     @Test
+    fun clearNowPlayingSongKeepsStationAndClearsText() = runBlocking {
+        val repository = repository(RoutingTransport())
+
+        repository.beginNowPlaying("u1", "Station")
+        repository.updateNowPlayingTitle("Artist - Song", "u1")
+        assertEquals("Artist", repository.nowPlaying.value.artist)
+        assertEquals("Song", repository.nowPlaying.value.songTitle)
+
+        repository.clearNowPlayingSong("u1")
+        assertEquals("u1", repository.nowPlaying.value.stationUuid)
+        assertEquals("Station", repository.nowPlaying.value.stationName)
+        assertTrue(repository.nowPlaying.value.songTitle.isEmpty())
+        assertTrue(repository.nowPlaying.value.artist.isEmpty())
+        assertTrue(repository.nowPlaying.value.artworkUri.isEmpty())
+
+        repository.updateNowPlayingTitle("Other - Track", "u1")
+        assertEquals("Other", repository.nowPlaying.value.artist)
+        assertEquals("Track", repository.nowPlaying.value.songTitle)
+
+        repository.clearNowPlayingSong("u2")
+        assertEquals("Other", repository.nowPlaying.value.artist)
+        assertEquals("Track", repository.nowPlaying.value.songTitle)
+
+        repository.clearNowPlayingSong("u1")
+        repository.clearNowPlayingSong("u1")
+        assertEquals("u1", repository.nowPlaying.value.stationUuid)
+        assertEquals("Station", repository.nowPlaying.value.stationName)
+        assertTrue(repository.nowPlaying.value.songTitle.isEmpty())
+        assertTrue(repository.nowPlaying.value.artist.isEmpty())
+    }
+
+    @Test
     fun requestLogoPublishesResolvedLogo() = runBlocking {
         RadioLogoRegistry.clear()
         val logo = "https://cdn.example/m80.webp"

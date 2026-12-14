@@ -53,6 +53,13 @@ private val icyUnknown =
         "--",
         "\u2013",
         "\u2014",
+        "publicidade",
+        "an\u00fancio",
+        "anuncio",
+        "advertisement",
+        "advertising",
+        "commercial",
+        "spot",
     )
 private val icyWhitespace = Regex("\\s+")
 

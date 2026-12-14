@@ -191,6 +191,20 @@ class RadioNowPlayingTest {
     }
 
     @Test
+    fun adAndNoSongPlaceholdersAreIgnored() {
+        listOf(
+            "Publicidade",
+            "PUBLICIDADE",
+            "an\u00fancio",
+            "Anuncio",
+            "Advertisement",
+            "advertising",
+            "Commercial",
+            "Spot",
+        ).forEach { assertNull(it, parseIcyNowPlaying(it)) }
+    }
+
+    @Test
     fun artworkKeyNormalizesCaseAccentsAndPunctuation() {
         assertEquals(
             radioArtworkKey("Beyonc\u00e9", "Halo"),

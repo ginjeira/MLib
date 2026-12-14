@@ -51,6 +51,8 @@ class PlaybackService : MediaLibraryService() {
     private var logoObserver: Job? = null
     private var radioBufferObserver: Job? = null
     private val radioBufferConfig = RadioBufferConfig()
+    private val radioCompositeArtwork = RadioCompositeArtwork()
+    private var compositeJob: Job? = null
     private var browseTracks: List<String> = emptyList()
     private val app get() = (application as AndroidApplication).model
 
@@ -116,6 +118,9 @@ class PlaybackService : MediaLibraryService() {
                 nowPlaying = { app.radio.nowPlaying.value },
                 station = { uuid -> app.radio.station(uuid) },
                 onStopped = { app.radio.clearNowPlaying() },
+                compositeArtwork = { now, station ->
+                    radioCompositeArtwork.cached(now, station)
+                },
             )
         observeRadioPlayer(player)
 
@@ -656,7 +661,10 @@ class PlaybackService : MediaLibraryService() {
         }
 
         nowPlayingObserver = app.scope.launch {
-            app.radio.nowPlaying.collect { sessionPlayer.refresh() }
+            app.radio.nowPlaying.collect { now ->
+                sessionPlayer.refresh()
+                scheduleCompositeArtwork(now)
+            }
         }
 
         app.radio.requestLogos(
@@ -665,7 +673,25 @@ class PlaybackService : MediaLibraryService() {
                 .take(30)
         )
         logoObserver = app.scope.launch {
-            RadioLogoRegistry.logos.collect { sessionPlayer.refresh() }
+            RadioLogoRegistry.logos.collect {
+                sessionPlayer.refresh()
+                scheduleCompositeArtwork(app.radio.nowPlaying.value)
+            }
+        }
+    }
+
+    /**
+     * Renders the radio composite off the main thread and refreshes the session once the
+     * cached bytes (or a null fallback) are ready. A newer now-playing/logo transition
+     * cancels the previous render.
+     */
+    private fun scheduleCompositeArtwork(now: RadioNowPlaying) {
+        if (now.stationUuid.isBlank()) return
+        val station = app.radio.station(now.stationUuid)
+        compositeJob?.cancel()
+        compositeJob = app.scope.launch {
+            radioCompositeArtwork.compose(now, station)
+            withContext(Dispatchers.Main.immediate) { sessionPlayer.refresh() }
         }
     }
 
@@ -707,45 +733,63 @@ class PlaybackService : MediaLibraryService() {
                     var icyTitle = ""
                     var id3Title = ""
                     var id3Artist = ""
+                    var sawIcy = false
+                    var sawSongFrame = false
                     for (index in 0 until metadata.length()) {
                         when (val entry = metadata.get(index)) {
                             is IcyInfo -> {
+                                sawIcy = true
                                 val text = icyText(entry)
                                 if (text.isNotBlank()) icyTitle = text
                             }
                             is TextInformationFrame -> {
-                                val value = entry.values.firstOrNull()?.trim()
-                                if (!value.isNullOrBlank()) {
-                                    when (entry.id) {
-                                        "TXXX" ->
-                                            when {
+                                val value = entry.values.firstOrNull()?.trim().orEmpty()
+                                when (entry.id) {
+                                    "TXXX" ->
+                                        when {
+                                            entry.description.equals(
+                                                "StreamTitle",
+                                                ignoreCase = true,
+                                            ) -> {
+                                                sawSongFrame = true
+                                                if (value.isNotBlank()) {
+                                                    txxxStreamTitle = value
+                                                }
+                                            }
+                                            entry.description.equals(
+                                                "title",
+                                                ignoreCase = true,
+                                            ) ||
                                                 entry.description.equals(
-                                                    "StreamTitle",
-                                                    ignoreCase = true,
-                                                ) -> txxxStreamTitle = value
-                                                entry.description.equals(
-                                                    "title",
+                                                    "songtitle",
                                                     ignoreCase = true,
                                                 ) ||
-                                                    entry.description.equals(
-                                                        "songtitle",
-                                                        ignoreCase = true,
-                                                    ) ||
-                                                    entry.description.equals(
-                                                        "nowplaying",
-                                                        ignoreCase = true,
-                                                    ) ||
-                                                    entry.description.equals(
-                                                        "now_playing",
-                                                        ignoreCase = true,
-                                                    ) -> id3Title = value
                                                 entry.description.equals(
-                                                    "artist",
+                                                    "nowplaying",
                                                     ignoreCase = true,
-                                                ) -> id3Artist = value
+                                                ) ||
+                                                entry.description.equals(
+                                                    "now_playing",
+                                                    ignoreCase = true,
+                                                ) -> {
+                                                sawSongFrame = true
+                                                if (value.isNotBlank()) id3Title = value
                                             }
-                                        "TIT2", "TT2" -> id3Title = value
-                                        "TPE1", "TP1" -> id3Artist = value
+                                            entry.description.equals(
+                                                "artist",
+                                                ignoreCase = true,
+                                            ) -> {
+                                                sawSongFrame = true
+                                                if (value.isNotBlank()) id3Artist = value
+                                            }
+                                        }
+                                    "TIT2", "TT2" -> {
+                                        sawSongFrame = true
+                                        if (value.isNotBlank()) id3Title = value
+                                    }
+                                    "TPE1", "TP1" -> {
+                                        sawSongFrame = true
+                                        if (value.isNotBlank()) id3Artist = value
                                     }
                                 }
                             }
@@ -758,8 +802,16 @@ class PlaybackService : MediaLibraryService() {
                             id3Title.isNotBlank() && id3Artist.isNotBlank() ->
                                 "$id3Artist - $id3Title"
                             id3Title.isNotBlank() -> id3Title
-                            else -> return
+                            else -> ""
                         }
+                    if (title.isBlank()) {
+                        // A metadata event that carries ICY/song frames but no usable song
+                        // (ad, slogan, empty StreamTitle) must drop the stale singer/song so
+                        // the UI falls back to the station name. HLS timestamp-only events
+                        // carry neither and leave the current song untouched.
+                        if (sawIcy || sawSongFrame) app.radio.clearNowPlayingSong(uuid)
+                        return
+                    }
                     app.radio.updateNowPlayingTitle(title, uuid)
                 }
             }
@@ -1533,6 +1585,7 @@ class PlaybackService : MediaLibraryService() {
         nowPlayingObserver?.cancel()
         logoObserver?.cancel()
         radioBufferObserver?.cancel()
+        compositeJob?.cancel()
         session.release()
         queue.close()
         app.crossfadeState.value = CrossfadeUiState.IDLE

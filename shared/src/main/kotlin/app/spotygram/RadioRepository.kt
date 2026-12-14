@@ -572,6 +572,33 @@ class RadioRepository(
         scheduleArtwork(current.stationUuid, parsed.artist, parsed.title)
     }
 
+    /**
+     * Clears only the song text and cover for [stationUuid], keeping the station identity so
+     * the UI falls back to the station name when a stream announces an ad, slogan or empty
+     * metadata. A blank expected UUID applies to the active station.
+     */
+    fun clearNowPlayingSong(stationUuid: String? = null) {
+        val current = _nowPlaying.value
+        if (current.stationUuid.isBlank()) return
+        val expected = stationUuid?.trim().orEmpty()
+        if (expected.isNotEmpty() && expected != current.stationUuid) return
+        if (current.songTitle.isBlank() &&
+            current.artist.isBlank() &&
+            current.artworkUri.isBlank()
+        ) {
+            return
+        }
+        artworkJob?.cancel()
+        artworkJob = null
+        _nowPlaying.value =
+            current.copy(
+                songTitle = "",
+                artist = "",
+                artworkUri = "",
+                updatedAt = nowMillis(),
+            )
+    }
+
     /** Clears the now-playing song/artwork when external radio stops or music takes over. */
     fun clearNowPlaying() {
         if (_nowPlaying.value == RadioNowPlaying()) return

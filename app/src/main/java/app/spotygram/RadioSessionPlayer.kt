@@ -27,6 +27,7 @@ internal class RadioSessionPlayer(
     private val nowPlaying: () -> RadioNowPlaying,
     private val station: (String) -> RadioStation?,
     private val onStopped: () -> Unit,
+    private val compositeArtwork: (RadioNowPlaying, RadioStation?) -> ByteArray? = { _, _ -> null },
 ) : ForwardingSimpleBasePlayer(player) {
     fun refresh() = invalidateState()
 
@@ -41,7 +42,14 @@ internal class RadioSessionPlayer(
             if (now.stationUuid.isBlank() || now.stationUuid != uuid) {
                 return state.withMusicMetadata()
             }
-            val metadata = radioSessionMetadata(item, now, station(uuid))
+            val radioStation = station(uuid)
+            val metadata =
+                radioSessionMetadata(
+                    item = item,
+                    now = now,
+                    station = radioStation,
+                    composite = compositeArtwork(now, radioStation),
+                )
             return state.withSessionMetadata { position, entry ->
                 if (position == index) entry.withMetadata(item, metadata)
                 else entry.withMusicMetadata()
@@ -95,6 +103,7 @@ private fun radioSessionMetadata(
     item: MediaItem,
     now: RadioNowPlaying,
     station: RadioStation?,
+    composite: ByteArray?,
 ): MediaMetadata {
     val base = item.mediaMetadata
     val baseTitle = base.title?.toString().orEmpty()
@@ -111,13 +120,18 @@ private fun radioSessionMetadata(
         safeExternalArtworkUri(now.artworkUri)
             ?: safeExternalArtworkUri(station?.logoUrl)
             ?: safeExternalArtworkUri(base.artworkUri?.toString())
-    return base.buildUpon()
-        .setTitle(lines.primary)
-        .setArtist(lines.secondary)
-        .setSubtitle(lines.secondary)
-        .apply { lines.album?.let { setAlbumTitle(it) } }
-        .apply { artwork?.let { setArtworkUri(it) } }
-        .build()
+    val metadata =
+        base.buildUpon()
+            .setTitle(lines.primary)
+            .setArtist(lines.secondary)
+            .setSubtitle(lines.secondary)
+            .apply { lines.album?.let { setAlbumTitle(it) } }
+    if (composite != null) {
+        metadata.setArtworkUri(null).setArtworkData(composite)
+    } else {
+        artwork?.let { metadata.setArtworkUri(it) }
+    }
+    return metadata.build()
 }
 
 /**
