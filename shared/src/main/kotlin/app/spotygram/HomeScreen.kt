@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -342,6 +343,7 @@ fun SearchScreen(
     library: LibraryState,
     onPlay: (Track, List<Track>) -> Unit,
     onSearchTelegram: (String) -> Unit,
+    onOpenSmartMix: () -> Unit = {},
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val playable = remember(library.tracks) {
@@ -378,6 +380,15 @@ fun SearchScreen(
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
+        }
+        GlassButton(
+            onClick = onOpenSmartMix,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            tint = spectrumAccent(0),
+        ) {
+            Icon(Icons.Rounded.Tune, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(tr(R.string.smart_mix_title))
         }
         TextButton(
             onClick = { onSearchTelegram(query.trim()) },

@@ -28,6 +28,7 @@ class PlayerConnection(private val activity: ComponentActivity, private val app:
         val ids: List<String>,
         val selected: String,
         val order: PlaybackOrder?,
+        val persistMode: Boolean = true,
     )
 
     private var pending: Request? = null
@@ -48,9 +49,14 @@ class PlayerConnection(private val activity: ComponentActivity, private val app:
         release()
     }
 
-    fun play(tracks: List<Track>, index: Int, order: PlaybackOrder? = null) {
+    fun play(
+        tracks: List<Track>,
+        index: Int,
+        order: PlaybackOrder? = null,
+        persistMode: Boolean = true,
+    ) {
         if (!started || index !in tracks.indices) return
-        pending = Request(tracks.map { it.id }, tracks[index].id, order)
+        pending = Request(tracks.map { it.id }, tracks[index].id, order, persistMode)
         retries = 1
         if (dispatch()) return
         waiting.value = true
@@ -67,7 +73,13 @@ class PlayerConnection(private val activity: ComponentActivity, private val app:
         pending = null
         waiting.value = false
         if (index < 0) app.notices.tryEmit(tr(R.string.no_local_copy))
-        else service.start(tracks, index, request.order ?: app.playbackMode.value.order)
+        else
+            service.start(
+                tracks,
+                index,
+                order = request.order ?: app.playbackMode.value.order,
+                persistMode = request.persistMode,
+            )
         return true
     }
 

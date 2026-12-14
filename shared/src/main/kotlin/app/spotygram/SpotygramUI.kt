@@ -155,6 +155,7 @@ fun SpotygramUI(
     onImport: () -> Unit,
     onDownload: (List<String>) -> Unit,
     onPickCover: ((ByteArray?) -> Unit) -> Unit = { callback -> callback(null) },
+    onStartPlaybackTransient: ((List<Track>, Int, PlaybackOrder) -> Unit)? = null,
 ) {
     val library by app.library.state.collectAsStateWithLifecycle()
     val auth by app.telegram.auth.collectAsStateWithLifecycle()
@@ -235,6 +236,7 @@ fun SpotygramUI(
     }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     var radioHistoryOpen by rememberSaveable { mutableStateOf(false) }
+    var smartMixOpen by rememberSaveable { mutableStateOf(false) }
     var browse by rememberSaveable { mutableStateOf(false) }
     var metadata by rememberSaveable { mutableStateOf(false) }
     var sectionMenuOpen by remember { mutableStateOf(false) }
@@ -338,6 +340,7 @@ fun SpotygramUI(
     LaunchedEffect(Unit) {
         app.updates.showSettings.collect { show ->
             if (show) {
+                smartMixOpen = false
                 sheet = "settings"
                 app.updates.showSettings.value = false
             }
@@ -446,6 +449,29 @@ fun SpotygramUI(
         }
         onStartPlayback(available, index, null)
     }
+    fun startTransientPlayback(tracks: List<Track>, index: Int, order: PlaybackOrder) {
+        val transient = onStartPlaybackTransient
+        if (transient != null) transient(tracks, index, order)
+        else onStartPlayback(tracks, index, order)
+    }
+    fun playMix(tracks: List<Track>, startIndex: Int, shuffle: Boolean, query: String) {
+        val playable = tracks.filter { it.local || it.available }
+        if (playable.isEmpty()) {
+            app.notices.tryEmit(tr(R.string.no_local_copy))
+            return
+        }
+        if (shuffle) {
+            startTransientPlayback(
+                SmartMix.shuffleTracks(playable, query),
+                0,
+                PlaybackOrder.ORDERED,
+            )
+            return
+        }
+        val id = tracks.getOrNull(startIndex)?.id
+        val index = playable.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: 0
+        startTransientPlayback(playable, index, PlaybackOrder.ORDERED)
+    }
     fun addToPlaylist(ids: List<String>) {
         playlistTracks = ids
         sheet = "addPlaylist"
@@ -460,6 +486,7 @@ fun SpotygramUI(
     }
     fun editPlaylist(id: Long? = null) {
         focus.clearFocus()
+        smartMixOpen = false
         addingTo = id
         editor = true
         sheet = ""
@@ -468,6 +495,7 @@ fun SpotygramUI(
         focus.clearFocus()
         selectionReset++
         radioHistoryOpen = false
+        smartMixOpen = false
         browse = false
         metadata = false
         tab = index
@@ -479,6 +507,7 @@ fun SpotygramUI(
     }
     fun openSection(index: Int) {
         radioHistoryOpen = false
+        smartMixOpen = false
         when (index) {
             0 -> navigate(-1)
             1 ->
@@ -492,6 +521,7 @@ fun SpotygramUI(
     fun selectSection(index: Int) {
         focus.clearFocus()
         radioHistoryOpen = false
+        smartMixOpen = false
         if (index == SECTION_RADIO) {
             browse = false
             metadata = false
@@ -509,6 +539,7 @@ fun SpotygramUI(
     fun openBottom(index: Int) {
         focus.clearFocus()
         radioHistoryOpen = false
+        smartMixOpen = false
         if (section == SECTION_RADIO) {
             browse = false
             metadata = false
@@ -524,6 +555,7 @@ fun SpotygramUI(
     fun openSettingsForActiveSection() {
         sectionMenuOpen = false
         radioHistoryOpen = false
+        smartMixOpen = false
         when (section) {
             SECTION_RADIO -> {
                 browse = false
@@ -724,6 +756,7 @@ fun SpotygramUI(
                     null,
                     {
                         closeSheet()
+                        smartMixOpen = false
                         metadata = true
                         browse = false
                     },
@@ -755,6 +788,8 @@ fun SpotygramUI(
                 )
         }
     }
+    val smartMixShowing =
+        smartMixOpen && section == SECTION_MUSIC && !fullPlayer && !radioHistoryOpen
     val musicBack =
         section == SECTION_MUSIC &&
             (browse ||
@@ -769,15 +804,17 @@ fun SpotygramUI(
             sheet.isEmpty() &&
                 !editor &&
                 !authVisible &&
-                (fullPlayer ||
+                (smartMixShowing ||
+                    fullPlayer ||
                     musicBack ||
-                    (section == SECTION_RADIO && radioHistoryOpen) ||
+                    radioHistoryOpen ||
                     (section == SECTION_RADIO && radioTab == 3) ||
                     connect)
     ) {
         when {
-            section == SECTION_RADIO && radioHistoryOpen -> radioHistoryOpen = false
             fullPlayer -> fullPlayer = false
+            radioHistoryOpen -> radioHistoryOpen = false
+            smartMixShowing -> smartMixOpen = false
             section == SECTION_RADIO && radioTab == 3 -> {
                 radioTab = lastRadioDestination.coerceIn(0, 2)
                 browse = false
@@ -890,6 +927,7 @@ fun SpotygramUI(
                             onBack = { fullPlayer = false },
                             onOpenHistory = {
                                 fullPlayer = false
+                                smartMixOpen = false
                                 browse = false
                                 metadata = false
                                 section = SECTION_RADIO
@@ -956,7 +994,10 @@ fun SpotygramUI(
                                                     show = externalPodcastShow,
                                                     playing = playing.playing,
                                                     loading = playing.loading,
-                                                    onOpen = { fullPlayer = true },
+                                                    onOpen = {
+                                                        smartMixOpen = false
+                                                        fullPlayer = true
+                                                    },
                                                     onToggle = { togglePlayback(player) },
                                                 )
                                             externalItem != null ->
@@ -967,7 +1008,10 @@ fun SpotygramUI(
                                                     favorites = radioFavorites,
                                                     playing = playing.playing,
                                                     loading = playing.loading,
-                                                    onOpen = { fullPlayer = true },
+                                                    onOpen = {
+                                                        smartMixOpen = false
+                                                        fullPlayer = true
+                                                    },
                                                     onToggle = { togglePlayback(player) },
                                                     onFavorite = ::playRadioStation,
                                                 )
@@ -975,7 +1019,10 @@ fun SpotygramUI(
                                                 MiniPlayer(
                                                     current,
                                                     player,
-                                                    onOpen = { fullPlayer = true },
+                                                    onOpen = {
+                                                        smartMixOpen = false
+                                                        fullPlayer = true
+                                                    },
                                                     onToggle = { togglePlayback(player) },
                                                     onPrevious = { player?.seekToPreviousMediaItem() },
                                                     onNext = { player?.seekToNextMediaItem() },
@@ -1285,27 +1332,49 @@ fun SpotygramUI(
                                             5 to tr(R.string.artists),
                                         ).forEach { (index, label) ->
                                             FilterChip(
-                                                selected = !browse && !metadata && tab == index,
+                                                selected =
+                                                    !smartMixOpen &&
+                                                        !browse &&
+                                                        !metadata &&
+                                                        tab == index,
                                                 onClick = { navigate(index) },
                                                 label = { Text(label) },
                                             )
                                         }
                                         FilterChip(
-                                            selected = browse && !metadata,
+                                            selected = browse && !metadata && !smartMixOpen,
                                             onClick = {
                                                 focus.clearFocus()
+                                                smartMixOpen = false
                                                 browse = true
                                                 metadata = false
                                             },
                                             label = { Text(tr(R.string.explore)) },
                                         )
+                                        FilterChip(
+                                            selected = smartMixOpen,
+                                            onClick = {
+                                                focus.clearFocus()
+                                                browse = false
+                                                metadata = false
+                                                smartMixOpen = true
+                                            },
+                                            label = { Text(tr(R.string.smart_mix_chip)) },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        )
                                     }
                                 }
                                 Box(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth()) {
                                     pages.SaveableStateProvider(
-                                        "$section:$radioTab:$podcastTab:$tab:$playlistId:$sourceId:$profileId:$browse:$metadata:$radioHistoryOpen"
+                                        "$section:$radioTab:$podcastTab:$tab:$playlistId:$sourceId:$profileId:$browse:$metadata:$radioHistoryOpen:$smartMixOpen"
                                     ) {
                                         when {
+                                            smartMixShowing ->
+                                                SmartMixScreen(
+                                                    app,
+                                                    onBack = { smartMixOpen = false },
+                                                    onPlayMix = ::playMix,
+                                                )
                                             metadata ->
                                                 MetadataScreen(
                                                     app = app,
@@ -1356,6 +1425,7 @@ fun SpotygramUI(
                                                                 app,
                                                                 RadioTab.DISCOVER,
                                                                 onOpenHistory = {
+                                                                    smartMixOpen = false
                                                                     radioHistoryOpen = true
                                                                 },
                                                             )
@@ -1364,6 +1434,7 @@ fun SpotygramUI(
                                                                 app,
                                                                 RadioTab.FAVORITES,
                                                                 onOpenHistory = {
+                                                                    smartMixOpen = false
                                                                     radioHistoryOpen = true
                                                                 },
                                                             )
@@ -1372,6 +1443,7 @@ fun SpotygramUI(
                                                                 app,
                                                                 RadioTab.SEARCH,
                                                                 onOpenHistory = {
+                                                                    smartMixOpen = false
                                                                     radioHistoryOpen = true
                                                                 },
                                                             )
@@ -1381,6 +1453,7 @@ fun SpotygramUI(
                                                                     { radioTab = lastRadioDestination.coerceIn(0, 2) },
                                                                     { radioTab = lastRadioDestination.coerceIn(0, 2) },
                                                                     {
+                                                                        smartMixOpen = false
                                                                         metadata = true
                                                                         browse = false
                                                                     },
@@ -1395,6 +1468,7 @@ fun SpotygramUI(
                                                         { navigate(-1) },
                                                         { navigate(-1) },
                                                         {
+                                                            smartMixOpen = false
                                                             metadata = true
                                                             browse = false
                                                         },
@@ -1439,6 +1513,13 @@ fun SpotygramUI(
                                                         acquisitionSeed = q
                                                         acquisitionPrefillOnly = true
                                                         sheet = "acquisition"
+                                                    },
+                                                    onOpenSmartMix = {
+                                                        focus.clearFocus()
+                                                        browse = false
+                                                        metadata = false
+                                                        radioHistoryOpen = false
+                                                        smartMixOpen = true
                                                     },
                                                 )
                                             tab == 0 ||

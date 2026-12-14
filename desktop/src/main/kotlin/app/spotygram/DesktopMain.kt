@@ -198,6 +198,9 @@ fun main(arguments: Array<String>) {
                             SpotygramTheme(theme) {
                                 SpotygramUI(app, controls, false,
                                     onStartPlayback = { tracks, index, order -> queue.start(tracks, index, order ?: app.playbackMode.value.order) },
+                                    onStartPlaybackTransient = { tracks, index, order ->
+                                        queue.start(tracks, index, order = order, persistMode = false)
+                                    },
                                     onImport = ::importFiles,
                                     onDownload = { ids -> app.action { app.download(ids) } },
                                     onPickCover = ::pickCover,

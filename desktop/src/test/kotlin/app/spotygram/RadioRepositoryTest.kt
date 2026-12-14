@@ -1080,6 +1080,7 @@ class RadioRepositoryTest {
                 store = store,
                 endpointStore = endpointStore,
                 diagnosticsStore = diagnosticsStore,
+                autoValidateEndpoints = false,
             )
         val original =
             station("u1", https)
@@ -1898,6 +1899,7 @@ class RadioRepositoryTest {
         logoResolver: RadioLogoResolver? = null,
         endpointStore: RadioEndpointStore = RadioEndpointStore(),
         diagnosticsStore: RadioDiagnosticsStore = RadioDiagnosticsStore(),
+        autoValidateEndpoints: Boolean = true,
         onSongDiscovered:
             (
                 stationUuid: String,
@@ -1937,6 +1939,7 @@ class RadioRepositoryTest {
             logoResolver = logoResolver,
             endpointStore = endpointStore,
             diagnosticsStore = diagnosticsStore,
+            autoValidateEndpoints = autoValidateEndpoints,
             onSongDiscovered = onSongDiscovered,
         )
 
