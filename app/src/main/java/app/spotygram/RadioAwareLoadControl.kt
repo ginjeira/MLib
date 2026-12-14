@@ -12,6 +12,10 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 class RadioBufferConfig {
     @Volatile var radioMode: Boolean = false
     @Volatile var radioBufferMs: Int = 30_000
+
+    /** Called from Media3 loader threads when a radio load error is being retried. */
+    @Volatile
+    var onRadioLoadError: ((errorCount: Int, error: Throwable?) -> Unit)? = null
 }
 
 /**
@@ -70,10 +74,12 @@ class RadioAwareLoadErrorHandlingPolicy(
             super.getMinimumLoadableRetryCount(dataType)
         }
 
-    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-        if (config.radioMode) {
-            radioLoadRetryDelayMs(loadErrorInfo.errorCount)
-        } else {
-            super.getRetryDelayMsFor(loadErrorInfo)
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        if (!config.radioMode) return super.getRetryDelayMsFor(loadErrorInfo)
+        val callback = config.onRadioLoadError
+        if (callback != null) {
+            runCatching { callback(loadErrorInfo.errorCount, loadErrorInfo.exception) }
         }
+        return radioLoadRetryDelayMs(loadErrorInfo.errorCount)
+    }
 }

@@ -23,6 +23,44 @@ class RadioStoreTest {
     }
 
     @Test
+    fun stationAdditionalUrlsRoundTripAndFilterInvalidValues() {
+        val plain = station("uuid-1")
+        assertFalse(plain.toJson().has("fallback_urls"))
+
+        val parsed =
+            RadioStation.fromJson(
+                JSONObject(
+                    """
+                    {"stationuuid":"uuid-1","name":"Jazz FM",
+                     "url_resolved":"https://stream.example/primary",
+                     "fallback_urls":["https://stream.example/extra",
+                       "http://plain.example/http",
+                       "https://opml.radiotime.com/Tune.ashx?id=s1",
+                       "https://stream.example/primary",
+                       "HTTPS://STREAM.example:443/extra#dup"],
+                     "url":"https://stream.example/raw"}
+                    """.trimIndent()
+                )
+            )!!
+        assertEquals(
+            listOf(
+                "https://stream.example/extra",
+                "https://stream.example/raw",
+            ),
+            parsed.additionalUrls,
+        )
+
+        val roundTripped = RadioStation.fromJson(parsed.toJson())!!
+        assertEquals(parsed.additionalUrls, roundTripped.additionalUrls)
+        assertEquals(parsed, roundTripped)
+
+        val prefs = FakeRadioPreferences()
+        val store = RadioStore(prefs)
+        assertTrue(store.toggleFavorite(parsed))
+        assertEquals(parsed.additionalUrls, RadioStore(prefs).favorites().single().additionalUrls)
+    }
+
+    @Test
     fun parserRejectsRowsWithoutCoreFields() {
         assertNull(RadioStation.fromJson(JSONObject("{}")))
         assertNull(

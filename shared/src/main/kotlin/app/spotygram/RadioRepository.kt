@@ -4,6 +4,7 @@ import java.net.URI
 import java.util.LinkedHashMap
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,6 +31,16 @@ enum class RadioAddStationStatus {
     EXISTS,
     INVALID,
     HTTPS_ONLY,
+    LIMIT,
+    FAILED,
+}
+
+/** Outcome of adding a manual radio fallback stream from the sources UI. */
+enum class RadioFallbackAddResult {
+    ADDED,
+    INVALID,
+    HTTPS_ONLY,
+    DUPLICATE,
     LIMIT,
     FAILED,
 }
@@ -70,6 +81,9 @@ class RadioRepository(
     initialFilters: RadioFilters = RadioFilters(),
     private val logoStore: RadioLogoStore? = null,
     private val logoResolver: RadioLogoResolver? = null,
+    private val endpointStore: RadioEndpointStore = RadioEndpointStore(),
+    private val diagnosticsStore: RadioDiagnosticsStore = RadioDiagnosticsStore(),
+    private val autoValidateEndpoints: Boolean = true,
 ) {
     constructor(app: SpotygramApp) : this(
         store = RadioStore(app.getSharedPreferences(RADIO_PREFERENCES)),
@@ -86,6 +100,8 @@ class RadioRepository(
         filterStore = RadioFilterStore(app.getSharedPreferences(RADIO_PREFERENCES)),
         initialFilters = RadioFilterStore(app.getSharedPreferences(RADIO_PREFERENCES)).initialFilters(),
         logoStore = RadioLogoStore(app.getSharedPreferences(RADIO_PREFERENCES)),
+        endpointStore = RadioEndpointStore(app.getSharedPreferences(RADIO_PREFERENCES)),
+        diagnosticsStore = RadioDiagnosticsStore(app.getSharedPreferences(RADIO_PREFERENCES)),
     )
 
     private val effectiveLogoResolver: RadioLogoResolver? =
@@ -113,6 +129,22 @@ class RadioRepository(
 
     private val _health = MutableStateFlow(seedHealth())
     val health: StateFlow<Map<String, RadioHealth>> = _health.asStateFlow()
+
+    private val _endpoints = MutableStateFlow(endpointStore.all())
+    val endpoints: StateFlow<Map<String, List<RadioEndpoint>>> = _endpoints.asStateFlow()
+
+    private val _diagnostics = MutableStateFlow(diagnosticsStore.all())
+    val diagnostics: StateFlow<List<RadioDiagnosticEvent>> = _diagnostics.asStateFlow()
+
+    private val diagnosticsLock = Any()
+    private val endpointPublishLock = Any()
+    private val endpointRefreshLock = Any()
+    private val endpointRefreshesInFlight = mutableMapOf<String, EndpointRefreshInFlight>()
+
+    private data class EndpointRefreshInFlight(
+        val done: CompletableDeferred<Unit>,
+        val forced: Boolean,
+    )
 
     private val topCacheLock = Any()
     private val topCache = LinkedHashMap<String, TopCacheEntry>()
@@ -173,6 +205,403 @@ class RadioRepository(
 
     /** Filters derived from the device locale for the "Near me"/"Local" shortcut. */
     fun localFilters(): RadioFilters = RadioLocaleDefaults.from().toFilters()
+
+    /** Stored fallback endpoints for [uuid], oldest-to-newest discovery order. */
+    fun fallbackEndpoints(uuid: String): List<RadioEndpoint> = endpointStore.fallbacks(uuid)
+
+    /** Reloads the published endpoint snapshot from the sidecar store. */
+    fun refreshEndpoints() {
+        publishEndpoints()
+    }
+
+    /**
+     * Adds a manual HTTPS fallback for [stationUuid]. It never changes the station identity,
+     * primary URL or favourites, and existing fallbacks are preserved up to the store cap.
+     */
+    fun addRadioFallback(
+        stationUuid: String,
+        primaryUrl: String,
+        rawUrl: String,
+    ): RadioFallbackAddResult {
+        val id = stationUuid.trim()
+        if (id.isEmpty()) return RadioFallbackAddResult.INVALID
+        val raw = rawUrl.trim()
+        if (raw.isEmpty()) return RadioFallbackAddResult.INVALID
+        if (!raw.startsWith("https://", ignoreCase = true)) {
+            return RadioFallbackAddResult.HTTPS_ONLY
+        }
+        val normalized = normalizeRadioEndpointUrl(raw) ?: return RadioFallbackAddResult.INVALID
+        val primaryNormalized = normalizeRadioEndpointUrl(primaryUrl)
+        val existing = endpointStore.fallbacks(id)
+        if (normalized == primaryNormalized ||
+            existing.any { radioEndpointCanonicalUrl(it.url) == normalized }
+        ) {
+            return RadioFallbackAddResult.DUPLICATE
+        }
+        if (existing.size >= RADIO_MAX_FALLBACK_ENDPOINTS) {
+            return RadioFallbackAddResult.LIMIT
+        }
+        val added = runCatching {
+            mutateEndpoints {
+                endpointStore.addManualFallback(id, primaryUrl, normalized, nowMillis())
+            }
+        }
+            .getOrDefault(false)
+        if (!added) {
+            val after = endpointStore.fallbacks(id)
+            return when {
+                after.any { radioEndpointCanonicalUrl(it.url) == normalized } ->
+                    RadioFallbackAddResult.DUPLICATE
+                after.size >= RADIO_MAX_FALLBACK_ENDPOINTS -> RadioFallbackAddResult.LIMIT
+                else -> RadioFallbackAddResult.FAILED
+            }
+        }
+        return RadioFallbackAddResult.ADDED
+    }
+
+    /** Removes one stored fallback for [stationUuid] and publishes the updated snapshot. */
+    fun removeRadioFallback(stationUuid: String, url: String): Boolean {
+        val id = stationUuid.trim()
+        if (id.isEmpty()) return false
+        return runCatching {
+            mutateEndpoints { endpointStore.removeFallback(id, url) }
+        }
+            .getOrDefault(false)
+    }
+
+    /**
+     * Marks a stored fallback endpoint for [stationUuid] as UNHEALTHY after a fatal playback
+     * error. The primary URL is not part of the endpoint sidecar, so marking it is a no-op
+     * and the primary health flow is untouched.
+     */
+    fun markRadioEndpointFailed(
+        stationUuid: String,
+        failedUrl: String,
+        reason: String? = null,
+    ): Boolean {
+        val id = stationUuid.trim()
+        if (id.isEmpty()) return false
+        val url = failedUrl.trim()
+        if (url.isEmpty()) return false
+        val normalizedReason = reason?.trim()?.takeIf { it.isNotEmpty() }
+        return runCatching {
+            mutateEndpoints {
+                endpointStore.updateEndpointStatus(
+                    id,
+                    url,
+                    RadioHealthStatus.UNHEALTHY,
+                    nowMillis(),
+                    latencyMs = null,
+                    reason = normalizedReason,
+                )
+            }
+        }
+            .getOrDefault(false)
+    }
+
+    /** Publishes any discovered [station] candidate URLs into the endpoint sidecar. */
+    fun syncRadioCandidates(station: RadioStation) {
+        syncEndpointCandidates(station)
+    }
+
+    fun recordDiagnostic(
+        stationUuid: String,
+        stationName: String,
+        url: String,
+        event: String,
+        detail: String? = null,
+        errorCode: String? = null,
+    ) {
+        recordRadioDiagnostic(
+            RadioDiagnosticEvent(
+                timestampMillis = nowMillis(),
+                stationUuid = stationUuid,
+                stationName = stationName,
+                url = url,
+                event = event,
+                detail = detail,
+                errorCode = errorCode,
+            )
+        )
+    }
+
+    fun recordRadioDiagnostic(event: RadioDiagnosticEvent) {
+        val sanitized = sanitizeDiagnosticEvent(event) ?: return
+        synchronized(diagnosticsLock) {
+            if (diagnosticsStore.append(sanitized)) {
+                _diagnostics.value = diagnosticsStore.all()
+            }
+        }
+    }
+
+    fun clearRadioDiagnostics() {
+        synchronized(diagnosticsLock) {
+            diagnosticsStore.clear()
+            _diagnostics.value = emptyList()
+        }
+    }
+
+    private fun sanitizeDiagnosticEvent(event: RadioDiagnosticEvent): RadioDiagnosticEvent? {
+        val eventCode =
+            event.event
+                .trim()
+                .filter { it.code in 0x21..0x7E }
+                .take(MAX_DIAGNOSTIC_EVENT_CHARS)
+        if (eventCode.isEmpty()) return null
+        return event.copy(
+            stationUuid = sanitizeDiagnosticText(event.stationUuid, MAX_DIAGNOSTIC_UUID_CHARS),
+            stationName = sanitizeDiagnosticText(event.stationName, MAX_DIAGNOSTIC_NAME_CHARS),
+            url = sanitizeDiagnosticText(event.url, MAX_DIAGNOSTIC_URL_CHARS),
+            event = eventCode,
+            detail = sanitizeDiagnosticOptional(event.detail, MAX_DIAGNOSTIC_DETAIL_CHARS),
+            errorCode = sanitizeDiagnosticOptional(event.errorCode, MAX_DIAGNOSTIC_ERROR_CODE_CHARS),
+        )
+    }
+
+    private fun sanitizeDiagnosticText(raw: String, maxChars: Int): String =
+        raw.trim()
+            .trim('\uFEFF')
+            .filterNot(Char::isISOControl)
+            .trim()
+            .take(maxChars)
+
+    private fun sanitizeDiagnosticOptional(raw: String?, maxChars: Int): String? =
+        raw?.let { sanitizeDiagnosticText(it, maxChars) }?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Validates stored fallback endpoints for [station] with [probe] on IO, honouring the
+     * healthy (24 h) and failure (15 min) TTLs unless [force] is true. Concurrent calls for
+     * the same station coalesce onto the in-flight validation. This never touches primary
+     * playback or the existing [health] flow.
+     */
+    suspend fun refreshRadioEndpoints(
+        station: RadioStation,
+        force: Boolean = false,
+    ): List<RadioEndpoint> =
+        withContext(Dispatchers.IO) {
+            val id = station.uuid.trim()
+            if (id.isEmpty()) return@withContext emptyList()
+            while (true) {
+                var pending: CompletableDeferred<Unit>? = null
+                var coalescedForced = false
+                val owned: EndpointRefreshInFlight? =
+                    synchronized(endpointRefreshLock) {
+                        val inFlight = endpointRefreshesInFlight[id]
+                        if (inFlight != null) {
+                            pending = inFlight.done
+                            coalescedForced = inFlight.forced
+                            null
+                        } else {
+                            val created =
+                                EndpointRefreshInFlight(
+                                    done = CompletableDeferred(),
+                                    forced = force,
+                                )
+                            endpointRefreshesInFlight[id] = created
+                            created
+                        }
+                    }
+                if (owned == null) {
+                    try {
+                        pending?.await()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        // Another refresh failed; report the current snapshot.
+                    }
+                    if (!force || coalescedForced) return@withContext endpointStore.fallbacks(id)
+                    // A non-forced refresh was in flight when force was requested; start the
+                    // forced refresh now (unless a forced one raced in, handled by the loop).
+                    continue
+                }
+                try {
+                    val fallbacks =
+                        endpointStore.fallbacks(id)
+                            .take(RadioEndpointStore.MAX_FALLBACKS_PER_STATION)
+                    for (endpoint in fallbacks) {
+                        val now = nowMillis()
+                        if (!owned.forced && isEndpointFresh(endpoint, now)) continue
+                        val normalized = normalizeRadioEndpointUrl(endpoint.url)
+                        if (normalized == null) {
+                            val checkedAt = nowMillis()
+                            if (
+                                mutateEndpoints {
+                                    endpointStore.updateEndpointStatus(
+                                        id,
+                                        endpoint.url,
+                                        RadioHealthStatus.UNHEALTHY,
+                                        checkedAt,
+                                        latencyMs = null,
+                                        reason = RadioProbe.REASON_HTTPS,
+                                    )
+                                }
+                            ) {
+                                recordDiagnostic(
+                                    stationUuid = id,
+                                    stationName = station.name,
+                                    url = endpoint.url,
+                                    event = RadioDiagnosticEvent.PROBE_FAILED,
+                                    errorCode = RadioProbe.REASON_HTTPS,
+                                )
+                            }
+                            continue
+                        }
+                        val startedNanos = System.nanoTime()
+                        val health =
+                            try {
+                                probe.probe(normalized)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                                RadioHealth(
+                                    status = RadioHealthStatus.UNHEALTHY,
+                                    url = normalized,
+                                    checkedAtMillis = nowMillis(),
+                                    reason = RadioProbe.REASON_UNAVAILABLE,
+                                )
+                            }
+                        val latencyMs =
+                            ((System.nanoTime() - startedNanos) / 1_000_000L)
+                                .coerceAtLeast(0L)
+                        val checkedAt = nowMillis()
+                        val reason = health.reason.trim().takeIf { it.isNotEmpty() }
+                        if (
+                            mutateEndpoints {
+                                endpointStore.updateEndpointStatus(
+                                    id,
+                                    endpoint.url,
+                                    health.status,
+                                    checkedAt,
+                                    latencyMs = latencyMs,
+                                    reason = reason,
+                                )
+                            }
+                        ) {
+                            recordDiagnostic(
+                                stationUuid = id,
+                                stationName = station.name,
+                                url = endpoint.url,
+                                event =
+                                    if (health.status == RadioHealthStatus.HEALTHY) {
+                                        RadioDiagnosticEvent.PROBE_OK
+                                    } else {
+                                        RadioDiagnosticEvent.PROBE_FAILED
+                                    },
+                                errorCode =
+                                    if (health.status == RadioHealthStatus.HEALTHY) null
+                                    else reason,
+                            )
+                        }
+                    }
+                    return@withContext endpointStore.fallbacks(id)
+                } finally {
+                    synchronized(endpointRefreshLock) {
+                        if (endpointRefreshesInFlight[id] === owned) {
+                            endpointRefreshesInFlight.remove(id)
+                        }
+                    }
+                    owned.done.complete(Unit)
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            emptyList()
+        }
+
+    /**
+     * Chooses the next playable endpoint for [station] after [failedUrl] using the stored
+     * sidecar fallbacks. The returned copy keeps the same identity/source and never points
+     * at an HTTP URL, a TuneIn placeholder or the failed URL.
+     */
+    suspend fun nextPlaybackEndpoint(
+        station: RadioStation,
+        failedUrl: String,
+    ): RadioStation? =
+        withContext(Dispatchers.IO) {
+            val id = station.uuid.trim()
+            val fallbacks = if (id.isEmpty()) emptyList() else endpointStore.fallbacks(id)
+            val chosen =
+                chooseNextRadioEndpoint(
+                    primaryUrl = station.urlResolved,
+                    fallbacks = fallbacks,
+                    failedUrl = failedUrl,
+                    nowMillis = nowMillis(),
+                    primaryOrigin = radioEndpointOriginFor(station),
+                ) ?: return@withContext null
+            val chosenUrl = chosen.url.trim()
+            if (!chosenUrl.startsWith("https://", ignoreCase = true) ||
+                isTuneInResolveEndpoint(chosenUrl)
+            ) {
+                return@withContext null
+            }
+            val chosenHls = chosen.hls || isRadioHlsUrl(chosenUrl)
+            recordDiagnostic(
+                stationUuid = id,
+                stationName = station.name,
+                url = chosenUrl,
+                event = RadioDiagnosticEvent.FAILOVER_SELECTED,
+                detail = chosen.origin.takeIf { it.isNotBlank() },
+            )
+            station.copy(urlResolved = chosenUrl, hls = chosenHls)
+        }
+
+    private fun isEndpointFresh(endpoint: RadioEndpoint, now: Long): Boolean {
+        val age = now - endpoint.checkedAtMillis
+        if (age < 0L) return false
+        return when (endpoint.status) {
+            RadioHealthStatus.HEALTHY -> age < RadioEndpointStore.HEALTHY_TTL_MILLIS
+            RadioHealthStatus.UNHEALTHY -> age < RadioEndpointStore.FAILURE_TTL_MILLIS
+            RadioHealthStatus.UNKNOWN -> false
+        }
+    }
+
+    private fun publishEndpoints() {
+        synchronized(endpointPublishLock) { publishEndpointsLocked() }
+    }
+
+    private fun publishEndpointsLocked() {
+        val snapshot = endpointStore.all()
+        if (_endpoints.value != snapshot) _endpoints.value = snapshot
+    }
+
+    private fun mutateEndpoints(mutation: () -> Boolean): Boolean =
+        synchronized(endpointPublishLock) {
+            val changed = mutation()
+            if (changed) publishEndpointsLocked()
+            changed
+        }
+
+    private fun syncEndpointCandidates(station: RadioStation) {
+        val id = station.uuid.trim()
+        if (id.isEmpty()) return
+        val origin = radioEndpointOriginFor(station)
+        val candidates =
+            station.additionalUrls.map { url -> RadioEndpointCandidate(url, origin) }
+        mutateEndpoints {
+            endpointStore.syncDiscoveredCandidates(
+                id,
+                station.urlResolved,
+                candidates,
+                nowMillis(),
+            )
+        }
+    }
+
+    /** Best-effort background fallback validation; never probes when no fallback is stored. */
+    private fun scheduleEndpointRefresh(station: RadioStation) {
+        if (!autoValidateEndpoints) return
+        val id = station.uuid.trim()
+        if (id.isEmpty()) return
+        if (endpointStore.fallbacks(id).isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                refreshRadioEndpoints(station, force = false)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Endpoint validation is advisory.
+            }
+        }
+    }
 
     /**
      * Health status honouring the [RadioHealthStore] success/failure TTLs and the resolved
@@ -344,7 +773,11 @@ class RadioRepository(
      * made: an already cached direct URL may still play, otherwise the station is unavailable.
      */
     suspend fun resolveForPlayback(station: RadioStation): RadioStation? =
-        withContext(Dispatchers.IO) { resolveForPlaybackBlocking(station) }
+        withContext(Dispatchers.IO) {
+            resolveForPlaybackBlocking(station)?.also { candidate ->
+                scheduleEndpointRefresh(candidate)
+            }
+        }
 
     /**
      * Resolves [station], probes its health on IO (honouring the TTL cache) and re-resolves
@@ -357,7 +790,11 @@ class RadioRepository(
         station: RadioStation,
         forceProbe: Boolean = false,
     ): RadioStation? =
-        withContext(Dispatchers.IO) { resolvePlayback(station, forceProbe).station }
+        withContext(Dispatchers.IO) {
+            resolvePlayback(station, forceProbe).station?.also { candidate ->
+                scheduleEndpointRefresh(candidate)
+            }
+        }
 
     /**
      * Resolves [station], probes its health on IO (honouring the TTL cache), and starts it.
@@ -425,24 +862,69 @@ class RadioRepository(
         if (id.isEmpty()) {
             return station.takeIf { it.isHttpsPlayable && !it.isTuneInPlaceholder }
         }
-        if (station.isHttpsPlayable && !station.isTuneInPlaceholder) return station
+        if (station.isHttpsPlayable && !station.isTuneInPlaceholder) {
+            syncEndpointCandidates(station)
+            return station
+        }
         if (station.isTuneIn) {
-            if (!tuneInEnabled()) return cachedTuneInFallback(id, station)
+            if (!tuneInEnabled()) {
+                val cached = cachedTuneInFallback(id, station)
+                if (cached != null) return cached.also(::syncEndpointCandidates)
+                return storedFallbackForPlayback(station)
+            }
             val resolved = tuneIn.resolveStream(station)
             if (resolved != null && resolved.isHttpsPlayable) {
                 cacheResolved(resolved)
                 return resolved
             }
-            return cachedTuneInFallback(id, station)
+            val cached = cachedTuneInFallback(id, station)
+            if (cached != null) return cached.also(::syncEndpointCandidates)
+            return storedFallbackForPlayback(station)
         }
         val fresh = client.byUuid(id)
         if (fresh != null && fresh.isHttpsPlayable) {
             store.refresh(fresh)
             reloadCached()
             indexStations(listOf(fresh))
+            syncEndpointCandidates(fresh)
             return fresh
         }
-        return cachedStation(id)?.takeIf { it.isHttpsPlayable }
+        val cached = cachedStation(id)?.takeIf { it.isHttpsPlayable }
+        if (cached != null) {
+            syncEndpointCandidates(cached)
+            return cached
+        }
+        return storedFallbackForPlayback(station)
+    }
+
+    /**
+     * Resolution-time fallback: when the primary URL cannot be resolved, selects a stored
+     * HTTPS fallback while preserving the station UUID/identity and primary favourite.
+     */
+    private fun storedFallbackForPlayback(station: RadioStation): RadioStation? {
+        val id = station.uuid.trim()
+        if (id.isEmpty()) return null
+        val fallbacks = endpointStore.fallbacks(id)
+        if (fallbacks.isEmpty()) return null
+        val chosen =
+            chooseNextRadioEndpoint(
+                primaryUrl = station.urlResolved,
+                fallbacks = fallbacks,
+                failedUrl = station.urlResolved,
+                nowMillis = nowMillis(),
+                primaryOrigin = radioEndpointOriginFor(station),
+            ) ?: return null
+        val chosenUrl = chosen.url.trim()
+        if (!chosenUrl.startsWith("https://", ignoreCase = true) ||
+            isTuneInResolveEndpoint(chosenUrl)
+        ) {
+            return null
+        }
+        syncEndpointCandidates(station)
+        return station.copy(
+            urlResolved = chosenUrl,
+            hls = chosen.hls || isRadioHlsUrl(chosenUrl),
+        )
     }
 
     /** Boolean compatibility wrapper; see [playAndRecordResult] for the detailed outcome. */
@@ -478,6 +960,7 @@ class RadioRepository(
         store.refresh(fresh)
         reloadCached()
         indexStations(listOf(fresh))
+        syncEndpointCandidates(fresh)
         return fresh
     }
 
@@ -485,6 +968,7 @@ class RadioRepository(
         store.refresh(station)
         reloadCached()
         indexStations(listOf(station))
+        syncEndpointCandidates(station)
     }
 
     private fun cachedTuneInFallback(uuid: String, station: RadioStation): RadioStation? {
@@ -504,6 +988,8 @@ class RadioRepository(
         store.recordRecent(station)
         _recents.value = store.recents()
         indexStations(listOf(station))
+        syncEndpointCandidates(station)
+        scheduleEndpointRefresh(station)
         requestLogo(station)
         onLastRadio(station.uuid)
         if (!station.isCustom) {
@@ -660,6 +1146,7 @@ class RadioRepository(
         when (result) {
             RadioFavoriteResult.ADDED -> {
                 indexStations(listOf(station))
+                syncEndpointCandidates(station)
                 requestLogo(station)
                 publishKnownHealth(listOf(station))
             }
@@ -727,6 +1214,7 @@ class RadioRepository(
             _custom.value = custom.stations()
             _favorites.value = store.favorites()
             indexStations(listOf(station))
+            syncEndpointCandidates(station)
             requestLogo(station)
             val health =
                 if (probeHealth) {
@@ -788,6 +1276,7 @@ class RadioRepository(
                 store.refresh(station)
                 reloadCached()
                 indexStations(listOf(station))
+                syncEndpointCandidates(station)
                 val health = checkHealth(station, force = true)
                 return@withContext RadioAddStationResult(
                     RadioAddStationStatus.ADDED,
@@ -904,6 +1393,12 @@ class RadioRepository(
         const val MAX_INDEX = 500
         const val TOP_CACHE_LIMIT = 8
         const val TOP_CACHE_TTL_MILLIS = 10 * 60 * 1000L
+        const val MAX_DIAGNOSTIC_UUID_CHARS = 128
+        const val MAX_DIAGNOSTIC_NAME_CHARS = 200
+        const val MAX_DIAGNOSTIC_URL_CHARS = 512
+        const val MAX_DIAGNOSTIC_EVENT_CHARS = 64
+        const val MAX_DIAGNOSTIC_DETAIL_CHARS = 240
+        const val MAX_DIAGNOSTIC_ERROR_CODE_CHARS = 128
     }
 }
 

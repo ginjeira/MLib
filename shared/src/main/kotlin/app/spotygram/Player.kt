@@ -81,6 +81,15 @@ interface Player {
         isLive: Boolean,
         mediaId: String? = null,
     ): Boolean = false
+    /**
+     * Replaces the currently playing external stream with [uri] without touching the queue,
+     * progress or saved position. Engines without external streams return false.
+     */
+    fun replaceExternalStream(
+        uri: String,
+        mimeType: String? = null,
+        isLive: Boolean = true,
+    ): Boolean = false
     /** True while an external stream owns the engine instead of the Track queue. */
     fun isExternalMode(): Boolean = false
     /** ReplayGain for the preloaded next track when a true crossfade is prepared. */

@@ -70,6 +70,30 @@ class RadioBrowserClientTest {
     }
 
     @Test
+    fun searchKeepsDistinctRawUrlAsAdditionalCandidate() {
+        val fixture =
+            """
+            [
+              {"stationuuid":"one","name":"One","url_resolved":"https://stream.example/a",
+               "url":"https://stream.example/b","lastcheckok":1,"ssl_error":0},
+              {"stationuuid":"two","name":"Two","url_resolved":"https://stream.example/a",
+               "url":"http://plain.example/a","lastcheckok":1,"ssl_error":0},
+              {"stationuuid":"three","name":"Three","url_resolved":"https://stream.example/a",
+               "url":"HTTPS://STREAM.example:443/a#same","lastcheckok":1,"ssl_error":0}
+            ]
+            """
+        val stations = client(FakeTransport { _, _ -> 200 to fixture }).search(RadioSearch())
+
+        assertEquals(
+            listOf("one", "two", "three"),
+            stations.map { it.uuid },
+        )
+        assertEquals(listOf("https://stream.example/b"), stations[0].additionalUrls)
+        assertTrue(stations[1].additionalUrls.isEmpty())
+        assertTrue(stations[2].additionalUrls.isEmpty())
+    }
+
+    @Test
     fun searchEncodesFiltersAndClampsLimit() {
         val transport = FakeTransport { _, _ -> 200 to "[]" }
         val radio = client(transport)

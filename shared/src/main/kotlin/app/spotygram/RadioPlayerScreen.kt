@@ -169,6 +169,7 @@ internal fun RadioPlayerScreen(
     val scope = rememberCoroutineScope()
     val largeText = LocalConfiguration.current.fontScale > 1.2f
     val currentUuid = station?.uuid ?: radioStationId(item)
+    var showSources by remember(currentUuid) { mutableStateOf(false) }
     val activeNow = nowPlaying.takeIf { it.stationUuid.isBlank() || it.stationUuid == currentUuid }
     val song = activeNow?.songTitle.orEmpty()
     val nowArtist = activeNow?.artist.orEmpty()
@@ -329,6 +330,17 @@ internal fun RadioPlayerScreen(
                 Text(tr(R.string.radio_open_homepage), maxLines = 1)
             }
         }
+        Spacer(Modifier.height(8.dp))
+        GlassButton(
+            onClick = { if (station != null) showSources = true },
+            enabled = station != null,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+        ) {
+            Icon(Icons.Rounded.Tune, null, Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(tr(R.string.sources), maxLines = 1)
+        }
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -438,5 +450,13 @@ internal fun RadioPlayerScreen(
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+    val activeStation = station
+    if (showSources && activeStation != null) {
+        RadioSourcesDialog(
+            app = app,
+            station = activeStation,
+            onDismiss = { showSources = false },
+        )
     }
 }

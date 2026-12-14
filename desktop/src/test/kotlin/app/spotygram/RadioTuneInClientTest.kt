@@ -206,6 +206,58 @@ class RadioTuneInClientTest {
     }
 
     @Test
+    fun resolutionKeepsAdditionalPlaylistCandidatesUpToThree() {
+        val station = tuneInStation("s1")
+        val m3u =
+            client(
+                FakeTransport { _, _ ->
+                    RadioTuneInResponse(
+                        200,
+                        """
+                        #EXTM3U
+                        https://stream.example/first
+                        https://stream.example/second
+                        http://stream.example/plain
+                        https://stream.example/third?t=1
+                        https://STREAM.example:443/second#dup
+                        https://opml.radiotime.com/Tune.ashx?id=s9
+                        https://stream.example/fourth
+                        """.trimIndent(),
+                    )
+                }
+            )
+        val resolved = m3u.resolveStream(station)!!
+        assertEquals("https://stream.example/first", resolved.urlResolved)
+        assertEquals(
+            listOf(
+                "https://stream.example/second",
+                "https://stream.example/third?t=1",
+                "https://stream.example/fourth",
+            ),
+            resolved.additionalUrls,
+        )
+
+        val pls =
+            client(
+                FakeTransport { _, _ ->
+                    RadioTuneInResponse(
+                        200,
+                        """
+                        [playlist]
+                        File1=https://stream.example/a
+                        File2=https://stream.example/b
+                        File3=https://stream.example/a
+                        NumberOfEntries=3
+                        """.trimIndent(),
+                    )
+                }
+            )
+        val fromPls = pls.resolveStream(station)!!
+        assertEquals("https://stream.example/a", fromPls.urlResolved)
+        assertEquals(listOf("https://stream.example/b"), fromPls.additionalUrls)
+    }
+
+    @Test
     fun resolutionRejectsHttpOnlyAndPrefersHttpsInMixedPlaylists() {
         val station = tuneInStation("s1")
 

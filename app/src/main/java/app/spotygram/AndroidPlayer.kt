@@ -86,6 +86,65 @@ class AndroidPlayer(
             .onFailure { Log.e(TAG, "playExternal failed uri=$uri", it) }
             .getOrDefault(false)
     }
+    override fun replaceExternalStream(
+        uri: String,
+        mimeType: String?,
+        isLive: Boolean,
+    ): Boolean {
+        if (released || !uri.trim().startsWith("https://", ignoreCase = true)) return false
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.e(
+                TAG,
+                "replaceExternalStream called off the main thread: ${Thread.currentThread().name}",
+            )
+            return false
+        }
+        val composite = crossfadePlayer
+        if (composite != null) {
+            return runCatching {
+                    composite.replaceCurrentExternalStream(uri, mimeType, isLive)
+                }
+                .onFailure { Log.e(TAG, "replaceExternalStream failed uri=$uri", it) }
+                .getOrDefault(false)
+        }
+        return runCatching {
+                val index = native.currentMediaItemIndex
+                val count = native.mediaItemCount
+                val current = native.currentMediaItem ?: return@runCatching false
+                if (!current.isExternalStreamItem()) return@runCatching false
+                if (index !in 0 until count) return@runCatching false
+                val playlist = (0 until count).map(native::getMediaItemAt)
+                if (playlist[index].mediaId != current.mediaId) return@runCatching false
+                val expectedId = current.mediaId.trim()
+                if (expectedId.isEmpty()) return@runCatching false
+                val metadata = current.mediaMetadata
+                val live =
+                    isLive ||
+                        current.liveConfiguration !=
+                            androidx.media3.common.MediaItem.LiveConfiguration.UNSET
+                val item =
+                    radioNativeMediaItem(
+                        uri = uri,
+                        title = metadata.title?.toString().orEmpty(),
+                        artist = metadata.artist?.toString(),
+                        artworkUri = metadata.artworkUri?.toString(),
+                        mimeType = mimeType,
+                        isLive = live,
+                        mediaId = expectedId,
+                    )
+                if (item.mediaId != expectedId) return@runCatching false
+                val rebuilt = playlist.toMutableList()
+                rebuilt[index] = item
+                val shouldPlay = native.playWhenReady
+                native.setMediaItems(rebuilt, index, 0L)
+                native.prepare()
+                native.playWhenReady = shouldPlay
+                if (shouldPlay) native.play()
+                true
+            }
+            .onFailure { Log.e(TAG, "replaceExternalStream failed uri=$uri", it) }
+            .getOrDefault(false)
+    }
     override fun crossfadeOverdue(): Boolean = crossfadePlayer?.crossfadeOverdue() ?: false
     override fun beginCrossfade(fadeMs: Long) = crossfadePlayer?.beginCrossfade(fadeMs) ?: false
     override fun cancelCrossfade() {

@@ -202,12 +202,23 @@ class RadioTuneInClient(
                     url.startsWith("https://", ignoreCase = true) &&
                         !url.contains("Tune.ashx", ignoreCase = true)
                 } ?: return null
+        val additional = ArrayList<String>(RADIO_MAX_FALLBACK_ENDPOINTS)
+        val seen = HashSet<String>()
+        seen += radioEndpointCanonicalUrl(resolved)
+        fun addCandidate(raw: String) {
+            if (additional.size >= RADIO_MAX_FALLBACK_ENDPOINTS) return
+            val normalized = normalizeRadioEndpointUrl(raw) ?: return
+            if (seen.add(normalized)) additional += normalized
+        }
+        for (candidate in candidates) addCandidate(candidate.trim())
+        for (existing in station.additionalUrls) addCandidate(existing)
         return station.copy(
             urlResolved = resolved,
             hls = resolved.substringBefore('?').endsWith(".m3u8", ignoreCase = true),
             lastCheckOk = true,
             sslError = false,
             source = RADIO_SOURCE_TUNEIN,
+            additionalUrls = additional.toList(),
         )
     }
 

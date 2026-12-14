@@ -59,6 +59,16 @@ class PlaybackService : MediaLibraryService() {
     private var radioReconnectJob: Job? = null
     private var radioReconnectAttempt = 0
     private var radioReconnectUuid: String? = null
+    private var radioFailoverJob: Job? = null
+    private var radioFailoverInFlight = false
+    private var radioFailoverUuid: String? = null
+    private var radioFailoverGeneration = 0L
+    private var lastRadioFailoverAttemptAtMs = 0L
+    private var lastRadioLoadErrorDiagnosticAtMs = 0L
+    private var lastRadioLoadErrorDiagnosticUrl: String? = null
+    private var lastRadioPlayerErrorDiagnosticAtMs = 0L
+    private var lastRadioPlayerErrorDiagnosticUrl: String? = null
+    private lateinit var androidPlayer: AndroidPlayer
     private var browseTracks: List<String> = emptyList()
     private val app get() = (application as AndroidApplication).model
 
@@ -98,6 +108,9 @@ class PlaybackService : MediaLibraryService() {
         private const val MAX_PAGE_SIZE = 200
         private const val MAX_ITEM_ARTWORK_BYTES = AutoLibrary.ITEM_ARTWORK_LIMIT
         private const val MAX_ARTWORK_URI_CHARS = 4 * 1024
+        private const val RADIO_FAILOVER_THROTTLE_MS = 2_000L
+        private const val RADIO_LOAD_ERROR_DIAGNOSTIC_THROTTLE_MS = 3_000L
+        private const val DIAGNOSTIC_FAILOVER_APPLIED = "failover_applied"
     }
 
     override fun onCreate() {
@@ -144,6 +157,17 @@ class PlaybackService : MediaLibraryService() {
         observeRadioPlayer(player)
         (player as? CrossfadePlayer)?.setExternalItemListener { item ->
             onExternalRadioItemChanged(item)
+        }
+        androidPlayer =
+            AndroidPlayer(
+                player,
+                listOf(app.filesDir, app.cacheDir),
+                "$packageName.updates",
+            )
+        radioBufferConfig.onRadioLoadError = { errorCount, error ->
+            app.scope.launch(Dispatchers.Main.immediate) {
+                handleRadioLoadError(player, errorCount, error)
+            }
         }
 
         val callback = object : MediaLibrarySession.Callback {
@@ -611,15 +635,7 @@ class PlaybackService : MediaLibraryService() {
                 )
             )
             .build()
-        queue =
-            PlaybackQueue(
-                app,
-                AndroidPlayer(
-                    player,
-                    listOf(app.filesDir, app.cacheDir),
-                    "$packageName.updates",
-                ),
-            )
+        queue = PlaybackQueue(app, androidPlayer)
 
         libraryObserver = app.scope.launch {
             app.library.state.collect {
@@ -738,6 +754,9 @@ class PlaybackService : MediaLibraryService() {
                     reason: Int,
                 ) {
                     val uuid = item?.radioStationUuid()
+                    if (radioFailoverInFlight && radioFailoverUuid != uuid) {
+                        cancelRadioFailover()
+                    }
                     if (uuid == null || uuid != radioReconnectUuid) {
                         resetRadioReconnect()
                     }
@@ -749,6 +768,7 @@ class PlaybackService : MediaLibraryService() {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (isPlaying) {
                         resetRadioReconnect()
+                        resetRadioFailoverCooldown()
                         beginRadioItem(player.currentMediaItem)
                         ensurePodcastProgressWatcher(player, player.currentMediaItem)
                     }
@@ -758,12 +778,16 @@ class PlaybackService : MediaLibraryService() {
                     if (playWhenReady) return
                     val item = player.currentMediaItem ?: return
                     if (item.isExternalStreamItem() && item.radioStationUuid() != null) {
+                        cancelRadioFailover()
                         resetRadioReconnect()
                     }
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_READY) resetRadioReconnect()
+                    if (playbackState == Player.STATE_READY) {
+                        resetRadioReconnect()
+                        resetRadioFailoverCooldown()
+                    }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -776,7 +800,40 @@ class PlaybackService : MediaLibraryService() {
                             "name=${error.errorCodeName} uuid=$uuid",
                         error,
                     )
-                    if (player.playWhenReady) scheduleRadioReconnect(player, uuid)
+                    val failedUrl = currentRadioStreamUrl(player) ?: ""
+                    val now = System.currentTimeMillis()
+                    if (failedUrl != lastRadioPlayerErrorDiagnosticUrl ||
+                        now - lastRadioPlayerErrorDiagnosticAtMs >=
+                            RADIO_LOAD_ERROR_DIAGNOSTIC_THROTTLE_MS
+                    ) {
+                        lastRadioPlayerErrorDiagnosticUrl = failedUrl
+                        lastRadioPlayerErrorDiagnosticAtMs = now
+                        val stationName =
+                            app.radio.station(uuid)?.name
+                                ?: item.mediaMetadata.title?.toString().orEmpty()
+                        app.radio.recordDiagnostic(
+                            stationUuid = uuid,
+                            stationName = stationName,
+                            url = failedUrl,
+                            event = RadioDiagnosticEvent.PLAYER_ERROR,
+                            detail =
+                                "state=${player.playbackState} playing=${player.isPlaying}",
+                            errorCode = error.errorCodeName,
+                        )
+                    }
+                    if (player.playWhenReady) {
+                        if (failedUrl.isNotBlank()) {
+                            requestRadioFailover(
+                                player = player,
+                                uuid = uuid,
+                                failedUrl = failedUrl,
+                                fatal = true,
+                                reason = error.errorCodeName,
+                            )
+                        } else {
+                            scheduleRadioReconnect(player, uuid)
+                        }
+                    }
                 }
 
                 // HLS stations do not carry ICY; their timed ID3 arrives as
@@ -922,6 +979,151 @@ class PlaybackService : MediaLibraryService() {
         radioReconnectJob = null
         radioReconnectAttempt = 0
         radioReconnectUuid = null
+    }
+
+    private fun resetRadioFailoverCooldown() {
+        lastRadioFailoverAttemptAtMs = 0L
+        lastRadioLoadErrorDiagnosticUrl = null
+        lastRadioLoadErrorDiagnosticAtMs = 0L
+        lastRadioPlayerErrorDiagnosticUrl = null
+        lastRadioPlayerErrorDiagnosticAtMs = 0L
+    }
+
+    private fun cancelRadioFailover() {
+        radioFailoverGeneration += 1
+        radioFailoverJob?.cancel()
+        radioFailoverJob = null
+        radioFailoverInFlight = false
+        radioFailoverUuid = null
+    }
+
+    /** Current external stream URL; main thread only, matching Media3 access rules. */
+    private fun currentRadioStreamUrl(player: Player): String? =
+        player.currentMediaItem
+            ?.localConfiguration
+            ?.uri
+            ?.toString()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+    private fun isRadioPlaybackStalled(player: Player): Boolean =
+        !player.isPlaying || player.playbackState != Player.STATE_READY
+
+    private fun handleRadioLoadError(
+        player: Player,
+        errorCount: Int,
+        error: Throwable?,
+    ) {
+        val item = player.currentMediaItem ?: return
+        if (!item.isExternalStreamItem()) return
+        val uuid = item.radioStationUuid() ?: return
+        if (!player.playWhenReady) return
+        val failedUrl = currentRadioStreamUrl(player) ?: return
+        // A healthy stream playing from its buffer must never be replaced.
+        if (!isRadioPlaybackStalled(player)) return
+        val now = System.currentTimeMillis()
+        if (failedUrl != lastRadioLoadErrorDiagnosticUrl ||
+            now - lastRadioLoadErrorDiagnosticAtMs >=
+                RADIO_LOAD_ERROR_DIAGNOSTIC_THROTTLE_MS
+        ) {
+            lastRadioLoadErrorDiagnosticUrl = failedUrl
+            lastRadioLoadErrorDiagnosticAtMs = now
+            val stationName =
+                app.radio.station(uuid)?.name
+                    ?: item.mediaMetadata.title?.toString().orEmpty()
+            app.radio.recordDiagnostic(
+                stationUuid = uuid,
+                stationName = stationName,
+                url = failedUrl,
+                event = RadioDiagnosticEvent.LOAD_ERROR,
+                detail = "stalled count=$errorCount",
+                errorCode = error?.javaClass?.simpleName ?: error?.javaClass?.name,
+            )
+        }
+        requestRadioFailover(
+            player = player,
+            uuid = uuid,
+            failedUrl = failedUrl,
+            fatal = false,
+            reason = error?.javaClass?.simpleName ?: error?.javaClass?.name ?: "stalled",
+        )
+    }
+
+    private fun requestRadioFailover(
+        player: Player,
+        uuid: String,
+        failedUrl: String,
+        fatal: Boolean,
+        reason: String? = null,
+    ) {
+        val now = System.currentTimeMillis()
+        if (radioFailoverInFlight) {
+            if (!fatal) return
+            scheduleRadioReconnect(player, uuid)
+            return
+        }
+        if (now - lastRadioFailoverAttemptAtMs < RADIO_FAILOVER_THROTTLE_MS) {
+            if (fatal) scheduleRadioReconnect(player, uuid)
+            return
+        }
+        lastRadioFailoverAttemptAtMs = now
+        radioFailoverInFlight = true
+        radioFailoverUuid = uuid
+        val generation = ++radioFailoverGeneration
+        radioFailoverJob = app.scope.launch {
+            val next =
+                try {
+                    withContext(Dispatchers.IO) {
+                        app.radio.markRadioEndpointFailed(uuid, failedUrl, reason)
+                        val station = app.radio.station(uuid) ?: return@withContext null
+                        app.radio.nextPlaybackEndpoint(station, failedUrl)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    null
+                }
+            withContext(Dispatchers.Main.immediate) {
+                if (generation != radioFailoverGeneration) return@withContext
+                radioFailoverInFlight = false
+                radioFailoverJob = null
+                radioFailoverUuid = null
+                val item = player.currentMediaItem
+                val sameStationAndUrl =
+                    item != null &&
+                        item.isExternalStreamItem() &&
+                        item.radioStationUuid() == uuid &&
+                        currentRadioStreamUrl(player) == failedUrl &&
+                        player.playWhenReady
+                if (!sameStationAndUrl) return@withContext
+                val replaced =
+                    if (next != null) {
+                        androidPlayer.replaceExternalStream(
+                            next.urlResolved,
+                            if (next.hls) EXTERNAL_HLS_MIME_TYPE else null,
+                            true,
+                        )
+                    } else {
+                        false
+                    }
+                if (next != null && replaced) {
+                    if (generation != radioFailoverGeneration) return@withContext
+                    val stationName =
+                        app.radio.station(uuid)?.name
+                            ?: item?.mediaMetadata?.title?.toString().orEmpty()
+                    app.radio.recordDiagnostic(
+                        stationUuid = uuid,
+                        stationName = stationName,
+                        url = next.urlResolved,
+                        event = DIAGNOSTIC_FAILOVER_APPLIED,
+                        detail = "from=$failedUrl fatal=$fatal",
+                    )
+                    resetRadioReconnect()
+                } else if (fatal) {
+                    scheduleRadioReconnect(player, uuid)
+                }
+            }
+        }
     }
 
     private fun isCurrentExternalRadioItem(player: Player, uuid: String): Boolean {
@@ -1751,6 +1953,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        radioBufferConfig.onRadioLoadError = null
+        cancelRadioFailover()
         libraryObserver?.cancel()
         radioObserver?.cancel()
         podcastObserver?.cancel()

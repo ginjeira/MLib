@@ -104,6 +104,52 @@ class CrossfadePlayer(
     /** True while an external (HTTP/HLS) stream owns the active engine. */
     fun isExternalMode(): Boolean = externalMode
 
+    /**
+     * Swaps the current external stream URI in place while keeping the logical queue, index,
+     * media id, metadata and now-playing identity unchanged. The inactive engine is untouched
+     * and [externalItemListener] is not notified because the station itself did not change.
+     */
+    fun replaceCurrentExternalStream(
+        uri: String,
+        mimeType: String?,
+        isLive: Boolean = true,
+    ): Boolean {
+        if (released || !externalMode) return false
+        if (!isExternalStreamUri(uri)) return false
+        if (currentIndex !in logicalItems.indices) return false
+        val current = logicalItems.getOrNull(currentIndex) ?: return false
+        val oldMediaId = current.mediaId.trim()
+        if (oldMediaId.isEmpty()) return false
+        if (active.currentMediaItem?.mediaId != oldMediaId) return false
+        val metadata = current.mediaMetadata
+        val live = isLive || current.liveConfiguration != MediaItem.LiveConfiguration.UNSET
+        val newItem =
+            radioNativeMediaItem(
+                uri = uri,
+                title = metadata?.title?.toString().orEmpty(),
+                artist = metadata?.artist?.toString(),
+                artworkUri = metadata?.artworkUri?.toString(),
+                mimeType = mimeType,
+                isLive = live,
+                mediaId = oldMediaId,
+            )
+        if (newItem.mediaId != oldMediaId) return false
+        val updated = logicalItems.toMutableList().apply { this[currentIndex] = newItem }
+        return try {
+            active.setMediaItems(listOf(newItem), 0, C.TIME_UNSET)
+            logicalItems = updated
+            clearMetadata(invalidate = false)
+            active.prepare()
+            active.playWhenReady = logicalPlayWhenReady
+            if (logicalPlayWhenReady) active.play()
+            invalidateState()
+            true
+        } catch (error: Exception) {
+            Log.e(TAG, "replace external stream failed uri=$uri", error)
+            false
+        }
+    }
+
     /** True while the notification/Auto metadata carries the crossfade label and badge. */
     val isCrossfadeMetadataActive: Boolean
         get() = metadataMode != CrossfadeMetadataMode.NONE

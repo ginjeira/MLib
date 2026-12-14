@@ -3,6 +3,7 @@ package app.spotygram
 import java.net.URLDecoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -1003,6 +1004,758 @@ class RadioRepositoryTest {
         assertEquals(1, resolver.requested.size)
     }
 
+    @Test
+    fun discoveredCandidatesSyncOnFavoriteButNotOnSearch() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val endpointStore = RadioEndpointStore(prefs)
+        val transport =
+            RoutingTransport(
+                search = {
+                    200 to
+                        arrayOf(
+                            """
+                            {"stationuuid":"u1","name":"Station u1",
+                             "url_resolved":"$https","url":"https://stream.example/backup",
+                             "lastcheckok":1,"ssl_error":0}
+                            """.trimIndent()
+                        )
+                }
+            )
+        val repository = repository(transport, store = store, endpointStore = endpointStore)
+
+        val results = repository.search("jazz", 10)
+
+        assertEquals(listOf("https://stream.example/backup"), results.single().additionalUrls)
+        assertTrue(repository.endpoints.value.isEmpty())
+        assertTrue(endpointStore.all().isEmpty())
+
+        assertTrue(repository.toggleFavorite(results.single()))
+        assertEquals(
+            listOf("https://stream.example/backup"),
+            repository.fallbackEndpoints("u1").map { it.url },
+        )
+        assertEquals(
+            RADIO_ENDPOINT_ORIGIN_BROWSER,
+            repository.fallbackEndpoints("u1").single().origin,
+        )
+        assertEquals(1, repository.endpoints.value["u1"]?.size)
+        assertEquals(1, RadioEndpointStore(prefs).fallbacks("u1").size)
+    }
+
+    @Test
+    fun playSyncsAdditionalCandidatesToEndpointSidecar() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val endpointStore = RadioEndpointStore(prefs)
+        val played = mutableListOf<RadioStation>()
+        val repository =
+            repository(
+                RoutingTransport(),
+                played,
+                store = store,
+                endpointStore = endpointStore,
+            )
+        val station =
+            station("u2", https)
+                .copy(additionalUrls = listOf("https://stream.example/alt.m3u8"))
+
+        assertTrue(repository.playAndRecord(station))
+
+        val fallback = repository.fallbackEndpoints("u2").single()
+        assertEquals("https://stream.example/alt.m3u8", fallback.url)
+        assertTrue(fallback.hls)
+        assertEquals(listOf("u2"), repository.recents.value.map { it.uuid })
+    }
+
+    @Test
+    fun nextPlaybackEndpointRotatesIdentityHlsAndKeepsPrimary() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val endpointStore = RadioEndpointStore(prefs)
+        val diagnosticsStore = RadioDiagnosticsStore(prefs)
+        val repository =
+            repository(
+                RoutingTransport(),
+                store = store,
+                endpointStore = endpointStore,
+                diagnosticsStore = diagnosticsStore,
+            )
+        val original =
+            station("u1", https)
+                .copy(
+                    additionalUrls =
+                        listOf(
+                            "https://stream.example/alt.m3u8",
+                            "https://stream.example/third",
+                        )
+                )
+        assertEquals(RadioFavoriteResult.ADDED, repository.toggleFavoriteResult(original))
+
+        val next = repository.nextPlaybackEndpoint(original, https)
+
+        assertTrue(next != null)
+        assertEquals("u1", next!!.uuid)
+        assertEquals(RADIO_SOURCE_BROWSER, next.source)
+        assertEquals("Station u1", next.name)
+        assertEquals("https://stream.example/alt.m3u8", next.urlResolved)
+        assertTrue(next.hls)
+        assertEquals(https, repository.favorites.value.single().urlResolved)
+        assertEquals(https, repository.resolveForPlayback(original)?.urlResolved)
+        assertEquals(2, repository.fallbackEndpoints("u1").size)
+        val event = repository.diagnostics.value.single()
+        assertEquals(RadioDiagnosticEvent.FAILOVER_SELECTED, event.event)
+        assertEquals("u1", event.stationUuid)
+        assertEquals("https://stream.example/alt.m3u8", event.url)
+        assertEquals(event, diagnosticsStore.all().single())
+
+        val second =
+            repository.nextPlaybackEndpoint(next, "https://stream.example/alt.m3u8")
+        assertEquals("https://stream.example/third", second?.urlResolved)
+        assertNull(repository.nextPlaybackEndpoint(station("u9", https), https))
+    }
+
+    @Test
+    fun refreshRadioEndpointsHonoursTtlForceAndDiagnostics() = runBlocking {
+        var now = 1_000L
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val endpointStore = RadioEndpointStore(prefs)
+        val diagnosticsStore = RadioDiagnosticsStore(prefs)
+        val probed = mutableListOf<String>()
+        val probe =
+            healthyProbe { url ->
+                probed += url
+                if ("bad" in url) RadioProbeResponse(503, "text/html")
+                else RadioProbeResponse(200, "audio/mpeg")
+            }
+        val repository =
+            repository(
+                RoutingTransport(),
+                store = store,
+                nowMillis = { now },
+                probe = probe,
+                endpointStore = endpointStore,
+                diagnosticsStore = diagnosticsStore,
+            )
+        val original =
+            station("u1", https)
+                .copy(
+                    additionalUrls =
+                        listOf(
+                            "https://stream.example/good",
+                            "https://stream.example/bad",
+                        )
+                )
+        assertTrue(repository.toggleFavorite(original))
+        assertTrue(repository.health.value.isEmpty())
+
+        val refreshed = repository.refreshRadioEndpoints(original)
+
+        assertEquals(2, refreshed.size)
+        assertEquals(
+            RadioHealthStatus.HEALTHY,
+            refreshed.first { it.url.endsWith("/good") }.status,
+        )
+        assertEquals(
+            RadioHealthStatus.UNHEALTHY,
+            refreshed.first { it.url.endsWith("/bad") }.status,
+        )
+        assertEquals(now, refreshed.first { it.url.endsWith("/good") }.checkedAtMillis)
+        assertEquals(
+            listOf("https://stream.example/good", "https://stream.example/bad"),
+            probed,
+        )
+        assertEquals(2, repository.diagnostics.value.size)
+        assertTrue(
+            repository.diagnostics.value.any { it.event == RadioDiagnosticEvent.PROBE_OK }
+        )
+        assertTrue(
+            repository.diagnostics.value.any { it.event == RadioDiagnosticEvent.PROBE_FAILED }
+        )
+        assertTrue(repository.health.value.isEmpty())
+
+        now += RadioEndpointStore.FAILURE_TTL_MILLIS
+        probed.clear()
+        repository.refreshRadioEndpoints(original)
+        assertEquals(listOf("https://stream.example/bad"), probed)
+
+        probed.clear()
+        repository.refreshRadioEndpoints(original, force = true)
+        assertEquals(
+            listOf("https://stream.example/good", "https://stream.example/bad"),
+            probed,
+        )
+    }
+
+    @Test
+    fun forcedRefreshDoesNotCoalesceOntoNonForcedInFlight() = runBlocking {
+        var now = 1_000L
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val endpointStore = RadioEndpointStore(prefs)
+        val probed = mutableListOf<String>()
+        val probeStarted = java.util.concurrent.CountDownLatch(1)
+        val releaseProbe = java.util.concurrent.CountDownLatch(1)
+        var calls = 0
+        val probe =
+            RadioProbe(
+                object : RadioProbeTransport {
+                    override fun execute(request: RadioProbeRequest): RadioProbeResponse {
+                        val call = synchronized(this@RadioRepositoryTest) {
+                            calls += 1
+                            calls
+                        }
+                        synchronized(probed) { probed += request.url }
+                        if (call == 1) {
+                            probeStarted.countDown()
+                            releaseProbe.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                        }
+                        return RadioProbeResponse(200, "audio/mpeg")
+                    }
+                }
+            )
+        val repository =
+            repository(
+                RoutingTransport(),
+                store = store,
+                nowMillis = { now },
+                probe = probe,
+                endpointStore = endpointStore,
+            )
+        val original =
+            station("u1", https)
+                .copy(additionalUrls = listOf("https://stream.example/fallback"))
+        assertTrue(repository.toggleFavorite(original))
+
+        kotlinx.coroutines.coroutineScope {
+            val first =
+                async(Dispatchers.Default) {
+                    repository.refreshRadioEndpoints(original, force = false)
+                }
+            assertTrue(probeStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val forced =
+                async(Dispatchers.Default) {
+                    repository.refreshRadioEndpoints(original, force = true)
+                }
+            delay(100)
+            synchronized(probed) { assertEquals(1, probed.size) }
+            releaseProbe.countDown()
+            first.await()
+            val forcedResult = forced.await()
+            assertEquals(RadioHealthStatus.HEALTHY, forcedResult.single().status)
+            assertEquals(now, forcedResult.single().checkedAtMillis)
+        }
+        synchronized(probed) {
+            assertEquals(
+                listOf(
+                    "https://stream.example/fallback",
+                    "https://stream.example/fallback",
+                ),
+                probed,
+            )
+        }
+
+        probed.clear()
+        repository.refreshRadioEndpoints(original, force = false)
+        assertTrue(probed.isEmpty())
+    }
+
+    @Test
+    fun resolutionFallsBackToStoredEndpointWhenPrimaryCannotResolve() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val endpointStore = RadioEndpointStore(prefs)
+        val played = mutableListOf<RadioStation>()
+        val repository =
+            repository(
+                RoutingTransport(byUuid = { 500 to "error" }),
+                played,
+                store = store,
+                endpointStore = endpointStore,
+            )
+        val original = station("u1", "http://plain.example/stream")
+        assertTrue(
+            endpointStore.addManualFallback(
+                original.uuid,
+                original.urlResolved,
+                "https://stream.example/fallback.m3u8",
+                1_000L,
+            )
+        )
+
+        val resolved = repository.resolveForPlayback(original)
+
+        assertTrue(resolved != null)
+        assertEquals("u1", resolved!!.uuid)
+        assertEquals("Station u1", resolved.name)
+        assertEquals(RADIO_SOURCE_BROWSER, resolved.source)
+        assertEquals("https://stream.example/fallback.m3u8", resolved.urlResolved)
+        assertTrue(resolved.hls)
+        assertEquals(
+            listOf("https://stream.example/fallback.m3u8"),
+            repository.fallbackEndpoints("u1").map { it.url },
+        )
+
+        assertEquals(RadioPlayResult.STARTED, repository.playAndRecordResult(original))
+        assertEquals("https://stream.example/fallback.m3u8", played.single().urlResolved)
+    }
+
+    @Test
+    fun tuneInPlaceholderUsesStoredFallbackWhenResolutionFails() = runBlocking {
+        val prefs = RepoPreferences()
+        val endpointStore = RadioEndpointStore(prefs)
+        val played = mutableListOf<RadioStation>()
+        val tuneIn = FakeTuneInTransport { RadioTuneInResponse(503, "") }
+        val repository =
+            repository(
+                RoutingTransport(),
+                played,
+                tuneInTransport = tuneIn,
+                endpointStore = endpointStore,
+            )
+        val placeholder = tuneInStation("s1")
+        assertTrue(
+            endpointStore.addManualFallback(
+                placeholder.uuid,
+                placeholder.urlResolved,
+                "https://stream.example/tune-fallback",
+                1_000L,
+            )
+        )
+
+        val result = repository.playAndRecordResult(placeholder)
+
+        assertEquals(RadioPlayResult.STARTED, result)
+        assertEquals("https://stream.example/tune-fallback", played.single().urlResolved)
+        assertEquals("tunein:s1", played.single().uuid)
+        assertEquals(RADIO_SOURCE_TUNEIN, played.single().source)
+        assertTrue(tuneIn.urls.any { "/Tune.ashx" in it })
+    }
+
+    @Test
+    fun tuneInKillSwitchUsesStoredFallbackWithoutTuneInRequest() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val endpointStore = RadioEndpointStore(prefs)
+        val played = mutableListOf<RadioStation>()
+        val tuneIn = FakeTuneInTransport { error("TuneIn must stay off") }
+        val repository =
+            repository(
+                RoutingTransport(),
+                played,
+                store = store,
+                tuneInTransport = tuneIn,
+                tuneInEnabled = { false },
+                endpointStore = endpointStore,
+            )
+        val placeholder = tuneInStation("s1")
+        assertTrue(
+            endpointStore.addManualFallback(
+                placeholder.uuid,
+                placeholder.urlResolved,
+                "https://stream.example/tune-fallback",
+                1_000L,
+            )
+        )
+
+        val result = repository.playAndRecordResult(placeholder)
+
+        assertEquals(RadioPlayResult.STARTED, result)
+        assertEquals("https://stream.example/tune-fallback", played.single().urlResolved)
+        assertEquals("tunein:s1", played.single().uuid)
+        assertTrue(tuneIn.urls.isEmpty())
+    }
+
+    @Test
+    fun nextPlaybackEndpointUsesStationPrimaryOriginForCustomStation() = runBlocking {
+        val prefs = RepoPreferences()
+        val endpointStore = RadioEndpointStore(prefs)
+        val diagnosticsStore = RadioDiagnosticsStore(prefs)
+        val repository =
+            repository(
+                RoutingTransport(),
+                endpointStore = endpointStore,
+                diagnosticsStore = diagnosticsStore,
+            )
+        val custom =
+            station("custom:abc", https)
+                .copy(
+                    source = RADIO_SOURCE_CUSTOM,
+                    additionalUrls = listOf("https://stream.example/alt"),
+                )
+        assertTrue(repository.toggleFavorite(custom))
+        val fallback = repository.fallbackEndpoints(custom.uuid).single()
+
+        val chosen = repository.nextPlaybackEndpoint(custom, fallback.url)
+
+        assertEquals(https, chosen?.urlResolved)
+        val event = repository.diagnostics.value.single()
+        assertEquals(RadioDiagnosticEvent.FAILOVER_SELECTED, event.event)
+        assertEquals(RADIO_ENDPOINT_ORIGIN_IMPORT, event.detail)
+    }
+
+    @Test
+    fun markRadioEndpointFailedMarksStoredFallbackAndIgnoresPrimary() = runBlocking {
+        var now = 1_000L
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val endpointStore = RadioEndpointStore(prefs)
+        val repository =
+            repository(
+                RoutingTransport(),
+                store = store,
+                nowMillis = { now },
+                endpointStore = endpointStore,
+            )
+        val original =
+            station("u1", https)
+                .copy(additionalUrls = listOf("https://stream.example/fallback"))
+        assertTrue(repository.toggleFavorite(original))
+        assertTrue(repository.health.value.isEmpty())
+
+        now = 5_000L
+        assertTrue(
+            repository.markRadioEndpointFailed(
+                "u1",
+                "https://stream.example/fallback",
+                "player_error",
+            )
+        )
+        val endpoint = repository.fallbackEndpoints("u1").single()
+        assertEquals(RadioHealthStatus.UNHEALTHY, endpoint.status)
+        assertEquals(5_000L, endpoint.checkedAtMillis)
+        assertEquals("player_error", endpoint.reason)
+        assertEquals(repository.fallbackEndpoints("u1"), repository.endpoints.value["u1"])
+        assertEquals(
+            RadioHealthStatus.UNHEALTHY,
+            RadioEndpointStore(prefs).fallbacks("u1").single().status,
+        )
+
+        assertFalse(repository.markRadioEndpointFailed("u1", https, "primary"))
+        assertFalse(repository.markRadioEndpointFailed("", "https://stream.example/fallback"))
+        assertFalse(repository.markRadioEndpointFailed("missing", https))
+        assertTrue(repository.health.value.isEmpty())
+    }
+
+    @Test
+    fun diagnosticFieldsAreSanitizedBoundedAndCannotBypassCaps() = runBlocking {
+        val repository = repository(RoutingTransport())
+        val long = "x".repeat(1_000)
+        repository.recordDiagnostic(
+            stationUuid = " u1\u0000$long ",
+            stationName = " Na\nme $long ",
+            url = "https://stream.example/\n$long",
+            event = "bad event \u00e9 $long",
+            detail = " de\ntail $long ",
+            errorCode = " co\rde $long ",
+        )
+
+        val first = repository.diagnostics.value.single()
+        assertTrue(first.stationUuid.length <= RadioRepository.MAX_DIAGNOSTIC_UUID_CHARS)
+        assertTrue(first.stationName.length <= RadioRepository.MAX_DIAGNOSTIC_NAME_CHARS)
+        assertTrue(first.url.length <= RadioRepository.MAX_DIAGNOSTIC_URL_CHARS)
+        assertTrue(first.event.length <= RadioRepository.MAX_DIAGNOSTIC_EVENT_CHARS)
+        assertTrue(
+            first.detail.orEmpty().length <= RadioRepository.MAX_DIAGNOSTIC_DETAIL_CHARS
+        )
+        assertTrue(
+            first.errorCode.orEmpty().length <= RadioRepository.MAX_DIAGNOSTIC_ERROR_CODE_CHARS
+        )
+        assertTrue(first.event.all { it.code in 0x21..0x7E })
+        assertFalse(first.stationName.any(Char::isISOControl))
+        assertFalse(first.detail.orEmpty().any(Char::isISOControl))
+        assertFalse(first.errorCode.orEmpty().any(Char::isISOControl))
+
+        repository.recordRadioDiagnostic(
+            RadioDiagnosticEvent(
+                timestampMillis = 42L,
+                stationUuid = "direct$long",
+                stationName = "Direct\n$long",
+                url = "https://stream.example/$long",
+                event = "direct\u00e9 event$long",
+                detail = "detail\t$long",
+                errorCode = "code\n$long",
+            )
+        )
+        val direct = repository.diagnostics.value.last()
+        assertEquals(42L, direct.timestampMillis)
+        assertTrue(direct.stationUuid.length <= RadioRepository.MAX_DIAGNOSTIC_UUID_CHARS)
+        assertTrue(direct.stationName.length <= RadioRepository.MAX_DIAGNOSTIC_NAME_CHARS)
+        assertTrue(direct.url.length <= RadioRepository.MAX_DIAGNOSTIC_URL_CHARS)
+        assertTrue(direct.event.length <= RadioRepository.MAX_DIAGNOSTIC_EVENT_CHARS)
+        assertTrue(direct.detail.orEmpty().length <= RadioRepository.MAX_DIAGNOSTIC_DETAIL_CHARS)
+        assertTrue(
+            direct.errorCode.orEmpty().length <= RadioRepository.MAX_DIAGNOSTIC_ERROR_CODE_CHARS
+        )
+        assertTrue(direct.event.all { it.code in 0x21..0x7E })
+
+        val before = repository.diagnostics.value.size
+        repository.recordRadioDiagnostic(RadioDiagnosticEvent(event = "\u0000\u00e9"))
+        assertEquals(before, repository.diagnostics.value.size)
+    }
+
+    @Test
+    fun reResolutionAndCustomUpdatePreserveStoredEndpoints() = runBlocking {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val custom = RadioCustomStationStore(prefs)
+        val endpointStore = RadioEndpointStore(prefs)
+        val original =
+            station("u1", "https://old.example/live")
+                .copy(additionalUrls = listOf("https://stream.example/fallback"))
+        val transport =
+            RoutingTransport(
+                byUuid = {
+                    200 to
+                        arrayOf(
+                            stationJson("u1", "https://fresh.example/live"),
+                        )
+                }
+            )
+        val repository =
+            repository(
+                transport,
+                store = store,
+                customStore = custom,
+                endpointStore = endpointStore,
+            )
+        assertTrue(repository.toggleFavorite(original))
+
+        val resolved =
+            repository.resolveForPlayback(station("u1", "http://plain.example/x"))
+
+        assertEquals("https://fresh.example/live", resolved?.urlResolved)
+        assertEquals(
+            listOf("https://stream.example/fallback"),
+            repository.fallbackEndpoints("u1").map { it.url },
+        )
+
+        val added =
+            repository.addCustomStation("https://custom.example/live", name = "Custom").station!!
+        assertTrue(
+            endpointStore.addManualFallback(
+                added.uuid,
+                added.urlResolved,
+                "https://manual.example/live",
+                1_000L,
+            )
+        )
+        assertEquals(
+            RadioAddStationStatus.ADDED,
+            repository.updateCustomStation(added.uuid, added.urlResolved, name = "Renamed").status,
+        )
+        assertEquals(
+            listOf("https://manual.example/live"),
+            repository.fallbackEndpoints(added.uuid).map { it.url },
+        )
+    }
+
+    @Test
+    fun repositoryDiagnosticsAreBoundedPersistedAndClearable() = runBlocking {
+        val prefs = RepoPreferences()
+        val diagnosticsStore = RadioDiagnosticsStore(prefs)
+        val repository =
+            repository(RoutingTransport(), diagnosticsStore = diagnosticsStore)
+
+        repeat(RadioDiagnosticsStore.MAX_EVENTS + 3) { index ->
+            repository.recordDiagnostic(
+                stationUuid = "u$index",
+                stationName = "Station $index",
+                url = "https://stream.example/$index",
+                event = RadioDiagnosticEvent.LOAD_ERROR,
+                detail = "detail-$index",
+                errorCode = "code",
+            )
+        }
+        assertEquals(RadioDiagnosticsStore.MAX_EVENTS, repository.diagnostics.value.size)
+        assertEquals("u3", repository.diagnostics.value.first().stationUuid)
+        assertEquals(RadioDiagnosticsStore.MAX_EVENTS, diagnosticsStore.all().size)
+
+        repository.recordRadioDiagnostic(
+            RadioDiagnosticEvent(
+                timestampMillis = 99L,
+                stationUuid = "direct",
+                stationName = "Direct",
+                url = https,
+                event = RadioDiagnosticEvent.PLAYER_ERROR,
+                errorCode = "decode",
+            )
+        )
+        assertEquals(RadioDiagnosticsStore.MAX_EVENTS, repository.diagnostics.value.size)
+        assertEquals("direct", repository.diagnostics.value.last().stationUuid)
+
+        repository.clearRadioDiagnostics()
+        assertTrue(repository.diagnostics.value.isEmpty())
+        assertTrue(diagnosticsStore.all().isEmpty())
+    }
+
+    @Test
+    fun radioFallbackWrappersValidateDedupeCapAndUpdateFlow() {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val endpointStore = RadioEndpointStore(prefs)
+        val repository =
+            repository(
+                RoutingTransport(),
+                store = store,
+                endpointStore = endpointStore,
+            )
+        val original = station("u1", https)
+        assertTrue(repository.toggleFavorite(original))
+        val favoritesBefore = repository.favorites.value
+
+        assertEquals(
+            RadioFallbackAddResult.INVALID,
+            repository.addRadioFallback("", https, "https://manual.example/a"),
+        )
+        assertEquals(
+            RadioFallbackAddResult.INVALID,
+            repository.addRadioFallback("u1", https, "   "),
+        )
+        assertEquals(
+            RadioFallbackAddResult.HTTPS_ONLY,
+            repository.addRadioFallback("u1", https, "http://manual.example/a"),
+        )
+        assertEquals(
+            RadioFallbackAddResult.INVALID,
+            repository.addRadioFallback(
+                "u1",
+                https,
+                "https://opml.radiotime.com/Tune.ashx?id=s1",
+            ),
+        )
+        assertEquals(
+            RadioFallbackAddResult.HTTPS_ONLY,
+            repository.addRadioFallback("u1", https, "not a url"),
+        )
+        assertEquals(
+            RadioFallbackAddResult.INVALID,
+            repository.addRadioFallback("u1", https, "https://"),
+        )
+        assertEquals(
+            RadioFallbackAddResult.DUPLICATE,
+            repository.addRadioFallback("u1", https, https),
+        )
+
+        assertEquals(
+            RadioFallbackAddResult.ADDED,
+            repository.addRadioFallback("u1", https, "https://manual.example/a"),
+        )
+        assertEquals(
+            RadioFallbackAddResult.DUPLICATE,
+            repository.addRadioFallback("u1", https, "HTTPS://Manual.Example:443/a#frag"),
+        )
+        assertEquals(
+            RadioFallbackAddResult.ADDED,
+            repository.addRadioFallback("u1", https, "https://manual.example/b"),
+        )
+        assertEquals(
+            RadioFallbackAddResult.ADDED,
+            repository.addRadioFallback("u1", https, "https://manual.example/c"),
+        )
+        assertEquals(
+            RadioFallbackAddResult.LIMIT,
+            repository.addRadioFallback("u1", https, "https://manual.example/d"),
+        )
+        assertEquals(
+            listOf(
+                "https://manual.example/a",
+                "https://manual.example/b",
+                "https://manual.example/c",
+            ),
+            repository.endpoints.value["u1"]?.map { it.url },
+        )
+        assertEquals(
+            repository.endpoints.value,
+            RadioEndpointStore(prefs).all(),
+        )
+        assertTrue(repository.fallbackEndpoints("u1").all { it.isManual })
+        assertEquals(favoritesBefore, repository.favorites.value)
+        assertEquals("u1", repository.favorites.value.single().uuid)
+        assertEquals(https, repository.favorites.value.single().urlResolved)
+
+        assertFalse(repository.removeRadioFallback("", "https://manual.example/a"))
+        assertFalse(repository.removeRadioFallback("u1", "https://manual.example/missing"))
+        assertTrue(repository.removeRadioFallback("u1", "https://manual.example/b"))
+        assertEquals(
+            listOf("https://manual.example/a", "https://manual.example/c"),
+            repository.endpoints.value["u1"]?.map { it.url },
+        )
+        assertEquals(
+            listOf("https://manual.example/a", "https://manual.example/c"),
+            RadioEndpointStore(prefs).fallbacks("u1").map { it.url },
+        )
+    }
+
+    @Test
+    fun radioFallbackAddPreservesExistingDiscoveredEndpoints() {
+        val prefs = RepoPreferences()
+        val store = RadioStore(prefs)
+        val endpointStore = RadioEndpointStore(prefs)
+        val repository =
+            repository(
+                RoutingTransport(),
+                store = store,
+                endpointStore = endpointStore,
+            )
+        val original =
+            station("u2", https)
+                .copy(additionalUrls = listOf("https://stream.example/discovered"))
+        assertTrue(repository.toggleFavorite(original))
+
+        assertEquals(
+            RadioFallbackAddResult.ADDED,
+            repository.addRadioFallback("u2", https, "https://manual.example/extra"),
+        )
+        assertEquals(
+            listOf(
+                "https://stream.example/discovered",
+                "https://manual.example/extra",
+            ),
+            repository.endpoints.value["u2"]?.map { it.url },
+        )
+        val persisted = repository.endpoints.value["u2"].orEmpty()
+        assertEquals(RADIO_ENDPOINT_ORIGIN_BROWSER, persisted.first().origin)
+        assertFalse(persisted.first().isManual)
+        assertTrue(persisted.last().isManual)
+        assertEquals(RADIO_ENDPOINT_ORIGIN_MANUAL, persisted.last().origin)
+    }
+
+    @Test
+    fun syncRadioCandidatesPublishesAdditionalUrlsWithoutFavorite() {
+        val prefs = RepoPreferences()
+        val endpointStore = RadioEndpointStore(prefs)
+        val repository =
+            repository(
+                RoutingTransport(),
+                store = RadioStore(prefs),
+                endpointStore = endpointStore,
+            )
+        val candidate =
+            station("u3", https)
+                .copy(
+                    additionalUrls =
+                        listOf(
+                            "https://stream.example/one",
+                            "https://stream.example/two.m3u8",
+                        )
+                )
+
+        repository.syncRadioCandidates(candidate)
+
+        assertEquals(
+            listOf("https://stream.example/one", "https://stream.example/two.m3u8"),
+            repository.fallbackEndpoints("u3").map { it.url },
+        )
+        assertTrue(repository.fallbackEndpoints("u3").last().hls)
+        assertEquals(
+            repository.fallbackEndpoints("u3").map { it.url },
+            repository.endpoints.value["u3"]?.map { it.url },
+        )
+        assertTrue(repository.favorites.value.isEmpty())
+    }
+
     private fun repository(
         transport: RadioBrowserTransport,
         played: MutableList<RadioStation> = mutableListOf(),
@@ -1021,6 +1774,8 @@ class RadioRepositoryTest {
         tuneInEnabled: () -> Boolean = { true },
         logoStore: RadioLogoStore? = null,
         logoResolver: RadioLogoResolver? = null,
+        endpointStore: RadioEndpointStore = RadioEndpointStore(),
+        diagnosticsStore: RadioDiagnosticsStore = RadioDiagnosticsStore(),
     ): RadioRepository =
         RadioRepository(
             store = store,
@@ -1050,6 +1805,8 @@ class RadioRepositoryTest {
             customStore = customStore,
             logoStore = logoStore,
             logoResolver = logoResolver,
+            endpointStore = endpointStore,
+            diagnosticsStore = diagnosticsStore,
         )
 
     private fun healthyProbe(

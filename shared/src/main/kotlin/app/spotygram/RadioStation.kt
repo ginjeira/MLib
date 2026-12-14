@@ -1,5 +1,6 @@
 package app.spotygram
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -29,6 +30,8 @@ data class RadioStation(
      * [RADIO_SOURCE_CUSTOM].
      */
     val source: String = RADIO_SOURCE_BROWSER,
+    /** Additional valid HTTPS fallback URLs, never including [urlResolved]. */
+    val additionalUrls: List<String> = emptyList(),
 ) {
     /** Android playback only accepts an HTTPS resolved stream. */
     val isHttpsPlayable: Boolean
@@ -67,8 +70,22 @@ data class RadioStation(
             .put("clickcount", clickCount)
             .put("votes", votes)
             .put("source", source)
+            .also { json ->
+                val primary = radioEndpointCanonicalUrl(urlResolved)
+                val extras =
+                    additionalUrls
+                        .mapNotNull { normalizeRadioEndpointUrl(it) }
+                        .filter { it != primary }
+                        .distinct()
+                        .take(MAX_ADDITIONAL_URLS)
+                if (extras.isNotEmpty()) {
+                    json.put("fallback_urls", JSONArray(extras))
+                }
+            }
 
     companion object {
+        private const val MAX_ADDITIONAL_URLS = RADIO_MAX_FALLBACK_ENDPOINTS
+
         /** Parses an API row or a persisted snapshot; malformed rows return null. */
         fun fromJson(row: JSONObject): RadioStation? =
             try {
@@ -78,6 +95,26 @@ data class RadioStation(
                 if (uuid.isEmpty() || name.isEmpty() || url.isEmpty()) {
                     null
                 } else {
+                    val additional = ArrayList<String>(MAX_ADDITIONAL_URLS)
+                    val seen = HashSet<String>()
+                    seen += radioEndpointCanonicalUrl(url)
+                    fun addCandidate(raw: String) {
+                        if (additional.size >= MAX_ADDITIONAL_URLS) return
+                        val normalized = normalizeRadioEndpointUrl(raw) ?: return
+                        if (seen.add(normalized)) additional += normalized
+                    }
+                    row.optJSONArray("fallback_urls")?.let { array ->
+                        for (index in 0 until array.length()) {
+                            if (additional.size >= MAX_ADDITIONAL_URLS) break
+                            when (val value = array.opt(index)) {
+                                null, JSONObject.NULL -> Unit
+                                else -> addCandidate(cleanText(value))
+                            }
+                        }
+                    }
+                    // Radio Browser rows expose a raw `url` alongside `url_resolved`. Keep it
+                    // as a fallback candidate only when it is a distinct playable HTTPS URL.
+                    addCandidate(row.text("url"))
                     RadioStation(
                         uuid = uuid,
                         name = name,
@@ -96,6 +133,7 @@ data class RadioStation(
                         votes = row.number("votes"),
                         source =
                             normalizeRadioSource(row.text("source")),
+                        additionalUrls = additional.toList(),
                     )
                 }
             } catch (_: Exception) {
