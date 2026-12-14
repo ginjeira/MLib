@@ -51,6 +51,8 @@ interface Platform {
     fun analyzeLoudness(file: java.io.File): LoudnessAnalysis? = null
     /** Whether [analyzeLoudness] is implemented. Only Android decodes PCM today. */
     val supportsLoudnessAnalysis: Boolean get() = false
+    fun analyzeCrossfadeEnvelope(file: java.io.File): TrackEnvelopeSummary? = null
+    val supportsCrossfadeEnvelopeAnalysis: Boolean get() = false
     val supportsAppLock: Boolean get() = false
     /** Re-encodes a picked image into a compact JPEG suitable for a stored cover. */
     fun prepareCoverImage(bytes: ByteArray, maxSize: Int = 512): ByteArray? = null

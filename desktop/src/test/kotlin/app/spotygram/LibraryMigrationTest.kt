@@ -4,6 +4,8 @@ import java.io.File
 import java.nio.file.Files
 import java.util.Locale
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlinx.coroutines.runBlocking
@@ -760,7 +762,7 @@ class LibraryMigrationTest {
                     it.moveToFirst()
                     it.getInt(0)
                 }
-            assertEquals(19, version)
+            assertEquals(20, version)
             val tables =
                 db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
                     buildList {
@@ -837,7 +839,7 @@ class LibraryMigrationTest {
                     it.moveToFirst()
                     it.getInt(0)
                 }
-            assertEquals(19, version)
+            assertEquals(20, version)
         }
 
         val repaired = library(root)
@@ -879,6 +881,238 @@ class LibraryMigrationTest {
             assertTrue(indexes.contains("radio_song_wishlist_updated"))
         }
         root.deleteRecursively()
+    }
+
+    @Test
+    fun upgradingSchemaNineteenAddsCrossfadeEnvelopeStorageAndPreservesLibrary() = runBlocking {
+        val root = Files.createTempDirectory("mlib-crossfade-schema-nineteen").toFile()
+        val trackId = "1:10"
+        try {
+            val initial = library(root)
+            try {
+                initial.reload()
+                initial.source(ChatChoice(1, "Source"), true)
+                initial.upsert(
+                    listOf(
+                        Track(trackId, 1, 10, 100, "Kept", "Artist", 180, 1_000, "Source", 1),
+                    ),
+                )
+                initial.saveLoudness(
+                    LoudnessTrackRecord(
+                        contentKey = "fk:kept",
+                        fileKey = "kept",
+                        lufs = -14.0,
+                        status = LoudnessStatus.READY,
+                    ),
+                )
+                assertTrue(
+                    initial.radioSongHistoryStore.record(
+                        "u1",
+                        "Station",
+                        "Artist",
+                        "History Song",
+                        1_000L,
+                    ),
+                )
+            } finally {
+                initial.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL("DROP INDEX IF EXISTS crossfade_envelopes_version")
+                db.execSQL("DROP INDEX IF EXISTS crossfade_envelopes_file_key")
+                db.execSQL("DROP TABLE IF EXISTS crossfade_envelopes")
+                db.execSQL("PRAGMA user_version=19")
+            }
+
+            val upgraded = library(root)
+            try {
+                upgraded.reload()
+                assertEquals("Kept", upgraded.state.value.tracks.single().title)
+                assertEquals(LoudnessStatus.READY, upgraded.loudnessRecord("fk:kept")?.status)
+                assertEquals(1, upgraded.radioSongHistoryStore.count())
+                val record =
+                    CrossfadeEnvelopeRecord(
+                        trackId = trackId,
+                        fileKey = "kept",
+                        sourceSize = 1_000L,
+                        sourceMtime = 2_000L,
+                        analyzedAt = 3_000L,
+                        summary =
+                            TrackEnvelopeSummary(
+                                headSilenceMs = 100L,
+                                headAttackMs = 50L,
+                                tailSilenceMs = 200L,
+                                tailFadeMs = 300L,
+                                bodyRmsDbfs = -15.5,
+                                durationMs = 180_000L,
+                            ),
+                    )
+                assertTrue(upgraded.crossfadeEnvelopeStore.put(record))
+                assertEquals(record, upgraded.crossfadeEnvelopeStore.get(trackId))
+            } finally {
+                upgraded.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val version =
+                    db.rawQuery("PRAGMA user_version", null).use {
+                        it.moveToFirst()
+                        it.getInt(0)
+                    }
+                assertEquals(20, version)
+                val columns =
+                    db.rawQuery("PRAGMA table_info(crossfade_envelopes)", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(1)) }
+                    }
+                assertTrue(
+                    columns.containsAll(
+                        listOf(
+                            "track_id",
+                            "file_key",
+                            "source_size",
+                            "source_mtime",
+                            "analysis_version",
+                            "analyzed_at",
+                            "head_silence_ms",
+                            "head_attack_ms",
+                            "tail_silence_ms",
+                            "tail_fade_ms",
+                            "body_rms_dbfs",
+                            "duration_ms",
+                        ),
+                    ),
+                )
+                val indexes =
+                    db.rawQuery("SELECT name FROM sqlite_master WHERE type='index'", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(0)) }
+                    }
+                assertTrue(indexes.contains("crossfade_envelopes_version"))
+                assertTrue(indexes.contains("crossfade_envelopes_file_key"))
+            }
+            val reopened = library(root)
+            try {
+                reopened.reload()
+                assertEquals(
+                    -15.5,
+                    reopened.crossfadeEnvelopeStore.get(trackId)?.summary?.bodyRmsDbfs!!,
+                    0.0,
+                )
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stampedSchemaTwentyRepairsCrossfadeEnvelopeStoragePreservingData(): Unit =
+        runBlocking {
+        val root = Files.createTempDirectory("mlib-crossfade-schema-twenty-repair").toFile()
+        val trackId = "1:11"
+        try {
+            val initial = library(root)
+            try {
+                initial.reload()
+                initial.source(ChatChoice(1, "Source"), true)
+                initial.upsert(
+                    listOf(
+                        Track(trackId, 1, 11, 101, "Kept", "Artist", 180, 1_000, "Source", 1),
+                    ),
+                )
+                assertTrue(
+                    initial.crossfadeEnvelopeStore.put(
+                        CrossfadeEnvelopeRecord(
+                            trackId = trackId,
+                            fileKey = "fk-kept",
+                            sourceSize = 1_000L,
+                            sourceMtime = 2_000L,
+                            analyzedAt = 3_000L,
+                            summary =
+                                TrackEnvelopeSummary(
+                                    headSilenceMs = 150L,
+                                    headAttackMs = 75L,
+                                    tailSilenceMs = 250L,
+                                    tailFadeMs = 900L,
+                                    bodyRmsDbfs = -17.25,
+                                    durationMs = 190_000L,
+                                ),
+                        ),
+                    ),
+                )
+            } finally {
+                initial.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val version =
+                    db.rawQuery("PRAGMA user_version", null).use {
+                        it.moveToFirst()
+                        it.getInt(0)
+                    }
+                assertEquals(20, version)
+                db.execSQL("DROP INDEX IF EXISTS crossfade_envelopes_version")
+                db.execSQL("DROP INDEX IF EXISTS crossfade_envelopes_file_key")
+                db.execSQL("ALTER TABLE crossfade_envelopes DROP COLUMN tail_fade_ms")
+            }
+
+            val repaired = library(root)
+            try {
+                repaired.reload()
+                assertEquals("Kept", repaired.state.value.tracks.single().title)
+                val record = repaired.crossfadeEnvelopeStore.get(trackId)
+                assertNotNull(record)
+                val found = record!!
+                assertEquals("fk-kept", found.fileKey)
+                assertEquals(150L, found.summary.headSilenceMs)
+                assertEquals(75L, found.summary.headAttackMs)
+                assertEquals(250L, found.summary.tailSilenceMs)
+                assertEquals(0L, found.summary.tailFadeMs)
+                assertEquals(-17.25, found.summary.bodyRmsDbfs, 0.0)
+                assertEquals(190_000L, found.summary.durationMs)
+                assertTrue(
+                    repaired.crossfadeEnvelopeStore.put(
+                        CrossfadeEnvelopeRecord(
+                            trackId = "track-new",
+                            summary = TrackEnvelopeSummary(tailFadeMs = 800L),
+                        ),
+                    ),
+                )
+                assertEquals(800L, repaired.crossfadeEnvelopeStore.get("track-new")?.summary?.tailFadeMs)
+            } finally {
+                repaired.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val columns =
+                    db.rawQuery("PRAGMA table_info(crossfade_envelopes)", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(1)) }
+                    }
+                assertTrue(columns.contains("tail_fade_ms"))
+                val indexes =
+                    db.rawQuery("SELECT name FROM sqlite_master WHERE type='index'", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(0)) }
+                    }
+                assertTrue(indexes.contains("crossfade_envelopes_version"))
+                assertTrue(indexes.contains("crossfade_envelopes_file_key"))
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL("DROP TABLE crossfade_envelopes")
+            }
+            val recreated = library(root)
+            try {
+                recreated.reload()
+                assertEquals("Kept", recreated.state.value.tracks.single().title)
+                assertNull(recreated.crossfadeEnvelopeStore.get(trackId))
+                assertTrue(
+                    recreated.crossfadeEnvelopeStore.put(
+                        CrossfadeEnvelopeRecord(trackId = trackId, fileKey = "rebuilt"),
+                    ),
+                )
+                assertEquals("rebuilt", recreated.crossfadeEnvelopeStore.get(trackId)?.fileKey)
+            } finally {
+                recreated.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

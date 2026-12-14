@@ -17,11 +17,12 @@ class Library(private val platform: Platform) : AutoCloseable {
     val sync: LibrarySync = LibrarySync(platform, { writableDatabase }, { reload() })
     private val publishing = Mutex()
     private val storage = lazy {
-        platform.openDatabase("library.db", 19, ::onCreate, ::onUpgrade, ::onOpen)
+        platform.openDatabase("library.db", 20, ::onCreate, ::onUpgrade, ::onOpen)
     }
     private val loudnessStorage = lazy { LoudnessStore(database) }
     internal val podcastStore by lazy { PodcastStore(writableDatabase) }
     internal val radioSongHistoryStore by lazy { RadioSongHistoryStore(writableDatabase) }
+    internal val crossfadeEnvelopeStore by lazy { CrossfadeEnvelopeStore(writableDatabase) }
     private val database
         get() = storage.value
 
@@ -59,6 +60,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         createLoudnessStorage(db)
         createPodcastStorage(db)
         createRadioHistoryStorage(db)
+        createCrossfadeEnvelopeStorage(db)
         sync.install(db)
     }
 
@@ -143,6 +145,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         if (oldVersion < 17) createPodcastStorage(db)
         if (oldVersion < 18) addPodcastShowOrder(db)
         if (oldVersion < 19) createRadioHistoryStorage(db)
+        if (oldVersion < 20) createCrossfadeEnvelopeStorage(db)
     }
 
     private fun addTrackFacetStorage(db: SqlDatabase) {
@@ -425,6 +428,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         createAlbumStorage(db)
         createLoudnessStorage(db)
         createRadioHistoryStorage(db)
+        createCrossfadeEnvelopeStorage(db)
         sync.opened(db)
         // TDLib file IDs belong to one client lifetime, not to the persisted catalog.
         // Clear old bindings before any new audio/thumbnail completion can match them.

@@ -15,6 +15,8 @@ import org.json.JSONArray
 private val playbackRandom = SecureRandom()
 
 private const val CROSSFADE_GAIN_WAIT_MS = 750L
+private const val CROSSFADE_ADAPTIVE_RESCHEDULE_TOLERANCE_MS = CROSSFADE_STEP_MS
+private const val CROSSFADE_MAX_RESCHEDULES = 4
 
 fun randomTrack(tracks: List<Track>): Track? {
     val playable = tracks.filter { it.local || it.available }
@@ -672,6 +674,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             app.platform.logCrossfade("next gain preload cleared (no next track)")
             return
         }
+        if (crossfadeSeconds > 0) app.requestCrossfadeEnvelope(item.mediaId)
         app.platform.logCrossfade("next gain preload start id=${item.mediaId}")
         nextReplayGainJob =
             scope.launch {
@@ -984,7 +987,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             skip("external")
             return
         }
-        val fadeMs = crossfadeSeconds * 1000L
+        val configuredFadeMs = crossfadeSeconds * 1000L
         if (crossfadeSeconds <= 0) {
             skip("disabled")
             return
@@ -1030,12 +1033,27 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         val key = "$id:$durationMs"
         // The pending job already owns this decision; logging every progress tick would be noise.
         if (key == crossfadeStartKey) return
+        val nextEnvelopeItem = nextQueueItem()
+        app.requestCrossfadeEnvelope(id)
+        nextEnvelopeItem?.let { app.requestCrossfadeEnvelope(it.mediaId) }
+        val outgoingSummary = app.cachedCrossfadeEnvelope(id)
+        val incomingSummary = nextEnvelopeItem?.let { app.cachedCrossfadeEnvelope(it.mediaId) }
+        // LUFS bias is intentionally omitted here: resolving measured/album loudness would
+        // require database I/O on the playback path, so adaptive scheduling uses cached
+        // envelope summaries only until a cheap source is available.
+        val adaptiveDecision =
+            adaptiveCrossfadeFadeMs(
+                configuredFadeMs,
+                outgoingSummary,
+                incomingSummary,
+            )
+        val initialFadeMs = adaptiveDecision.fadeMs
         val delayMs =
             crossfadeStartDelayMs(
                 durationMs,
                 exo.currentPosition,
                 exo.playbackParameters.speed,
-                fadeMs,
+                initialFadeMs,
             )
         if (delayMs < 0L) {
             skip("ended", id)
@@ -1048,83 +1066,232 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         // A zero delay still launches: the composite shortens the ramp to the time that is left.
         crossfadeStartKey = key
         crossfadeSkipLogKey = null
-        crossfadeSchedule =
-            scope.launch {
-                if (delayMs > 0L) delay(delayMs)
-                crossfadeSchedule = null
-                if (exo.currentMediaItem?.mediaId != id) {
-                    skip("id_changed", id)
-                    crossfadeStartKey = null
-                    return@launch
+        app.platform.logCrossfade(
+            "adaptive crossfade outgoing=$id next=${nextEnvelopeItem?.mediaId} " +
+                "configuredMs=$configuredFadeMs fadeMs=$initialFadeMs " +
+                "adaptive=${adaptiveDecision.adaptive} " +
+                "outEnvelope=${outgoingSummary != null} inEnvelope=${incomingSummary != null}"
+        )
+        fun adaptiveDecisionFor(nextId: String): AdaptiveCrossfadeDecision =
+            adaptiveCrossfadeFadeMs(
+                configuredFadeMs,
+                app.cachedCrossfadeEnvelope(id),
+                app.cachedCrossfadeEnvelope(nextId),
+            )
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val selfJob = currentCoroutineContext()[Job]
+            var nextItem: MediaItem? = null
+            var fadeMs = initialFadeMs
+            var currentDecision = adaptiveDecision
+            var pendingDelayMs = delayMs
+            var reschedules = 0
+
+            suspend fun awaitAdaptiveStart(): Boolean {
+                while (true) {
+                    if (pendingDelayMs > 0L) delay(pendingDelayMs)
+                    pendingDelayMs = 0L
+                    if (exo.currentMediaItem?.mediaId != id) {
+                        skip("id_changed", id)
+                        return false
+                    }
+                    if (!exo.isPlaying) {
+                        skip("not_playing_after_wait", id)
+                        return false
+                    }
+                    val candidate = nextQueueItem()
+                    if (candidate == null) {
+                        skip("no_next", id)
+                        return false
+                    }
+                    nextItem = candidate
+                    app.requestCrossfadeEnvelope(id)
+                    app.requestCrossfadeEnvelope(candidate.mediaId)
+                    val decision = adaptiveDecisionFor(candidate.mediaId)
+                    val liveDuration = exo.duration.takeIf { it > 0L } ?: durationMs
+                    val delayNow =
+                        crossfadeStartDelayMs(
+                            liveDuration,
+                            exo.currentPosition,
+                            exo.playbackParameters.speed,
+                            decision.fadeMs,
+                        )
+                    if (delayNow < 0L) {
+                        skip("ended", id)
+                        return false
+                    }
+                    fadeMs = decision.fadeMs
+                    currentDecision = decision
+                    if (delayNow <= CROSSFADE_ADAPTIVE_RESCHEDULE_TOLERANCE_MS) return true
+                    if (reschedules < CROSSFADE_MAX_RESCHEDULES) {
+                        reschedules++
+                        pendingDelayMs = delayNow
+                        continue
+                    }
+                    // Bounded fallback: wait the remaining delay once, then revalidate the
+                    // cheap gates and accept the newest decision without another loop.
+                    delay(delayNow)
+                    if (exo.currentMediaItem?.mediaId != id) {
+                        skip("id_changed", id)
+                        return false
+                    }
+                    if (!exo.isPlaying) {
+                        skip("not_playing_after_wait", id)
+                        return false
+                    }
+                    val finalItem = nextQueueItem()
+                    if (finalItem == null) {
+                        skip("no_next", id)
+                        return false
+                    }
+                    nextItem = finalItem
+                    app.requestCrossfadeEnvelope(id)
+                    app.requestCrossfadeEnvelope(finalItem.mediaId)
+                    val finalDecision = adaptiveDecisionFor(finalItem.mediaId)
+                    val finalDelay =
+                        crossfadeStartDelayMs(
+                            exo.duration.takeIf { it > 0L } ?: durationMs,
+                            exo.currentPosition,
+                            exo.playbackParameters.speed,
+                            finalDecision.fadeMs,
+                        )
+                    if (finalDelay < 0L) {
+                        skip("ended", id)
+                        return false
+                    }
+                    fadeMs = finalDecision.fadeMs
+                    currentDecision = finalDecision
+                    return true
                 }
-                if (!exo.isPlaying) {
-                    skip("not_playing_after_wait", id)
-                    crossfadeStartKey = null
-                    return@launch
-                }
-                val nextItem = nextQueueItem()
-                if (nextItem == null) {
-                    skip("no_next", id)
-                    crossfadeStartKey = null
-                    return@launch
-                }
-                if (
-                    shouldPreloadNextGain(
-                        nextItem.mediaId,
-                        nextGain,
-                        nextReplayGainJob?.isActive == true,
-                    )
-                ) {
-                    preloadNextReplayGain(nextItem)
-                }
-                val job = nextReplayGainJob?.takeIf { it.isActive }
-                val needsWait = !crossfadeTargetResolved(nextItem.mediaId, nextGain) && job != null
-                if (needsWait) {
-                    withTimeoutOrNull(CROSSFADE_GAIN_WAIT_MS) { job.join() }
-                }
-                // The wait may outlast a pause, handoff or queue edit.
-                if (exo.currentMediaItem?.mediaId != id) {
-                    skip("id_changed", id)
-                    crossfadeStartKey = null
-                    return@launch
-                }
-                if (!exo.isPlaying) {
-                    skip("not_playing_after_wait", id)
-                    crossfadeStartKey = null
-                    return@launch
-                }
-                if (needsWait) {
-                    app.platform.logCrossfade(
-                        "next gain wait result id=${nextItem.mediaId} " +
-                            "resolved=${crossfadeTargetResolved(nextItem.mediaId, nextGain)} " +
-                            "ready=${nextGain.ready}"
-                    )
-                }
-                if (!crossfadeTargetResolved(nextItem.mediaId, nextGain)) {
-                    // A timeout means "skip the overlap", never "fade without gain". The
-                    // composite keeps the normal advance armed, so playback is safe (CF-01).
-                    // Clearing the key lets a later tick retry the lookup instead of latching.
-                    app.platform.logCrossfade(
-                        "next gain not ready after up to ${CROSSFADE_GAIN_WAIT_MS}ms " +
-                            "id=${nextItem.mediaId} ready=${nextGain.ready}; " +
-                            "skipping overlap (normal advance) reason=gain_not_ready"
-                    )
-                    crossfadeStartKey = null
-                    return@launch
-                }
-                val info = nextGain.info
-                val target = nextGain.target
-                app.platform.logCrossfade(
-                    "begin crossfade outgoing=$id next=${nextItem.mediaId} " +
-                        "gain=${target?.gainDb ?: info?.gainDb} source=${target?.source} " +
-                        "peak=${info?.peak}"
-                )
-                if (exo.beginCrossfade(fadeMs)) return@launch
-                // No true overlap was possible. The composite keeps the normal transition; no
-                // fade-out/fade-in is applied.
-                skip("begin_rejected", id)
-                crossfadeStartKey = null
             }
+
+            try {
+                while (true) {
+                    if (!awaitAdaptiveStart()) {
+                        crossfadeStartKey = null
+                        return@launch
+                    }
+                    val currentNext =
+                        nextItem
+                            ?: run {
+                                skip("no_next", id)
+                                crossfadeStartKey = null
+                                return@launch
+                            }
+                    if (
+                        shouldPreloadNextGain(
+                            currentNext.mediaId,
+                            nextGain,
+                            nextReplayGainJob?.isActive == true,
+                        )
+                    ) {
+                        preloadNextReplayGain(currentNext)
+                    }
+                    val gainJob = nextReplayGainJob?.takeIf { it.isActive }
+                    val needsWait =
+                        !crossfadeTargetResolved(currentNext.mediaId, nextGain) &&
+                            gainJob != null
+                    if (needsWait) {
+                        withTimeoutOrNull(CROSSFADE_GAIN_WAIT_MS) { gainJob.join() }
+                    }
+                    // The wait may outlast a pause, handoff or queue edit.
+                    if (exo.currentMediaItem?.mediaId != id) {
+                        skip("id_changed", id)
+                        crossfadeStartKey = null
+                        return@launch
+                    }
+                    if (!exo.isPlaying) {
+                        skip("not_playing_after_wait", id)
+                        crossfadeStartKey = null
+                        return@launch
+                    }
+                    if (needsWait) {
+                        app.platform.logCrossfade(
+                            "next gain wait result id=${currentNext.mediaId} " +
+                                "resolved=${crossfadeTargetResolved(currentNext.mediaId, nextGain)} " +
+                                "ready=${nextGain.ready}"
+                        )
+                    }
+                    if (!crossfadeTargetResolved(currentNext.mediaId, nextGain)) {
+                        // A timeout means "skip the overlap", never "fade without gain". The
+                        // composite keeps the normal advance armed, so playback is safe (CF-01).
+                        // Clearing the key lets a later tick retry the lookup instead of latching.
+                        app.platform.logCrossfade(
+                            "next gain not ready after up to ${CROSSFADE_GAIN_WAIT_MS}ms " +
+                                "id=${currentNext.mediaId} ready=${nextGain.ready}; " +
+                                "skipping overlap (normal advance) reason=gain_not_ready"
+                        )
+                        crossfadeStartKey = null
+                        return@launch
+                    }
+                    // Recompute once more after the gain wait so a summary that arrived while
+                    // waiting can delay the start when it shortened the fade.
+                    app.requestCrossfadeEnvelope(id)
+                    app.requestCrossfadeEnvelope(currentNext.mediaId)
+                    val finalDecision = adaptiveDecisionFor(currentNext.mediaId)
+                    val finalDelay =
+                        crossfadeStartDelayMs(
+                            exo.duration.takeIf { it > 0L } ?: durationMs,
+                            exo.currentPosition,
+                            exo.playbackParameters.speed,
+                            finalDecision.fadeMs,
+                        )
+                    if (finalDelay < 0L) {
+                        skip("ended", id)
+                        crossfadeStartKey = null
+                        return@launch
+                    }
+                    fadeMs = finalDecision.fadeMs
+                    currentDecision = finalDecision
+                    if (finalDelay > CROSSFADE_ADAPTIVE_RESCHEDULE_TOLERANCE_MS) {
+                        if (reschedules < CROSSFADE_MAX_RESCHEDULES) {
+                            reschedules++
+                            pendingDelayMs = finalDelay
+                            continue
+                        }
+                        delay(finalDelay)
+                        if (exo.currentMediaItem?.mediaId != id) {
+                            skip("id_changed", id)
+                            crossfadeStartKey = null
+                            return@launch
+                        }
+                        if (!exo.isPlaying) {
+                            skip("not_playing_after_wait", id)
+                            crossfadeStartKey = null
+                            return@launch
+                        }
+                        if (!crossfadeTargetResolved(currentNext.mediaId, nextGain)) {
+                            app.platform.logCrossfade(
+                                "next gain not ready after up to ${CROSSFADE_GAIN_WAIT_MS}ms " +
+                                    "id=${currentNext.mediaId} ready=${nextGain.ready}; " +
+                                    "skipping overlap (normal advance) reason=gain_not_ready"
+                            )
+                            crossfadeStartKey = null
+                            return@launch
+                        }
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val info = nextGain.info
+                    val target = nextGain.target
+                    app.platform.logCrossfade(
+                        "begin crossfade outgoing=$id next=${currentNext.mediaId} " +
+                            "fadeMs=$fadeMs configuredMs=$configuredFadeMs " +
+                            "adaptive=${currentDecision.adaptive} " +
+                            "gain=${target?.gainDb ?: info?.gainDb} source=${target?.source} " +
+                            "peak=${info?.peak}"
+                    )
+                    if (exo.beginCrossfade(fadeMs)) return@launch
+                    // No true overlap was possible. The composite keeps the normal transition; no
+                    // fade-out/fade-in is applied.
+                    skip("begin_rejected", id)
+                    crossfadeStartKey = null
+                    return@launch
+                }
+            } finally {
+                if (crossfadeSchedule === selfJob) crossfadeSchedule = null
+            }
+        }
+        crossfadeSchedule = job
+        job.start()
     }
 
     fun setMode(

@@ -696,6 +696,7 @@
     <string name="crossfade_seconds">%1$d s</string>
     <string name="crossfade_summary">Crossfade · %1$d s</string>
     <string name="crossfade_help">Overlaps the end of one track with the start of the next. Off disables crossfade.</string>
+    <string name="crossfade_adaptive_help">When crossfade is enabled, MLib locally analyzes each track\'s opening and ending silence and fade and adjusts the overlap within the selected duration. The selected value is the maximum; playback uses the fixed overlap until analysis is available. Analysis stays on this device.</string>
     <string name="crossfade_mode_crossfade">Crossfade</string>
     <string name="crossfade_badge_xf">XF</string>
     <string name="crossfade_outgoing">Outgoing</string>

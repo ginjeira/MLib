@@ -43,6 +43,49 @@ class CrossfadeSchedulingTest {
     }
 
     @Test
+    fun adaptiveSummaryThatShortensFadeDelaysStartUntilTheNewWindow() {
+        val configuredFadeMs = 12_000L
+        val outgoing = TrackEnvelopeSummary(tailSilenceMs = 6_000L)
+        val fixedFade = adaptiveCrossfadeFadeMs(configuredFadeMs).fadeMs
+        val adaptiveFade = adaptiveCrossfadeFadeMs(configuredFadeMs, outgoing = outgoing).fadeMs
+        assertEquals(12_000L, fixedFade)
+        assertEquals(6_000L, adaptiveFade)
+
+        // At the fixed fallback start the adaptive window still wants to wait.
+        val fallbackDelay = crossfadeStartDelayMs(120_000L, 100_000L, 1f, fixedFade)
+        assertEquals(8_000L, fallbackDelay)
+        val afterFallback = crossfadeStartDelayMs(
+            120_000L,
+            100_000L + fallbackDelay,
+            1f,
+            adaptiveFade,
+        )
+        assertEquals(6_000L, afterFallback)
+        assertTrue(afterFallback > 50L)
+        // Waiting that extra delay lands on the shortened fade window and starts now.
+        assertEquals(
+            0L,
+            crossfadeStartDelayMs(
+                120_000L,
+                100_000L + fallbackDelay + afterFallback,
+                1f,
+                adaptiveFade,
+            ),
+        )
+    }
+
+    @Test
+    fun shortenedFadeInsideOldWindowStillWaitsRatherThanEndingEarly() {
+        val fixedDelay = crossfadeStartDelayMs(120_000L, 110_000L, 1f, 12_000L)
+        assertEquals(0L, fixedDelay)
+        val adaptiveDelay = crossfadeStartDelayMs(120_000L, 110_000L, 1f, 6_000L)
+        assertEquals(4_000L, adaptiveDelay)
+        assertTrue(adaptiveDelay > 0L)
+        // The desired start never extends past the track end.
+        assertTrue(adaptiveDelay < 120_000L - 110_000L)
+    }
+
+    @Test
     fun machineIsNotOverdueWithinItsExpectedDuration() {
         assertFalse(crossfadeMachineOverdue(nowMs = 1_000L, startedAtMs = 0L, fadeMs = 1_000L))
     }

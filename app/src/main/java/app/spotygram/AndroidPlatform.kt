@@ -226,6 +226,11 @@ class AndroidPlatform(val context: AndroidApplication) : Platform {
 
     override val supportsLoudnessAnalysis = true
 
+    override fun analyzeCrossfadeEnvelope(file: java.io.File): TrackEnvelopeSummary? =
+        AndroidLoudnessAnalyzer.analyze(file)?.envelope
+
+    override val supportsCrossfadeEnvelopeAnalysis = true
+
     override fun personalMessageLink(user: Long, message: Long, account: Long): String =
         "tg://openmessage?user_id=$user&message_id=$message" +
             if (account > 0) "&account_user_id=$account" else ""

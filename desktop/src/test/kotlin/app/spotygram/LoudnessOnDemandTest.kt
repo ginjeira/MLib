@@ -310,11 +310,337 @@ class LoudnessOnDemandTest {
         }
     }
 
+    @Test
+    fun bulkJobPersistsEnvelopeForLinkedTrack() {
+        val envelope =
+            TrackEnvelopeSummary(
+                headSilenceMs = 120L,
+                headAttackMs = 80L,
+                tailSilenceMs = 500L,
+                tailFadeMs = 900L,
+                bodyRmsDbfs = -16.5,
+                durationMs = 180_000L,
+            )
+        withApp(
+            analyzer = { analysis().copy(envelope = envelope) }
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val cached = File(root, "bulk.mp3").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            val track =
+                track(fileId = 7, fileKey = "bulk-key").copy(
+                    path = cached.path,
+                    size = cached.length(),
+                )
+            app.library.state.value = LibraryState(tracks = listOf(track))
+
+            app.runLoudnessJob(setOf(track.id))
+
+            assertEquals(
+                LoudnessStatus.READY,
+                app.library.loudnessStore().track("fk:bulk-key")?.status,
+            )
+            val stored = app.library.crossfadeEnvelopeStore.get(track.id)
+            assertNotNull(stored)
+            assertEquals("bulk-key", stored!!.fileKey)
+            assertEquals(cached.length(), stored.sourceSize)
+            assertEquals(cached.lastModified(), stored.sourceMtime)
+            assertEquals(envelope, stored.summary)
+            assertEquals(envelope, app.cachedCrossfadeEnvelope(track.id))
+        }
+    }
+
+    @Test
+    fun requireEnvelopeRedecodesReadyRecordMissingEnvelopeOnce() {
+        val calls = AtomicInteger()
+        val envelope =
+            TrackEnvelopeSummary(
+                tailSilenceMs = 750L,
+                tailFadeMs = 1_250L,
+                bodyRmsDbfs = -15.0,
+                durationMs = 180_000L,
+            )
+        withApp(
+            analyzer = {
+                calls.incrementAndGet()
+                analysis().copy(envelope = envelope)
+            }
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val cached = File(root, "ready-envelope.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val track =
+                track(fileId = 7, fileKey = "ready-envelope").copy(size = cached.length())
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, cached, complete = true)
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:ready-envelope",
+                    fileKey = "ready-envelope",
+                    sourceSize = cached.length(),
+                    sourceMtime = cached.lastModified(),
+                    lufs = -14.0,
+                    truePeakDbtp = -2.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+
+            assertTrue(app.ensureTrackLoudness(track.id, requireEnvelope = true))
+            assertEquals(1, calls.get())
+            assertEquals(
+                LoudnessStatus.READY,
+                app.library.loudnessStore().track("fk:ready-envelope")?.status,
+            )
+            assertEquals(envelope, app.cachedCrossfadeEnvelope(track.id))
+            assertNotNull(app.library.crossfadeEnvelopeStore.get(track.id))
+
+            assertFalse(app.ensureTrackLoudness(track.id, requireEnvelope = true))
+            assertEquals(1, calls.get())
+        }
+    }
+
+    @Test
+    fun measuredEnvelopeRequestUsesSingleLoudnessDecodeAndSavesBoth() {
+        val calls = AtomicInteger()
+        val envelope =
+            TrackEnvelopeSummary(
+                headSilenceMs = 100L,
+                tailSilenceMs = 400L,
+                tailFadeMs = 800L,
+                bodyRmsDbfs = -17.0,
+                durationMs = 180_000L,
+            )
+        withApp(
+            analyzer = {
+                calls.incrementAndGet()
+                analysis().copy(envelope = envelope)
+            }
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val cached = File(root, "measured-envelope.mp3").apply { writeBytes(byteArrayOf(5, 6, 7)) }
+            val track =
+                track(fileId = 7, fileKey = "measured-envelope").copy(size = cached.length())
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, cached, complete = true)
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:measured-envelope",
+                    fileKey = "measured-envelope",
+                    sourceSize = cached.length(),
+                    sourceMtime = cached.lastModified(),
+                    lufs = -14.0,
+                    truePeakDbtp = -2.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+
+            app.requestCrossfadeEnvelope(track.id)
+            awaitEnvelope(app, track.id)
+
+            assertEquals(1, calls.get())
+            assertEquals(envelope, app.cachedCrossfadeEnvelope(track.id))
+            assertEquals(
+                LoudnessStatus.READY,
+                app.library.loudnessStore().track("fk:measured-envelope")?.status,
+            )
+            assertNotNull(app.library.crossfadeEnvelopeStore.get(track.id))
+        }
+    }
+
+    @Test
+    fun inFlightLoudnessRequestSavesEnvelopeForConcurrentCrossfadeRequest() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val envelope =
+            TrackEnvelopeSummary(
+                tailSilenceMs = 300L,
+                tailFadeMs = 700L,
+                bodyRmsDbfs = -16.0,
+                durationMs = 180_000L,
+            )
+        withApp(
+            analyzer = {
+                started.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                calls.incrementAndGet()
+                analysis().copy(envelope = envelope)
+            }
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val cached = File(root, "inflight.mp3").apply { writeBytes(byteArrayOf(9, 8, 7)) }
+            val track = track(fileId = 7, fileKey = "inflight").copy(size = cached.length())
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, cached, complete = true)
+
+            app.requestTrackLoudness(track.id)
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            app.requestCrossfadeEnvelope(track.id)
+            release.countDown()
+
+            awaitReady(app.library.loudnessStore(), "fk:inflight")
+            awaitEnvelope(app, track.id)
+            assertEquals(1, calls.get())
+            assertEquals(envelope, app.cachedCrossfadeEnvelope(track.id))
+        }
+    }
+
+    @Test
+    fun nonMeasuredEnvelopeRequestUsesEnvelopeAnalyzerWithoutLoudnessRecords() {
+        val loudnessCalls = AtomicInteger()
+        val envelopeCalls = AtomicInteger()
+        val envelope =
+            TrackEnvelopeSummary(
+                headSilenceMs = 50L,
+                tailSilenceMs = 250L,
+                tailFadeMs = 500L,
+                bodyRmsDbfs = -14.0,
+                durationMs = 180_000L,
+            )
+        withApp(
+            supported = true,
+            analyzer = {
+                loudnessCalls.incrementAndGet()
+                analysis()
+            },
+            envelopeAnalyzer = {
+                envelopeCalls.incrementAndGet()
+                envelope
+            },
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.REPLAYGAIN)
+            val cached = File(root, "separate.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val track =
+                track(fileId = 7, fileKey = "separate").copy(size = cached.length())
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, cached, complete = true)
+
+            app.requestCrossfadeEnvelope(track.id)
+            awaitEnvelope(app, track.id)
+
+            assertEquals(1, envelopeCalls.get())
+            assertEquals(0, loudnessCalls.get())
+            assertEquals(envelope, app.cachedCrossfadeEnvelope(track.id))
+            assertNull(app.library.loudnessStore().track("fk:separate"))
+            assertNotNull(app.library.crossfadeEnvelopeStore.get(track.id))
+        }
+    }
+
+    @Test
+    fun envelopeCacheRejectsMetadataMismatchAndReplacesStaleRecord() {
+        val calls = AtomicInteger()
+        val envelopes =
+            listOf(
+                TrackEnvelopeSummary(tailSilenceMs = 100L, durationMs = 180_000L),
+                TrackEnvelopeSummary(tailSilenceMs = 600L, durationMs = 180_000L),
+                TrackEnvelopeSummary(tailSilenceMs = 900L, durationMs = 180_000L),
+            )
+        withApp(
+            supported = true,
+            analyzer = { analysis() },
+            envelopeAnalyzer = {
+                envelopes[calls.getAndIncrement().coerceAtMost(envelopes.lastIndex)]
+            },
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.REPLAYGAIN)
+            val cached = File(root, "freshness.mp3").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            val original =
+                track(fileId = 7, fileKey = "fresh-key").copy(
+                    path = cached.path,
+                    size = cached.length(),
+                )
+            app.library.state.value = LibraryState(tracks = listOf(original))
+            app.telegram.files[7] = state(7, cached, complete = true)
+
+            app.requestCrossfadeEnvelope(original.id)
+            assertEquals(envelopes[0], awaitEnvelope(app, original.id))
+            assertEquals(1, calls.get())
+
+            // A fileKey change fails closed immediately until reanalysis replaces the record.
+            val renamed = original.copy(fileKey = "renamed-key")
+            app.library.state.value = LibraryState(tracks = listOf(renamed))
+            assertNull(app.cachedCrossfadeEnvelope(renamed.id))
+            app.requestCrossfadeEnvelope(renamed.id)
+            assertEquals(envelopes[1], awaitEnvelope(app, renamed.id))
+            assertEquals(2, calls.get())
+            val replaced = app.library.crossfadeEnvelopeStore.get(renamed.id)
+            assertEquals("renamed-key", replaced?.fileKey)
+            assertEquals(cached.length(), replaced?.sourceSize)
+
+            // An in-place size change similarly invalidates and triggers a fresh analysis.
+            cached.writeBytes(byteArrayOf(1, 2, 3, 4, 5))
+            val resized = renamed.copy(size = cached.length())
+            app.library.state.value = LibraryState(tracks = listOf(resized))
+            assertNull(app.cachedCrossfadeEnvelope(resized.id))
+            app.requestCrossfadeEnvelope(resized.id)
+            assertEquals(envelopes[2], awaitEnvelope(app, resized.id))
+            assertEquals(3, calls.get())
+            assertEquals(cached.length(), app.library.crossfadeEnvelopeStore.get(resized.id)?.sourceSize)
+        }
+    }
+
+    @Test
+    fun persistedEnvelopeFreshnessChecksSourceMtimeOnIo() {
+        val calls = AtomicInteger()
+        val envelope =
+            TrackEnvelopeSummary(tailSilenceMs = 450L, durationMs = 180_000L)
+        withApp(
+            supported = true,
+            analyzer = { analysis() },
+            envelopeAnalyzer = {
+                calls.incrementAndGet()
+                envelope
+            },
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.REPLAYGAIN)
+            val cached = File(root, "stale-mtime.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val track =
+                track(fileId = 7, fileKey = "stale-mtime").copy(
+                    path = cached.path,
+                    size = cached.length(),
+                )
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, cached, complete = true)
+            app.library.crossfadeEnvelopeStore.put(
+                CrossfadeEnvelopeRecord(
+                    trackId = track.id,
+                    fileKey = track.fileKey,
+                    sourceSize = cached.length(),
+                    sourceMtime = cached.lastModified() - 10_000L,
+                    analysisVersion = ENVELOPE_ANALYSIS_VERSION,
+                    analyzedAt = 1L,
+                    summary = TrackEnvelopeSummary(tailSilenceMs = 1L, durationMs = 180_000L),
+                ),
+            )
+            assertNull(app.cachedCrossfadeEnvelope(track.id))
+
+            app.requestCrossfadeEnvelope(track.id)
+            assertEquals(envelope, awaitEnvelope(app, track.id))
+            assertEquals(1, calls.get())
+            val replaced = app.library.crossfadeEnvelopeStore.get(track.id)
+            assertEquals(cached.lastModified(), replaced?.sourceMtime)
+            assertEquals(envelope, replaced?.summary)
+        }
+    }
+
     private suspend fun awaitReady(store: LoudnessStore, key: String) {
         withTimeout(5_000) {
             while (store.track(key)?.status != LoudnessStatus.READY) delay(10)
         }
     }
+
+    private suspend fun awaitEnvelope(
+        app: SpotygramApp,
+        trackId: String,
+    ): TrackEnvelopeSummary =
+        withTimeout(5_000) {
+            var summary = app.cachedCrossfadeEnvelope(trackId)
+            while (summary == null) {
+                delay(10)
+                summary = app.cachedCrossfadeEnvelope(trackId)
+            }
+            summary
+        }
 
     private fun analysis() =
         LoudnessAnalysis(
@@ -368,10 +694,12 @@ class LoudnessOnDemandTest {
     private fun withApp(
         supported: Boolean = true,
         analyzer: (File) -> LoudnessAnalysis?,
+        envelopeAnalyzer: ((File) -> TrackEnvelopeSummary?)? = null,
         block: suspend (SpotygramApp, File) -> Unit,
     ) = runBlocking {
         val root = Files.createTempDirectory("mlib-loudness-ondemand").toFile()
-        val platform = OnDemandLoudnessPlatform(root, supported, analyzer)
+        val platform =
+            OnDemandLoudnessPlatform(root, supported, analyzer, envelopeAnalyzer)
         AppText.initialize(platform)
         val app = SpotygramApp(platform)
         app.library = Library(platform)
@@ -389,6 +717,7 @@ private class OnDemandLoudnessPlatform(
     override val filesDir: File,
     override val supportsLoudnessAnalysis: Boolean,
     private val analyzer: (File) -> LoudnessAnalysis?,
+    private val envelopeAnalyzer: ((File) -> TrackEnvelopeSummary?)? = null,
 ) : Platform {
     override val cacheDir = File(filesDir, "cache").apply { mkdirs() }
     override val fullOptics = true
@@ -437,6 +766,10 @@ private class OnDemandLoudnessPlatform(
     override fun observeNetwork(onType: (String) -> Unit) = AutoCloseable {}
     override fun metadata(path: String, name: String) = AudioMetadata(0)
     override fun analyzeLoudness(file: File): LoudnessAnalysis? = analyzer(file)
+    override val supportsCrossfadeEnvelopeAnalysis: Boolean =
+        envelopeAnalyzer != null
+    override fun analyzeCrossfadeEnvelope(file: File): TrackEnvelopeSummary? =
+        envelopeAnalyzer?.invoke(file)
     override fun openUrl(url: String) = Unit
     override fun personalMessageLink(user: Long, message: Long, account: Long) = ""
     override fun languageSettings(app: SpotygramApp) = Unit

@@ -21,6 +21,8 @@ private const val LAST_PODCAST_EPISODE_KEY = "last_podcast_episode"
 private const val PODCAST_PROGRESS_INTERVAL_MS = 5_000L
 private const val PODCAST_TRANSITION_GRACE_STEPS = 4
 private const val PODCAST_TRANSITION_GRACE_STEP_MS = 500L
+private const val CROSSFADE_ENVELOPE_CACHE_LIMIT = 64
+private const val CROSSFADE_ENVELOPE_REVALIDATE_MS = 10 * 60 * 1000L
 
 class SpotygramApp(val platform: Platform) {
     init {
@@ -74,6 +76,31 @@ class SpotygramApp(val platform: Platform) {
     private val loudnessInFlight = ConcurrentHashMap.newKeySet<String>()
     /** Serializes on-demand measurements so the same payload is not analyzed twice concurrently. */
     private val loudnessAnalysis = Mutex()
+    private data class CrossfadeEnvelopeValidation(
+        val fileKey: String,
+        val sourceSize: Long,
+        val analysisVersion: Int,
+        val validatedAt: Long,
+    )
+
+    private val crossfadeEnvelopeLock = Any()
+    private val crossfadeEnvelopeCache =
+        object : LinkedHashMap<String, CrossfadeEnvelopeRecord>(16, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, CrossfadeEnvelopeRecord>?
+            ): Boolean {
+                val evict = size > CROSSFADE_ENVELOPE_CACHE_LIMIT
+                if (evict && eldest != null) crossfadeEnvelopeValidated.remove(eldest.key)
+                return evict
+            }
+        }
+    private val crossfadeEnvelopeValidated =
+        object : LinkedHashMap<String, CrossfadeEnvelopeValidation>(16, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, CrossfadeEnvelopeValidation>?
+            ): Boolean = size > CROSSFADE_ENVELOPE_CACHE_LIMIT * 2
+        }
+    private val crossfadeEnvelopeInFlight = ConcurrentHashMap.newKeySet<String>()
     private val metadataPendingStore by lazy {
         MetadataPendingStore(File(filesDir, METADATA_PENDING_FILE))
     }
@@ -1326,6 +1353,7 @@ class SpotygramApp(val platform: Platform) {
             withContext(Dispatchers.Main.immediate) { playback?.onFileReady(id) }
             // Main stream->complete trigger: measure while the cache still holds the file.
             library.state.value.tracks.filter { it.fileId == id }.forEach {
+                invalidateCrossfadeEnvelope(it.id)
                 requestTrackLoudness(it.id)
             }
         }
@@ -1856,7 +1884,11 @@ class SpotygramApp(val platform: Platform) {
                     }
                     // Serialize the decode with on-demand analysis so two runs never read
                     // audio at the same time.
-                    when (loudnessAnalysis.withLock { measureLoudness(store, base, file) }) {
+                    when (
+                        loudnessAnalysis.withLock {
+                            measureLoudness(store, base, file, track.id)
+                        }
+                    ) {
                         LoudnessStatus.READY -> {
                             analyzed++
                             library.state.value.albumIdByTrack[track.id]?.let {
@@ -1916,6 +1948,7 @@ class SpotygramApp(val platform: Platform) {
         store: LoudnessStore,
         base: LoudnessTrackRecord,
         file: File,
+        trackId: String? = null,
     ): LoudnessStatus {
         var analysis: LoudnessAnalysis? = null
         var exception: Exception? = null
@@ -1952,6 +1985,9 @@ class SpotygramApp(val platform: Platform) {
                             status = LoudnessStatus.READY,
                         )
                     )
+                    if (trackId != null && result.envelope != null) {
+                        saveCrossfadeEnvelope(trackId, base, result.envelope)
+                    }
                 }
                 LoudnessStatus.READY
             }
@@ -1996,7 +2032,10 @@ class SpotygramApp(val platform: Platform) {
      * measurement refreshes the album aggregate and asks playback to re-resolve the current and
      * next gain; a READY reuse or link-only call never notifies.
      */
-    suspend fun ensureTrackLoudness(trackId: String): Boolean {
+    suspend fun ensureTrackLoudness(
+        trackId: String,
+        requireEnvelope: Boolean = false,
+    ): Boolean {
         if (!platform.supportsLoudnessAnalysis) return false
         if (loudnessSettings().mode != LoudnessMode.MEASURED) return false
         val track = track(trackId) ?: return false
@@ -2004,6 +2043,8 @@ class SpotygramApp(val platform: Platform) {
             withContext(Dispatchers.IO) {
                 val file = loudnessSourceFile(track, telegram.files) ?: return@withContext false
                 val store = library.loudnessStore()
+                val envelopeStore =
+                    runCatching { library.crossfadeEnvelopeStore }.getOrNull()
                 val fileKey = track.fileKey
                 val contentHash =
                     if (fileKey.isEmpty()) sha256File(file) ?: return@withContext false else ""
@@ -2015,12 +2056,28 @@ class SpotygramApp(val platform: Platform) {
                         record.analysisVersion == LOUDNESS_ANALYSIS_VERSION &&
                         record.sourceSize == size &&
                         (record.isPayloadKeyed() || record.sourceMtime == mtime)
+                fun envelopeFresh(): Boolean {
+                    if (!requireEnvelope) return true
+                    val fresh =
+                        envelopeStore?.getFresh(
+                            trackId,
+                            fileKey.trim(),
+                            size,
+                            mtime,
+                            ENVELOPE_ANALYSIS_VERSION,
+                        ) ?: return false
+                    cacheCrossfadeEnvelope(fresh, track)
+                    return true
+                }
                 fun reusable(record: LoudnessTrackRecord?): Boolean =
                     record != null &&
                         current(record) &&
-                        (record.status == LoudnessStatus.READY ||
-                            record.status == LoudnessStatus.UNSUPPORTED ||
-                            record.status == LoudnessStatus.ERROR)
+                        when (record.status) {
+                            LoudnessStatus.READY -> !requireEnvelope || envelopeFresh()
+                            LoudnessStatus.UNSUPPORTED,
+                            LoudnessStatus.ERROR -> true
+                            LoudnessStatus.PENDING -> false
+                        }
                 if (reusable(store.track(contentKey))) {
                     store.linkTrack(trackId, contentKey)
                     return@withContext false
@@ -2043,7 +2100,7 @@ class SpotygramApp(val platform: Platform) {
                         )
                     store.linkTrack(trackId, contentKey)
                     store.upsertTrack(base.copy(status = LoudnessStatus.PENDING))
-                    measureLoudness(store, base, file) == LoudnessStatus.READY
+                    measureLoudness(store, base, file, trackId) == LoudnessStatus.READY
                 }
             }
         if (measured) {
@@ -2061,6 +2118,270 @@ class SpotygramApp(val platform: Platform) {
             }
         }
         return measured
+    }
+
+    private fun envelopeRecordMatchesTrack(
+        record: CrossfadeEnvelopeRecord,
+        track: Track,
+    ): Boolean =
+        record.analysisVersion == ENVELOPE_ANALYSIS_VERSION &&
+            record.fileKey.trim() == track.fileKey.trim() &&
+            record.sourceSize == track.size
+
+    private fun invalidateCrossfadeEnvelope(trackId: String) {
+        synchronized(crossfadeEnvelopeLock) {
+            crossfadeEnvelopeCache.remove(trackId)
+            crossfadeEnvelopeValidated.remove(trackId)
+        }
+    }
+
+    private fun cacheCrossfadeEnvelope(
+        record: CrossfadeEnvelopeRecord,
+        expectedTrack: Track? = null,
+    ) {
+        val id = record.trackId.trim()
+        if (id.isEmpty() || record.analysisVersion != ENVELOPE_ANALYSIS_VERSION) return
+        val current = expectedTrack ?: track(id) ?: return
+        if (!envelopeRecordMatchesTrack(record, current)) return
+        synchronized(crossfadeEnvelopeLock) {
+            val latest = track(id) ?: return
+            if (!envelopeRecordMatchesTrack(record, latest)) return
+            crossfadeEnvelopeCache[id] = record
+            crossfadeEnvelopeValidated[id] =
+                CrossfadeEnvelopeValidation(
+                    fileKey = latest.fileKey.trim(),
+                    sourceSize = latest.size,
+                    analysisVersion = ENVELOPE_ANALYSIS_VERSION,
+                    validatedAt = System.currentTimeMillis(),
+                )
+        }
+    }
+
+    private fun markCrossfadeEnvelopeChecked(trackId: String, track: Track) {
+        synchronized(crossfadeEnvelopeLock) {
+            crossfadeEnvelopeValidated[trackId] =
+                CrossfadeEnvelopeValidation(
+                    fileKey = track.fileKey.trim(),
+                    sourceSize = track.size,
+                    analysisVersion = ENVELOPE_ANALYSIS_VERSION,
+                    validatedAt = System.currentTimeMillis(),
+                )
+        }
+    }
+
+    private fun crossfadeEnvelopeNeedsValidation(
+        trackId: String,
+        track: Track,
+        now: Long,
+    ): Boolean {
+        synchronized(crossfadeEnvelopeLock) {
+            val cached = crossfadeEnvelopeCache[trackId]
+            if (cached != null && !envelopeRecordMatchesTrack(cached, track)) {
+                crossfadeEnvelopeCache.remove(trackId)
+                crossfadeEnvelopeValidated.remove(trackId)
+                return true
+            }
+            val validation = crossfadeEnvelopeValidated[trackId]
+            if (validation != null) {
+                val sameMetadata =
+                    validation.analysisVersion == ENVELOPE_ANALYSIS_VERSION &&
+                        validation.fileKey == track.fileKey.trim() &&
+                        validation.sourceSize == track.size
+                if (!sameMetadata) {
+                    crossfadeEnvelopeValidated.remove(trackId)
+                    return true
+                }
+                if (now - validation.validatedAt < CROSSFADE_ENVELOPE_REVALIDATE_MS) {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    fun cachedCrossfadeEnvelope(trackId: String): TrackEnvelopeSummary? {
+        val track = track(trackId) ?: return null
+        val record =
+            synchronized(crossfadeEnvelopeLock) {
+                val cached = crossfadeEnvelopeCache[trackId] ?: return@synchronized null
+                if (!envelopeRecordMatchesTrack(cached, track)) {
+                    crossfadeEnvelopeCache.remove(trackId)
+                    crossfadeEnvelopeValidated.remove(trackId)
+                    return@synchronized null
+                }
+                cached
+            } ?: return null
+        return record.summary
+    }
+
+    fun requestCrossfadeEnvelope(trackId: String) {
+        if (trackId.isBlank()) return
+        if (loudnessSettings().mode == LoudnessMode.MEASURED && platform.supportsLoudnessAnalysis) {
+            requestEnvelopeViaLoudness(trackId)
+            return
+        }
+        if (!platform.supportsCrossfadeEnvelopeAnalysis) return
+        requestSeparateCrossfadeEnvelope(trackId)
+    }
+
+    private fun requestEnvelopeViaLoudness(trackId: String) {
+        val track = track(trackId) ?: return
+        val now = System.currentTimeMillis()
+        if (!crossfadeEnvelopeNeedsValidation(trackId, track, now)) return
+        // The existing loudness request computes both values in one decode and persists the
+        // envelope when it passes trackId to measureLoudness; let it handle this track.
+        if (!loudnessInFlight.add(trackId)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                ensureTrackLoudness(trackId, requireEnvelope = true)
+                val current = runCatching { track(trackId) }.getOrNull()
+                if (current != null) markCrossfadeEnvelopeChecked(trackId, current)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            } finally {
+                loudnessInFlight.remove(trackId)
+            }
+        }
+    }
+
+    private fun requestSeparateCrossfadeEnvelope(trackId: String) {
+        val track = track(trackId) ?: return
+        val now = System.currentTimeMillis()
+        if (!crossfadeEnvelopeNeedsValidation(trackId, track, now)) return
+        if (!crossfadeEnvelopeInFlight.add(trackId)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                loadCrossfadeEnvelope(trackId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            } finally {
+                crossfadeEnvelopeInFlight.remove(trackId)
+            }
+        }
+    }
+
+    private suspend fun loadCrossfadeEnvelope(trackId: String) {
+        val track = runCatching { track(trackId) }.getOrNull() ?: return
+        val files = runCatching { telegram.files }.getOrNull() ?: return
+        val store = runCatching { library.crossfadeEnvelopeStore }.getOrNull() ?: return
+        val file = loudnessSourceFile(track, files)
+        if (file == null) {
+            markCrossfadeEnvelopeChecked(trackId, track)
+            return
+        }
+        val fileKey = track.fileKey.trim()
+        val size = file.length()
+        val mtime = file.lastModified()
+        val stored = store.getFresh(trackId, fileKey, size, mtime, ENVELOPE_ANALYSIS_VERSION)
+        if (stored != null) {
+            cacheCrossfadeEnvelope(stored, track)
+            return
+        }
+        val existing = store.get(trackId)
+        if (
+            existing != null &&
+                !existing.isFresh(fileKey, size, mtime, ENVELOPE_ANALYSIS_VERSION)
+        ) {
+            store.delete(trackId)
+        }
+        loudnessAnalysis.withLock {
+            val lockedTrack = runCatching { track(trackId) }.getOrNull() ?: return@withLock
+            val lockedFile = loudnessSourceFile(lockedTrack, files) ?: return@withLock
+            if (
+                lockedTrack.fileKey.trim() != fileKey ||
+                    lockedTrack.size != track.size ||
+                    lockedFile.length() != size ||
+                    lockedFile.lastModified() != mtime
+            ) {
+                return@withLock
+            }
+            val cached =
+                synchronized(crossfadeEnvelopeLock) { crossfadeEnvelopeCache[trackId] }
+            if (
+                cached != null &&
+                    cached.isFresh(fileKey, size, mtime, ENVELOPE_ANALYSIS_VERSION) &&
+                    envelopeRecordMatchesTrack(cached, lockedTrack)
+            ) {
+                markCrossfadeEnvelopeChecked(trackId, lockedTrack)
+                return@withLock
+            }
+            val rechecked =
+                store.getFresh(trackId, fileKey, size, mtime, ENVELOPE_ANALYSIS_VERSION)
+            if (rechecked != null) {
+                cacheCrossfadeEnvelope(rechecked, lockedTrack)
+                return@withLock
+            }
+            val summary = platform.analyzeCrossfadeEnvelope(lockedFile)
+            if (summary == null) {
+                markCrossfadeEnvelopeChecked(trackId, lockedTrack)
+                return@withLock
+            }
+            val analyzedTrack = runCatching { track(trackId) }.getOrNull()
+            val analyzedFile =
+                analyzedTrack?.let { loudnessSourceFile(it, files) }
+                    ?: return@withLock
+            if (
+                analyzedTrack.fileKey.trim() != fileKey ||
+                    analyzedTrack.size != track.size ||
+                    analyzedFile.length() != size ||
+                    analyzedFile.lastModified() != mtime
+            ) {
+                // The track or its source changed while decoding; discard the stale result
+                // and let the next playback event re-request against the new metadata.
+                return@withLock
+            }
+            val record =
+                CrossfadeEnvelopeRecord(
+                    trackId = trackId,
+                    fileKey = fileKey,
+                    sourceSize = size,
+                    sourceMtime = mtime,
+                    analysisVersion = ENVELOPE_ANALYSIS_VERSION,
+                    analyzedAt = System.currentTimeMillis(),
+                    summary = summary,
+                )
+            if (store.put(record)) {
+                cacheCrossfadeEnvelope(record, analyzedTrack)
+            }
+        }
+    }
+
+    private fun saveCrossfadeEnvelope(
+        trackId: String,
+        base: LoudnessTrackRecord,
+        summary: TrackEnvelopeSummary,
+    ) {
+        val id = trackId.trim()
+        if (id.isEmpty()) return
+        val record =
+            CrossfadeEnvelopeRecord(
+                trackId = id,
+                fileKey = base.fileKey.trim(),
+                sourceSize = base.sourceSize,
+                sourceMtime = base.sourceMtime,
+                analysisVersion = ENVELOPE_ANALYSIS_VERSION,
+                analyzedAt = System.currentTimeMillis(),
+                summary = summary,
+            )
+        // A measurement can finish after the track changed; never let the late result
+        // replace the current track's persisted cache entry.
+        val currentTrack = runCatching { track(id) }.getOrNull() ?: return
+        if (currentTrack.fileKey.trim() != record.fileKey) return
+        val currentFile =
+            runCatching { loudnessSourceFile(currentTrack, telegram.files) }.getOrNull()
+                ?: return
+        if (
+            currentFile.length() != record.sourceSize ||
+                currentFile.lastModified() != record.sourceMtime
+        ) {
+            return
+        }
+        val store = runCatching { library.crossfadeEnvelopeStore }.getOrNull()
+        if (store?.put(record) == true) {
+            cacheCrossfadeEnvelope(record, currentTrack)
+        }
     }
 
     /**

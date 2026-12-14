@@ -701,6 +701,7 @@
     <string name="crossfade_seconds">%1$d s</string>
     <string name="crossfade_summary">Crossfade · %1$d s</string>
     <string name="crossfade_help">Sobreponhe o fim de uma faixa com o início da seguinte. Desligado desativa o crossfade.</string>
+    <string name="crossfade_adaptive_help">Quando o crossfade está ligado, o MLib analisa localmente o silêncio e o fade no início e no fim de cada faixa e ajusta a sobreposição dentro da duração selecionada. O valor selecionado é o máximo; a reprodução usa a sobreposição fixa enquanto a análise não estiver disponível. A análise permanece neste dispositivo.</string>
     <string name="crossfade_mode_crossfade">Crossfade</string>
     <string name="crossfade_badge_xf">XF</string>
     <string name="crossfade_outgoing">Saída</string>

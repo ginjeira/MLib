@@ -1771,6 +1771,12 @@ fun SettingsSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Text(
+                        tr(R.string.crossfade_adaptive_help),
+                        Modifier.padding(bottom = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     ALLOWED_CROSSFADE_SECONDS.forEach { seconds ->
                         val selected = seconds == crossfadeSeconds
                         TextButton(
