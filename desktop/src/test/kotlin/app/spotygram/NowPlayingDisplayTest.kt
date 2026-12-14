@@ -48,7 +48,7 @@ class NowPlayingDisplayTest {
     }
 
     @Test
-    fun radioStationOnlyHasNoSecondaryOrDuplicateAlbum() {
+    fun radioStationOnlyShowsStationOnBothLines() {
         val lines =
             radioNowPlayingLines(
                 artist = "",
@@ -57,12 +57,12 @@ class NowPlayingDisplayTest {
                 baseTitle = "Fallback",
             )
         assertEquals("Station", lines.primary)
-        assertNull(lines.secondary)
+        assertEquals("Station", lines.secondary)
         assertNull(lines.album)
     }
 
     @Test
-    fun radioBaseTitleFillsAMissingStationWithoutDuplicatingAlbum() {
+    fun radioBaseTitleFillsBothLinesWhenStationMissing() {
         val lines =
             radioNowPlayingLines(
                 artist = "",
@@ -71,7 +71,7 @@ class NowPlayingDisplayTest {
                 baseTitle = "Base",
             )
         assertEquals("Base", lines.primary)
-        assertNull(lines.secondary)
+        assertEquals("Base", lines.secondary)
         assertNull(lines.album)
     }
 
@@ -87,20 +87,6 @@ class NowPlayingDisplayTest {
         assertEquals("Artist", lines.primary)
         assertNull(lines.secondary)
         assertEquals("Station", lines.album)
-    }
-
-    @Test
-    fun radioDoesNotRepeatTheStationOnBothLines() {
-        val lines =
-            radioNowPlayingLines(
-                artist = "",
-                songTitle = "",
-                stationName = "Station",
-                baseTitle = "Station",
-            )
-        assertEquals("Station", lines.primary)
-        assertNull(lines.secondary)
-        assertNull(lines.album)
     }
 
     @Test

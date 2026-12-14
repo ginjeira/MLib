@@ -17,11 +17,16 @@ import org.json.JSONException
 import org.json.JSONObject
 
 private const val PODCAST_SEARCH_ENDPOINT = "https://itunes.apple.com/search"
-private const val PODCAST_TOP_CHART_ENDPOINT = "https://rss.marketingtools.apple.com/api/v2"
+private val PODCAST_TOP_CHART_HOSTS =
+    listOf(
+        "https://rss.applemarketingtools.com/api/v2",
+        "https://rss.marketingtools.apple.com/api/v2",
+    )
 private const val PODCAST_LOOKUP_ENDPOINT = "https://itunes.apple.com/lookup"
 private const val PODCAST_SEARCH_LIMIT = 25
 private const val PODCAST_TOP_CACHE_TTL_MILLIS = 30 * 60 * 1000L
 private const val PODCAST_TOP_FALLBACK_TERM = "podcast"
+private const val PODCAST_TOP_PORTUGUESE_FALLBACK_TERM = "notícias"
 private const val PODCAST_SEARCH_MAX_BYTES = 1 * 1024 * 1024
 private const val PODCAST_SEARCH_CONNECT_TIMEOUT_MILLIS = 10_000
 private const val PODCAST_SEARCH_READ_TIMEOUT_MILLIS = 15_000
@@ -129,11 +134,12 @@ class PodcastSearchClient(
     /**
      * Loads Apple's public top podcast chart for [countryCode], then resolves feed URLs with the
      * iTunes lookup API. The chart has no feeds, so both requests share one rate-spaced operation.
-     * When the requested country's chart fails or has no entries, a same-country iTunes Search
-     * fallback (`term=podcast`) supplies discovery instead; another country's chart is never
-     * requested. Results keep chart order, are capped at [PODCAST_SEARCH_LIMIT], and successful
-     * results are cached under `top:<country>` for [topCacheTtlMillis]. Failures are not cached, so
-     * a later call can try again. No failure escapes as an exception.
+     * Chart hosts are tried in order until one returns a non-empty chart. When every host fails or
+     * has no entries, a same-country iTunes Search fallback ([topFallbackTerm]) supplies discovery
+     * instead; another country's chart is never requested. Results keep chart order, are capped at
+     * [PODCAST_SEARCH_LIMIT], and successful results are cached under `top:<country>` for
+     * [topCacheTtlMillis]. Failures are not cached, so a later call can try again. No failure
+     * escapes as an exception.
      */
     suspend fun top(countryCode: String? = null): PodcastSearchOutcome {
         val country = topCountry(countryCode)
@@ -163,7 +169,7 @@ class PodcastSearchClient(
         if (chartOutcome is PodcastSearchOutcome.Success && chartOutcome.results.isNotEmpty()) {
             return chartOutcome
         }
-        val searchOutcome = request(PODCAST_TOP_FALLBACK_TERM, country)
+        val searchOutcome = request(topFallbackTerm(country), country)
         if (searchOutcome is PodcastSearchOutcome.Success && searchOutcome.results.isNotEmpty()) {
             return searchOutcome
         }
@@ -176,35 +182,58 @@ class PodcastSearchClient(
 
     private suspend fun requestTop(country: String): PodcastSearchOutcome =
         withContext(Dispatchers.IO) {
-            val chartResponse =
-                try {
-                    transport.get(PodcastSearchRequest(buildTopChartUrl(country)))
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (error: Exception) {
-                    return@withContext PodcastSearchOutcome.Failure(
-                        error.message?.takeIf { it.isNotBlank() } ?: "top charts request failed",
-                    )
+            var bestFailure: PodcastSearchOutcome.Failure? = null
+            var chart: List<ChartEntry>? = null
+            for (host in PODCAST_TOP_CHART_HOSTS) {
+                val chartResponse =
+                    try {
+                        transport.get(PodcastSearchRequest(buildTopChartUrl(host, country)))
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (error: Exception) {
+                        if (bestFailure == null) {
+                            bestFailure =
+                                PodcastSearchOutcome.Failure(
+                                    error.message?.takeIf { it.isNotBlank() }
+                                        ?: "top charts request failed",
+                                )
+                        }
+                        continue
+                    }
+                if (chartResponse.status !in 200..299) {
+                    if (bestFailure == null) {
+                        bestFailure =
+                            PodcastSearchOutcome.Failure(
+                                statusMessage(chartResponse.status),
+                                chartResponse.status,
+                            )
+                    }
+                    continue
                 }
-            if (chartResponse.status !in 200..299) {
-                return@withContext PodcastSearchOutcome.Failure(
-                    statusMessage(chartResponse.status),
-                    chartResponse.status,
-                )
+                val parsed =
+                    try {
+                        parseChart(chartResponse.body)
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (_: Exception) {
+                        if (bestFailure == null) {
+                            bestFailure =
+                                PodcastSearchOutcome.Failure(
+                                    "invalid top charts response",
+                                    chartResponse.status,
+                                )
+                        }
+                        continue
+                    }
+                if (parsed.isEmpty()) continue
+                chart = parsed
+                break
             }
-            val chart =
-                try {
-                    parseChart(chartResponse.body)
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (_: Exception) {
-                    return@withContext PodcastSearchOutcome.Failure(
-                        "invalid top charts response",
-                        chartResponse.status,
-                    )
-                }
-            if (chart.isEmpty()) return@withContext PodcastSearchOutcome.Success(emptyList())
-            val ids = chart.map { it.collectionId }.distinct()
+            val chartEntries = chart
+            if (chartEntries == null) {
+                return@withContext bestFailure ?: PodcastSearchOutcome.Success(emptyList())
+            }
+            val ids = chartEntries.map { it.collectionId }.distinct()
             val lookupResponse =
                 try {
                     transport.get(PodcastSearchRequest(buildLookupUrl(ids, country)))
@@ -232,7 +261,7 @@ class PodcastSearchClient(
                         lookupResponse.status,
                     )
                 }
-            PodcastSearchOutcome.Success(mergeTop(chart, lookup))
+            PodcastSearchOutcome.Success(mergeTop(chartEntries, lookup))
         }
 
     private suspend fun request(term: String, country: String?): PodcastSearchOutcome =
@@ -434,11 +463,15 @@ class PodcastSearchClient(
             ?: normalizedCountry(Locale.getDefault().country)
             ?: "US"
 
+    private fun topFallbackTerm(country: String): String =
+        if (country == "PT" || country == "BR") PODCAST_TOP_PORTUGUESE_FALLBACK_TERM
+        else PODCAST_TOP_FALLBACK_TERM
+
     private fun cacheKey(term: String, country: String?): String =
         "${term.lowercase(Locale.ROOT)}|${country.orEmpty()}|$PODCAST_SEARCH_LIMIT"
 
-    private fun buildTopChartUrl(country: String): String =
-        "$PODCAST_TOP_CHART_ENDPOINT/${country.lowercase(Locale.ROOT)}/podcasts/top/" +
+    private fun buildTopChartUrl(host: String, country: String): String =
+        "$host/${country.lowercase(Locale.ROOT)}/podcasts/top/" +
             "$PODCAST_SEARCH_LIMIT/podcasts.json"
 
     private fun buildLookupUrl(ids: List<Long>, country: String): String =

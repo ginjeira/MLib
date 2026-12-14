@@ -240,7 +240,7 @@ class PodcastSearchClientTest {
     fun topLookupFailureReturnsFailure() = runBlocking {
         val transport =
             FakeTransport { request ->
-                if (request.url.contains("marketingtools.apple.com")) {
+                if (request.url.contains("/podcasts/top/")) {
                     PodcastSearchResponse(200, CHART_JSON)
                 } else {
                     PodcastSearchResponse(500, "")
@@ -263,7 +263,7 @@ class PodcastSearchClientTest {
 
         val lookupTransport =
             FakeTransport { request ->
-                if (request.url.contains("marketingtools.apple.com")) {
+                if (request.url.contains("/podcasts/top/")) {
                     PodcastSearchResponse(200, CHART_JSON)
                 } else {
                     PodcastSearchResponse(200, "not json")
@@ -282,8 +282,33 @@ class PodcastSearchClientTest {
 
         val chart = transport.requests[0].url
         val lookup = transport.requests[1].url
-        assertTrue(chart.startsWith("https://rss.marketingtools.apple.com/api/v2/pt/podcasts/top/25/"))
+        assertTrue(
+            chart.startsWith("https://rss.applemarketingtools.com/api/v2/pt/podcasts/top/25/"),
+        )
         assertTrue("country=PT" in lookup)
+    }
+
+    @Test
+    fun chartHostFallsBackToSecondHost() = runBlocking {
+        val transport =
+            FakeTransport { request ->
+                when {
+                    "rss.applemarketingtools.com" in request.url ->
+                        PodcastSearchResponse(504, "")
+                    "rss.marketingtools.apple.com" in request.url ->
+                        PodcastSearchResponse(200, CHART_JSON)
+                    request.url.contains("itunes.apple.com/lookup") ->
+                        PodcastSearchResponse(200, LOOKUP_JSON)
+                    else -> PodcastSearchResponse(404, "")
+                }
+            }
+        val outcome = PodcastSearchClient(transport, sleep = {}).top("pt")
+
+        val results = (outcome as PodcastSearchOutcome.Success).results
+        assertEquals(listOf(111L, 222L), results.map { it.collectionId })
+        assertTrue(transport.requests.any { "rss.applemarketingtools.com" in it.url })
+        assertTrue(transport.requests.any { "rss.marketingtools.apple.com" in it.url })
+        assertFalse(transport.requests.any { "/us/podcasts/top/" in it.url })
     }
 
     @Test
@@ -321,7 +346,7 @@ class PodcastSearchClientTest {
         assertEquals(listOf(1L, 2L), results.map { it.collectionId })
         val search = transport.requests.single { it.url.contains("itunes.apple.com/search") }
         assertTrue("country=PT" in search.url)
-        assertTrue("term=podcast" in search.url)
+        assertTrue("term=not%C3%ADcias" in search.url)
         assertTrue("media=podcast" in search.url)
         assertTrue("entity=podcast" in search.url)
         assertTrue("limit=25" in search.url)
@@ -346,7 +371,7 @@ class PodcastSearchClientTest {
         assertEquals(listOf(1L, 2L), results.map { it.collectionId })
         val search = transport.requests.single { it.url.contains("itunes.apple.com/search") }
         assertTrue("country=PT" in search.url)
-        assertTrue("term=podcast" in search.url)
+        assertTrue("term=not%C3%ADcias" in search.url)
         assertFalse(transport.requests.any { "/us/podcasts/top/" in it.url })
     }
 
@@ -366,7 +391,7 @@ class PodcastSearchClientTest {
         assertTrue(client.top("pt") is PodcastSearchOutcome.Success)
         assertTrue(client.top("PT") is PodcastSearchOutcome.Success)
 
-        assertEquals(2, transport.requests.size)
+        assertEquals(3, transport.requests.size)
         assertFalse(transport.requests.any { "/us/podcasts/top/" in it.url })
     }
 
@@ -376,9 +401,9 @@ class PodcastSearchClientTest {
         val client = PodcastSearchClient(transport, sleep = {})
 
         assertTrue(client.top("pt") is PodcastSearchOutcome.Failure)
-        assertEquals(2, transport.requests.size)
+        assertEquals(3, transport.requests.size)
         assertTrue(client.top("pt") is PodcastSearchOutcome.Failure)
-        assertEquals(4, transport.requests.size)
+        assertEquals(6, transport.requests.size)
         assertFalse(transport.requests.any { "/us/podcasts/top/" in it.url })
     }
 
@@ -396,7 +421,7 @@ class PodcastSearchClientTest {
     private fun topTransport(lookupBody: String): FakeTransport =
         FakeTransport { request ->
             when {
-                request.url.contains("marketingtools.apple.com") ->
+                request.url.contains("/podcasts/top/") ->
                     PodcastSearchResponse(200, CHART_JSON)
                 request.url.contains("itunes.apple.com/lookup") ->
                     PodcastSearchResponse(200, lookupBody)

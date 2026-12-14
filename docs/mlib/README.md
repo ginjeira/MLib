@@ -2,6 +2,8 @@
 
 This directory contains the product specification, architecture, source-project feature matrix, MCat integration assessment, decisions, roadmap and implementation records.
 
+**Release status:** 0.1.84 is the latest published release (13-12-2026); 0.1.85 is in preparation and not yet published.
+
 | Document | Purpose |
 | --- | --- |
 | [Product specification](PRODUCT-SPEC.md) | Agreed scope, core user workflows and platform sequence |
@@ -10,7 +12,7 @@ This directory contains the product specification, architecture, source-project 
 | [MCat integration assessment](MCAT-INTEGRATION.md) | Inspected MCat API, Telegram delivery and integration constraints |
 | [Decisions](DECISIONS.md) | Accepted decisions and open questions |
 | [Roadmap](ROADMAP.md) | Phased implementation and acceptance criteria |
-| [Podcasts plan](PODCASTS-PLAN.md) | Phase 0 published in 0.1.74 (feed import/subscriptions/playback/progress); Phase 1 complete in 0.1.76 (Discover top charts/search + AA 3-tab/browse/play + auto-played); Phase 2 pending |
+| [Podcasts plan](PODCASTS-PLAN.md) | Phase 0 published in 0.1.74 (feed import/subscriptions/playback/progress); Phase 1 complete in 0.1.76 (Discover top charts/search + AA 3-tab/browse/play + auto-played), with Discover hotfixes through 0.1.85 (PT chart host fallback + `notícias` fallback term); Phase 2 pending |
 | [News/traffic plan](NEWS-TRAFFIC-PLAN.md) | Proposed/backlog RDS-TA-like automatic news/traffic interruption for IP radio; not implemented |
 | [Implementation audit](IMPLEMENTATION-AUDIT.md) | Current source state, identity changes and validation evidence |
 | [Crossfade and normalization audit](CROSSFADE-NORMALIZATION-AUDIT.md) | Crossfade gain/timing findings, P0 status, P1 track-level loudness status and remaining album/device validation |
@@ -18,7 +20,7 @@ This directory contains the product specification, architecture, source-project 
 | [Audio gaps](AUDIO-GAPS.md) | Current audio state, open product gaps (gapless, custom EQ, per-surface EQ) and evidence |
 | [Audio quality plan](AUDIO-QUALITY-PLAN.md) | Equalizer presets, normalization/ReplayGain, measured loudness, crossfade implementation detail, custom EQ MVP implemented and per-surface backlog |
 | [Crossfade visibility](CROSSFADE-VISIBILITY.md) | Crossfade UI state, per-surface presentation and configuration |
-| [Device validation](DEVICE-VALIDATION.md) | Pending 0.1.84 device/Android Auto acceptance checklist and status |
+| [Device validation](DEVICE-VALIDATION.md) | Pending 0.1.85 device/Android Auto acceptance checklist and status |
 | [Independent identity](INDEPENDENT-IDENTITY.md) | Separate installation, storage, signing and release identity |
 | [Persistence and sync](PERSISTENCE-AND-SYNC.md) | Local schema, CloudSync protocol and recovery-key model |
 | [MCat Player port status](MCAT-PLAYER-PORT-STATUS.md) | Current parity matrix, remaining port work and release impact |

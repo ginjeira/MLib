@@ -15,9 +15,10 @@ data class NowPlayingLines(
 
 /**
  * Picks the radio display lines in the order artist → song → station → [baseTitle].
- * The song is only promoted to the secondary line when it differs from the primary; the
- * station is never used as the secondary line. The resolved station is the album title only
- * when it differs from the primary line.
+ * The song is only promoted to the secondary line when it differs from the primary. When there is
+ * neither an artist nor a song, the resolved station (or [baseTitle]) is repeated on the secondary
+ * line so hosts that render it still show the station name. The resolved station is the album title
+ * only when it differs from the primary line.
  */
 fun radioNowPlayingLines(
     artist: String,
@@ -33,7 +34,12 @@ fun radioNowPlayingLines(
         cleanArtist.ifBlank { cleanSong }
             .ifBlank { station }
             .ifBlank { cleanBase }
-    val secondary = cleanSong.takeIf { it.isNotEmpty() && it != primary }
+    val secondary =
+        when {
+            cleanSong.isNotEmpty() && cleanSong != primary -> cleanSong
+            cleanArtist.isEmpty() && cleanSong.isEmpty() -> primary.takeIf { it.isNotEmpty() }
+            else -> null
+        }
     return NowPlayingLines(
         primary = primary,
         secondary = secondary,
