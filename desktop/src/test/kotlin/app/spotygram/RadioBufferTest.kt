@@ -1,7 +1,6 @@
 package app.spotygram
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -71,41 +70,59 @@ class RadioBufferTest {
     }
 
     @Test
-    fun retryCountScalesWithTheAllowedBuffer() {
-        assertEquals(15, radioRetryCount(15))
-        assertEquals(18, radioRetryCount(30))
-        assertEquals(21, radioRetryCount(45))
-        assertEquals(24, radioRetryCount(60))
-        assertEquals(30, radioRetryCount(90))
-        assertEquals(36, radioRetryCount(120))
+    fun radioRetriesAreUnbounded() {
+        assertEquals(Int.MAX_VALUE, RADIO_MINIMUM_RETRY_COUNT)
     }
 
     @Test
-    fun retryCountNormalisesAndStaysWithinBudget() {
-        assertEquals(15, radioRetryCount(0))
-        assertEquals(15, radioRetryCount(-1))
-        assertEquals(15, radioRetryCount(22))
-        assertEquals(18, radioRetryCount(23))
-        assertEquals(36, radioRetryCount(Int.MAX_VALUE))
-        (-1000..1000).forEach { value ->
-            assertTrue(radioRetryCount(value) in 12..36)
-        }
+    fun radioLoadRetryDelayBacksOffAndCaps() {
+        assertEquals(1_000L, radioLoadRetryDelayMs(1))
+        assertEquals(2_000L, radioLoadRetryDelayMs(2))
+        assertEquals(4_000L, radioLoadRetryDelayMs(3))
+        assertEquals(5_000L, radioLoadRetryDelayMs(4))
+        assertEquals(5_000L, radioLoadRetryDelayMs(5))
+        assertEquals(5_000L, radioLoadRetryDelayMs(1_000))
+        assertEquals(5_000L, radioLoadRetryDelayMs(Int.MAX_VALUE))
     }
 
     @Test
-    fun permanentStatusesAre4xxExceptTimeoutEarlyAndRateLimit() {
-        listOf(400, 401, 403, 404, 410, 451, 499).forEach { code ->
-            assertTrue("status $code should be permanent", isPermanentRadioHttpStatus(code))
+    fun radioLoadRetryDelayIsPositiveMonotonicAndBounded() {
+        var previous = 0L
+        (-10..1_000).forEach { attempt ->
+            val delay = radioLoadRetryDelayMs(attempt)
+            assertTrue("delay for $attempt must be > 0", delay > 0L)
+            assertTrue("delay for $attempt must be <= 5000", delay <= 5_000L)
+            assertTrue("delay must not decrease at $attempt", delay >= previous)
+            previous = delay
         }
-        listOf(408, 425, 429).forEach { code ->
-            assertFalse("status $code should be retried", isPermanentRadioHttpStatus(code))
-        }
+        assertEquals(1_000L, radioLoadRetryDelayMs(0))
+        assertEquals(1_000L, radioLoadRetryDelayMs(-10))
+        assertEquals(1_000L, radioLoadRetryDelayMs(Int.MIN_VALUE))
     }
 
     @Test
-    fun non4xxStatusesAreNotPermanent() {
-        listOf(-1, 0, 200, 204, 301, 302, 399, 500, 502, 503, 504).forEach { code ->
-            assertFalse("status $code should not be permanent", isPermanentRadioHttpStatus(code))
+    fun radioReconnectDelayBacksOffAndCaps() {
+        assertEquals(1_000L, radioReconnectDelayMs(1))
+        assertEquals(2_000L, radioReconnectDelayMs(2))
+        assertEquals(4_000L, radioReconnectDelayMs(3))
+        assertEquals(8_000L, radioReconnectDelayMs(4))
+        assertEquals(15_000L, radioReconnectDelayMs(5))
+        assertEquals(15_000L, radioReconnectDelayMs(100))
+        assertEquals(15_000L, radioReconnectDelayMs(Int.MAX_VALUE))
+    }
+
+    @Test
+    fun radioReconnectDelayHandlesInvalidAttemptsAndStaysBounded() {
+        assertEquals(1_000L, radioReconnectDelayMs(0))
+        assertEquals(1_000L, radioReconnectDelayMs(-5))
+        assertEquals(1_000L, radioReconnectDelayMs(Int.MIN_VALUE))
+        var previous = 0L
+        (-10..1_000).forEach { attempt ->
+            val delay = radioReconnectDelayMs(attempt)
+            assertTrue("delay for $attempt must be > 0", delay > 0L)
+            assertTrue("delay for $attempt must be <= 15000", delay <= 15_000L)
+            assertTrue("delay must not decrease at $attempt", delay >= previous)
+            previous = delay
         }
     }
 }

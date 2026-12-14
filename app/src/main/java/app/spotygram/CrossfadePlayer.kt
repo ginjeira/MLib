@@ -60,8 +60,12 @@ class CrossfadePlayer(
     private var pendingDiscontinuity: Pair<Int, Long>? = null
     private var normalAdvanceArmed = false
     private var released = false
+    private var exitingExternal = false
     private var handoffListener: ((MediaItem?) -> Unit)? = null
+    private var externalItemListener: ((MediaItem) -> Unit)? = null
     private var uiStateListener: ((CrossfadeUiState) -> Unit)? = null
+    private val engineAPlayWhenReadyListener = enginePlayWhenReadyListener(engineA)
+    private val engineBPlayWhenReadyListener = enginePlayWhenReadyListener(engineB)
 
     // Notification/Auto metadata is switched only when an overlap actually starts or ends; the
     // ramp ticker never rewrites it.
@@ -77,12 +81,19 @@ class CrossfadePlayer(
     init {
         effectsA.onVolumeFactorChanged = { applyVolumes() }
         effectsB.onVolumeFactorChanged = { applyVolumes() }
+        engineA.addListener(engineAPlayWhenReadyListener)
+        engineB.addListener(engineBPlayWhenReadyListener)
         applyEngineRepeat()
         applyVolumes()
     }
 
     fun setHandoffListener(listener: (MediaItem?) -> Unit) {
         handoffListener = listener
+    }
+
+    /** Notified when a Next/Previous seek switches to another external queue item. */
+    fun setExternalItemListener(listener: ((MediaItem) -> Unit)?) {
+        externalItemListener = listener
     }
 
     /** Publishes presentation-ready snapshots to the in-process UI state. */
@@ -269,8 +280,9 @@ class CrossfadePlayer(
         applyVolumes()
         publishUiState(CrossfadePhase.IDLE)
         // Keep normal playback safe after cancelling (seek, pause, edits): the active engine
-        // must still be able to auto-advance to the next item without any fade.
-        logicalItems.getOrNull(currentIndex + 1)?.let(::armNormalAdvance)
+        // must still be able to auto-advance to the next item without any fade. External live
+        // queues must never be appended or preloaded by the crossfade path.
+        if (!externalMode) logicalItems.getOrNull(currentIndex + 1)?.let(::armNormalAdvance)
         invalidateState()
     }
 
@@ -280,16 +292,37 @@ class CrossfadePlayer(
         builder.setAvailableCommands(availableCommands(base))
         builder.setVolume(userVolume)
         if (externalMode) {
-            // Forward the active engine's timeline (the external MediaItem) verbatim. Live
-            // streams must never advertise seek.
+            // Expose the logical external queue while the active engine keeps only the current
+            // stream item. Live streams must never advertise seek.
             builder.setRepeatMode(Player.REPEAT_MODE_OFF)
             builder.setShuffleModeEnabled(false)
+            if (logicalItems.isEmpty()) {
+                return builder
+                    .setPlaylist(emptyList())
+                    .setPlaybackState(Player.STATE_IDLE)
+                    .build()
+            }
+            val safeIndex = currentIndex.coerceIn(logicalItems.indices)
+            currentIndex = safeIndex
             val live = runCatching { active.isCurrentMediaItemLive }.getOrDefault(false)
             val seekable = runCatching { active.isCurrentMediaItemSeekable }.getOrDefault(true)
-            if (live || !seekable) {
-                builder.setPlaylist(
-                    base.getPlaylist().map { it.buildUpon().setIsSeekable(false).build() }
-                )
+            val nonSeekable = live || !seekable
+            builder.setPlaylist(
+                logicalItems.mapIndexed { index, item ->
+                    val data = mediaItemData(item, index)
+                    if (nonSeekable) data.buildUpon().setIsSeekable(false).build() else data
+                }
+            )
+            builder.setCurrentMediaItemIndex(safeIndex)
+            builder.setContentPositionMs(
+                object : SimpleBasePlayer.PositionSupplier {
+                    override fun get(): Long = active.currentPosition
+                }
+            )
+            val discontinuity = pendingDiscontinuity
+            if (discontinuity != null) {
+                pendingDiscontinuity = null
+                builder.setPositionDiscontinuity(discontinuity.first, discontinuity.second)
             }
             return builder.build()
         }
@@ -461,7 +494,12 @@ class CrossfadePlayer(
         if (released) return Futures.immediateVoidFuture()
         logicalPlayWhenReady = playWhenReady
         if (externalMode) {
-            if (playWhenReady) active.play() else active.pause()
+            if (playWhenReady) {
+                if (active.playbackState == Player.STATE_IDLE) active.prepare()
+                active.play()
+            } else {
+                active.pause()
+            }
             invalidateState()
             return Futures.immediateVoidFuture()
         }
@@ -490,11 +528,32 @@ class CrossfadePlayer(
 
     override fun handleStop(): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
-        cancelCrossfade()
-        runCatching {
-            active.stop()
-            other(active).stop()
-            other(active).playWhenReady = false
+        logicalPlayWhenReady = false
+        if (externalMode) {
+            handler.removeCallbacks(ticker)
+            machine.reset()
+            normalAdvanceArmed = false
+            outgoingEngine = null
+            incomingEngine = null
+            currentGains = CrossfadeGains.IDLE
+            lastTickLogProgress = -1
+            pendingDiscontinuity = null
+            clearMetadata(invalidate = false)
+            runCatching {
+                engineA.stop()
+                engineB.stop()
+                engineA.playWhenReady = false
+                engineB.playWhenReady = false
+            }
+            publishUiState(CrossfadePhase.IDLE)
+        } else {
+            cancelCrossfade()
+            runCatching {
+                active.stop()
+                other(active).stop()
+                active.playWhenReady = false
+                other(active).playWhenReady = false
+            }
         }
         applyVolumes()
         invalidateState()
@@ -508,9 +567,31 @@ class CrossfadePlayer(
     ): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
         if (externalMode) {
-            if (positionMs == C.TIME_UNSET) active.seekToDefaultPosition()
-            else active.seekTo(positionMs)
+            val hasQueue = logicalItems.isNotEmpty()
+            val target =
+                if (hasQueue && mediaItemIndex in logicalItems.indices) mediaItemIndex
+                else currentIndex
+            if (!hasQueue || target == currentIndex) {
+                if (positionMs == C.TIME_UNSET) active.seekToDefaultPosition()
+                else active.seekTo(positionMs)
+                pendingDiscontinuity =
+                    Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
+                invalidateState()
+                return Futures.immediateVoidFuture()
+            }
+            val item = logicalItems[target]
+            val start =
+                if (positionMs == C.TIME_UNSET) C.TIME_UNSET
+                else positionMs.coerceAtLeast(0L)
+            currentIndex = target
+            normalAdvanceArmed = false
+            runCatching {
+                active.setMediaItems(listOf(item), 0, start)
+                active.prepare()
+                active.playWhenReady = logicalPlayWhenReady
+            }
             pendingDiscontinuity = Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
+            externalItemListener?.invoke(item)
             invalidateState()
             return Futures.immediateVoidFuture()
         }
@@ -601,6 +682,8 @@ class CrossfadePlayer(
         effectsA.release()
         effectsB.release()
         runCatching {
+            engineA.removeListener(engineAPlayWhenReadyListener)
+            engineB.removeListener(engineBPlayWhenReadyListener)
             engineA.release()
             engineB.release()
         }
@@ -875,7 +958,7 @@ class CrossfadePlayer(
         index: Int,
         startPositionMs: Long,
     ) {
-        val item = mediaItems[index]
+        val item = mediaItems.getOrNull(index) ?: return
         val start = if (startPositionMs == C.TIME_UNSET) C.TIME_UNSET else startPositionMs.coerceAtLeast(0L)
         if (externalMode && active.currentMediaItem?.mediaId == item.mediaId) {
             logicalItems = mediaItems
@@ -888,7 +971,9 @@ class CrossfadePlayer(
             invalidateState()
             return
         }
-        cancelCrossfade()
+        // Already-external transitions must not run cancelCrossfade(), because it would arm the
+        // next logical item on the active engine and preload another live stream.
+        if (!externalMode) cancelCrossfade()
         normalAdvanceArmed = false
         externalMode = true
         logicalItems = mediaItems
@@ -927,26 +1012,48 @@ class CrossfadePlayer(
     /** Leaves external mode and clears the stream so the music window can install cleanly. */
     private fun exitExternal() {
         if (!externalMode) return
-        normalAdvanceArmed = false
-        currentGains = CrossfadeGains.IDLE
-        lastTickLogProgress = -1
-        clearMetadata(invalidate = false)
-        clearEngineGain(active)
-        currentTargetGainDb = null
-        currentTargetPeak = null
-        nextTargetGainDb = null
-        nextTargetPeak = null
-        runCatching {
-            active.pause()
-            active.playWhenReady = false
-            active.stop()
-            active.clearMediaItems()
+        exitingExternal = true
+        try {
+            normalAdvanceArmed = false
+            currentGains = CrossfadeGains.IDLE
+            lastTickLogProgress = -1
+            clearMetadata(invalidate = false)
+            clearEngineGain(active)
+            currentTargetGainDb = null
+            currentTargetPeak = null
+            nextTargetGainDb = null
+            nextTargetPeak = null
+            runCatching {
+                active.pause()
+                active.playWhenReady = false
+                active.stop()
+                active.clearMediaItems()
+            }
+            applyVolumes()
+            externalMode = false
+            Log.d(TAG, "external mode exited")
+        } finally {
+            exitingExternal = false
         }
-        applyVolumes()
-        externalMode = false
-        Log.d(TAG, "external mode exited")
         invalidateState()
     }
+
+    private fun enginePlayWhenReadyListener(engine: ExoPlayer): Player.Listener =
+        object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (released || exitingExternal || !externalMode || engine !== active) return
+                if (
+                    reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS &&
+                        reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                ) {
+                    return
+                }
+                if (logicalPlayWhenReady != playWhenReady) {
+                    logicalPlayWhenReady = playWhenReady
+                    invalidateState()
+                }
+            }
+        }
 
     private fun clearEverything() {
         cancelCrossfade()

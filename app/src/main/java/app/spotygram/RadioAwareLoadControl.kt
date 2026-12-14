@@ -2,7 +2,6 @@ package app.spotygram
 
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.upstream.DefaultAllocator
@@ -56,9 +55,9 @@ class RadioAwareLoadControl(
 }
 
 /**
- * Keeps the default retry delays but retries a radio stream long enough for the configured
- * forward buffer to survive a transient outage. Permanent HTTP failures (4xx except 408/425/429)
- * are not retried. Music and podcasts keep the stock counts and delays.
+ * While radio is selected, never stops retrying and always uses a finite capped backoff for
+ * every failure, including HTTP 4xx/5xx, network/IO errors and captive-portal parser failures.
+ * Music and podcasts keep the stock counts and delays.
  */
 @UnstableApi
 class RadioAwareLoadErrorHandlingPolicy(
@@ -66,22 +65,15 @@ class RadioAwareLoadErrorHandlingPolicy(
 ) : DefaultLoadErrorHandlingPolicy() {
     override fun getMinimumLoadableRetryCount(dataType: Int): Int =
         if (config.radioMode) {
-            radioRetryCount(config.radioBufferMs / 1000)
+            RADIO_MINIMUM_RETRY_COUNT
         } else {
             super.getMinimumLoadableRetryCount(dataType)
         }
 
-    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-        val error = loadErrorInfo.exception
-        if (
-            config.radioMode &&
-                error is HttpDataSource.InvalidResponseCodeException &&
-                isPermanentRadioHttpStatus(error.responseCode)
-        ) {
-            // A permanent status will never recover on retry; fail fast instead of using the
-            // retry budget meant for transient network losses.
-            return C.TIME_UNSET
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+        if (config.radioMode) {
+            radioLoadRetryDelayMs(loadErrorInfo.errorCount)
+        } else {
+            super.getRetryDelayMsFor(loadErrorInfo)
         }
-        return super.getRetryDelayMsFor(loadErrorInfo)
-    }
 }

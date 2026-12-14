@@ -20,15 +20,35 @@ fun allowedRadioBufferSeconds(value: Int): Int =
     ) ?: DEFAULT_RADIO_BUFFER_SECONDS
 
 /**
- * Retry budget for a radio stream, scaled to the configured forward buffer. A longer buffer
- * should survive a longer outage, so minimum retry counts grow from 12 to 36 attempts.
+ * Minimum retry count returned to Media3 while radio is selected. Radio never gives up while a
+ * station is active, so the loader keeps retrying network and HTTP failures indefinitely.
  */
-fun radioRetryCount(bufferSeconds: Int): Int =
-    (allowedRadioBufferSeconds(bufferSeconds) / 5 + 12).coerceIn(12, 36)
+const val RADIO_MINIMUM_RETRY_COUNT: Int = Int.MAX_VALUE
 
 /**
- * True for HTTP statuses that will not succeed on retry: any 4xx except timeout (408),
- * too-early (425) and rate-limit (429) responses.
+ * Finite capped delay before the next radio reconnect attempt: 1s, 2s, 4s, then 5s. `errorCount`
+ * is the number of errors seen so far (1-based); values below 1 are treated as the first attempt.
+ * Always returns a positive finite duration and never `C.TIME_UNSET`.
  */
-fun isPermanentRadioHttpStatus(code: Int): Boolean =
-    code in 400..499 && code != 408 && code != 425 && code != 429
+fun radioLoadRetryDelayMs(errorCount: Int): Long {
+    val attempt = errorCount.coerceAtLeast(1)
+    return if (attempt >= 4) {
+        5_000L
+    } else {
+        (1_000L shl (attempt - 1)).coerceAtMost(5_000L)
+    }
+}
+
+/**
+ * Finite capped delay for a service-level radio reconnect fallback: 1s, 2s, 4s, 8s, then 15s.
+ * `attempt` is 1-based; values below 1 are treated as the first attempt and huge values are
+ * clamped by the cap. Always returns a positive finite duration.
+ */
+fun radioReconnectDelayMs(attempt: Int): Long {
+    val normalized = attempt.coerceAtLeast(1)
+    return if (normalized >= 5) {
+        15_000L
+    } else {
+        (1_000L shl (normalized - 1)).coerceAtMost(15_000L)
+    }
+}

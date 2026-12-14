@@ -6,7 +6,6 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
-import com.google.common.util.concurrent.ListenableFuture
 
 /**
  * Session-facing player wrapper that overlays the now-playing display metadata on the current
@@ -26,7 +25,6 @@ internal class RadioSessionPlayer(
     player: Player,
     private val nowPlaying: () -> RadioNowPlaying,
     private val station: (String) -> RadioStation?,
-    private val onStopped: () -> Unit,
     private val compositeArtwork: (RadioNowPlaying, RadioStation?) -> ByteArray? = { _, _ -> null },
 ) : ForwardingSimpleBasePlayer(player) {
     fun refresh() = invalidateState()
@@ -91,11 +89,6 @@ internal class RadioSessionPlayer(
     ): SimpleBasePlayer.MediaItemData {
         val updated = item.buildUpon().setMediaMetadata(metadata).build()
         return buildUpon().setMediaItem(updated).setMediaMetadata(metadata).build()
-    }
-
-    override fun handleStop(): ListenableFuture<*> {
-        if (getPlayer().currentMediaItem?.isExternalStreamItem() == true) onStopped()
-        return super.handleStop()
     }
 }
 

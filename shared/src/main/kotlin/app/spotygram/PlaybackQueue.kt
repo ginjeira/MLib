@@ -428,6 +428,13 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
 
                 override fun onPlayerError(error: PlaybackException) {
                     if (app.musicCache.state.value.clearing) return
+                    // Live radio errors are recovered by the service reconnect loop, not by a
+                    // generic playback failure notice aimed at a music queue item.
+                    val mediaId = exo.currentMediaItem?.mediaId
+                    if (exo.isExternalMode() && mediaId != null && AutoRecommendations.isRadio(mediaId)) {
+                        app.platform.logPlaybackError(error.errorCodeName)
+                        return
+                    }
                     app.platform.logPlaybackError(error.errorCodeName)
                     app.notices.tryEmit(
                         tr(
@@ -1295,6 +1302,13 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     }
 
     fun pauseForCacheCleanup() {
+        // External stream mode is live radio, not a downloaded music queue. Clearing the music
+        // cache must not stop the station, and finishCacheCleanup() must not try to restore the
+        // radio position into the music queue, so keep cleanupPosition null.
+        if (exo.isExternalMode()) {
+            cleanupPosition = null
+            return
+        }
         cancelCrossfadeTransition()
         savePosition()
         cleanupPosition = exo.currentPosition.coerceAtLeast(0)

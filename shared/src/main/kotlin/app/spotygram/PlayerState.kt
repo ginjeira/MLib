@@ -90,12 +90,27 @@ fun observePlayer(player: Player?, positionUpdates: Boolean = false): Playing {
     return state
 }
 
+/**
+ * Returns whether a playback toggle should pause. This prevents live radio from restarting while
+ * playback is suppressed (for example by a transient audio focus loss) when playWhenReady remains
+ * true and the player is buffering.
+ */
+fun shouldPauseOnToggle(playWhenReady: Boolean, playbackState: Int): Boolean =
+    playWhenReady &&
+        playbackState != Player.STATE_ENDED &&
+        playbackState != Player.STATE_IDLE
+
 fun togglePlayback(player: Player?) {
     if (player == null) return
-    if (player.isPlaying || player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
+    val radio = AutoRecommendations.isRadio(player.currentMediaItem?.mediaId.orEmpty())
+    val shouldPause =
+        player.isPlaying ||
+            (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING) ||
+            (radio && shouldPauseOnToggle(player.playWhenReady, player.playbackState))
+    if (shouldPause) {
         player.pause()
-    else {
-        if (AutoRecommendations.isRadio(player.currentMediaItem?.mediaId.orEmpty())) {
+    } else {
+        if (radio) {
             // Live radio has no meaningful resume point: restart at the live edge.
             player.seekToDefaultPosition()
         } else if (player.playbackState == Player.STATE_ENDED) {

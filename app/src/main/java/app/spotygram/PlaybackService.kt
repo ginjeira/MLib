@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Process
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Metadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -17,6 +18,7 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommands
 import androidx.media3.session.SessionError
 import com.google.common.collect.ImmutableList
@@ -28,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collect
@@ -53,6 +56,9 @@ class PlaybackService : MediaLibraryService() {
     private val radioBufferConfig = RadioBufferConfig()
     private val radioCompositeArtwork = RadioCompositeArtwork()
     private var compositeJob: Job? = null
+    private var radioReconnectJob: Job? = null
+    private var radioReconnectAttempt = 0
+    private var radioReconnectUuid: String? = null
     private var browseTracks: List<String> = emptyList()
     private val app get() = (application as AndroidApplication).model
 
@@ -96,6 +102,16 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
+        setListener(
+            object : MediaSessionService.Listener {
+                override fun onForegroundServiceStartNotAllowedException() {
+                    android.util.Log.w(
+                        "PlaybackService",
+                        "foreground service start not allowed",
+                    )
+                }
+            }
+        )
         AutoLibrary.allowedLocalRoots = listOf(app.filesDir, app.cacheDir)
         radioBufferConfig.radioBufferMs = app.radioBufferSeconds.value * 1000
         radioBufferObserver = app.scope.launch {
@@ -103,9 +119,13 @@ class PlaybackService : MediaLibraryService() {
                 radioBufferConfig.radioBufferMs = seconds * 1000
             }
         }
-        setMediaNotificationProvider(DefaultMediaNotificationProvider(this).apply {
-            setSmallIcon(R.drawable.ic_notification)
-        })
+        val defaultNotificationProvider =
+            DefaultMediaNotificationProvider(this).apply {
+                setSmallIcon(R.drawable.ic_notification)
+            }
+        setMediaNotificationProvider(
+            PlaybackNotificationProvider(this, defaultNotificationProvider)
+        )
 
         // The true-crossfade composite owns both engines. Only the active engine (A for the
         // first track) handles audio focus; the preloaded engine never requests focus or ducks
@@ -117,12 +137,14 @@ class PlaybackService : MediaLibraryService() {
                 player = player,
                 nowPlaying = { app.radio.nowPlaying.value },
                 station = { uuid -> app.radio.station(uuid) },
-                onStopped = { app.radio.clearNowPlaying() },
                 compositeArtwork = { now, station ->
                     radioCompositeArtwork.cached(now, station)
                 },
             )
         observeRadioPlayer(player)
+        (player as? CrossfadePlayer)?.setExternalItemListener { item ->
+            onExternalRadioItemChanged(item)
+        }
 
         val callback = object : MediaLibrarySession.Callback {
             override fun onConnect(
@@ -416,12 +438,17 @@ class PlaybackService : MediaLibraryService() {
                     )
                 }
                 val uuid = app.lastRadioUuid() ?: return unavailableSetMediaItems()
+                val queueItems = expandedRadioQueueItems(uuid)
+                val queueStartIndex =
+                    queueItems
+                        .indexOfFirst { it.mediaId == "${AutoLibrary.RADIO_PREFIX}$uuid" }
+                        .coerceAtLeast(0)
                 val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
                 app.scope.launch(Dispatchers.IO) {
                     try {
-                        val item =
-                            radioMediaItemForId("${AutoLibrary.RADIO_PREFIX}$uuid")
-                        if (item == null) {
+                        val built =
+                            buildRadioPlaybackWindow(queueItems, queueStartIndex, 0L)
+                        if (built == null) {
                             if (!future.isCancelled) {
                                 future.setException(
                                     UnsupportedOperationException(
@@ -432,7 +459,9 @@ class PlaybackService : MediaLibraryService() {
                         } else if (!future.isCancelled) {
                             future.set(
                                 MediaSession.MediaItemsWithStartPosition(
-                                    listOf(item), 0, 0,
+                                    built.items,
+                                    built.startIndex,
+                                    built.startPositionMs,
                                 )
                             )
                         }
@@ -574,6 +603,7 @@ class PlaybackService : MediaLibraryService() {
 
         session = MediaLibrarySession.Builder(this, sessionPlayer, callback)
             .setId("MLibMediaLibrary")
+            .setShowPlayButtonIfPlaybackIsSuppressed(false)
             .setSessionActivity(
                 PendingIntent.getActivity(
                     this, 0, Intent(this, MainActivity::class.java),
@@ -707,16 +737,38 @@ class PlaybackService : MediaLibraryService() {
                     item: androidx.media3.common.MediaItem?,
                     reason: Int,
                 ) {
-                    radioBufferConfig.radioMode = item?.radioStationUuid() != null
+                    val uuid = item?.radioStationUuid()
+                    if (uuid == null || uuid != radioReconnectUuid) {
+                        resetRadioReconnect()
+                    }
+                    radioBufferConfig.radioMode = uuid != null
                     beginRadioItem(item)
                     ensurePodcastProgressWatcher(player, item)
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (isPlaying) {
+                        resetRadioReconnect()
                         beginRadioItem(player.currentMediaItem)
                         ensurePodcastProgressWatcher(player, player.currentMediaItem)
                     }
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) resetRadioReconnect()
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    val item = player.currentMediaItem ?: return
+                    val uuid = item.radioStationUuid() ?: return
+                    if (!item.isExternalStreamItem()) return
+                    android.util.Log.w(
+                        "PlaybackService",
+                        "radio player error code=${error.errorCode} " +
+                            "name=${error.errorCodeName} uuid=$uuid",
+                        error,
+                    )
+                    if (player.playWhenReady) scheduleRadioReconnect(player, uuid)
                 }
 
                 // HLS stations do not carry ICY; their timed ID3 arrives as
@@ -857,6 +909,59 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
+    private fun resetRadioReconnect() {
+        radioReconnectJob?.cancel()
+        radioReconnectJob = null
+        radioReconnectAttempt = 0
+        radioReconnectUuid = null
+    }
+
+    private fun isCurrentExternalRadioItem(player: Player, uuid: String): Boolean {
+        val item = player.currentMediaItem ?: return false
+        return item.isExternalStreamItem() && item.radioStationUuid() == uuid
+    }
+
+    private fun scheduleRadioReconnect(player: Player, uuid: String) {
+        radioReconnectJob?.cancel()
+        radioReconnectUuid = uuid
+        radioReconnectAttempt += 1
+        val attempt = radioReconnectAttempt
+        val delayMs = radioReconnectDelayMs(attempt)
+        android.util.Log.d(
+            "PlaybackService",
+            "radio reconnect scheduled attempt=$attempt uuid=$uuid delayMs=$delayMs",
+        )
+        radioReconnectJob = app.scope.launch {
+            delay(delayMs)
+            if (!player.playWhenReady || !isCurrentExternalRadioItem(player, uuid)) {
+                return@launch
+            }
+            withContext(Dispatchers.Main.immediate) {
+                if (player.playWhenReady && isCurrentExternalRadioItem(player, uuid)) {
+                    radioReconnectJob = null
+                    player.prepare()
+                    player.play()
+                }
+            }
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val item = sessionPlayer.currentMediaItem
+        if (
+            isPlaybackOngoing() &&
+                item?.radioStationUuid() != null &&
+                sessionPlayer.playWhenReady
+        ) {
+            android.util.Log.d(
+                "PlaybackService",
+                "keeping radio playback alive after task removal",
+            )
+            return
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     /** Builds the dual-engine composite, retrying transient failures once. */
     private fun buildCrossfadePlayer(): CrossfadePlayer? {
         repeat(2) { attempt ->
@@ -983,6 +1088,53 @@ class PlaybackService : MediaLibraryService() {
             isLive = true,
             mediaId = "${AutoLibrary.RADIO_PREFIX}${station.uuid}",
         )
+    }
+
+    /**
+     * Builds the synthetic queue leaves for a single selected station. The surrounding order
+     * is the persisted HTTPS-playable favourites order, falling back to recents when the
+     * selected station is not a favourite.
+     */
+    private fun expandedRadioQueueItems(
+        selectedUuid: String,
+    ): List<androidx.media3.common.MediaItem> {
+        val favoriteUuids =
+            app.radio.favorites.value
+                .filter { it.isHttpsPlayable }
+                .map { it.uuid }
+        val recentUuids =
+            app.radio.recents.value
+                .filter { it.isHttpsPlayable }
+                .map { it.uuid }
+        val queueUuids =
+            radioQueueUuids(
+                selectedUuid = selectedUuid,
+                suppliedUuids = listOf(selectedUuid),
+                favoriteUuids = favoriteUuids,
+                recentUuids = recentUuids,
+            )
+        return queueUuids.map { uuid ->
+            androidx.media3.common.MediaItem.Builder()
+                .setMediaId("${AutoLibrary.RADIO_PREFIX}$uuid")
+                .build()
+        }
+    }
+
+    private fun onExternalRadioItemChanged(item: androidx.media3.common.MediaItem) {
+        val uuid = item.radioStationUuid() ?: return
+        if (!item.isExternalStreamItem()) return
+        radioBufferConfig.radioMode = true
+        val station = app.radio.station(uuid)
+        if (station != null) {
+            app.radio.recordPlayed(station)
+            app.radio.beginNowPlaying(uuid, station.name)
+            app.radio.requestLogo(station)
+        } else {
+            app.radio.beginNowPlaying(
+                uuid,
+                item.mediaMetadata.title?.toString().orEmpty(),
+            )
+        }
     }
 
     /** Pages a synchronously built podcast list (continue, subscriptions, recent). */
@@ -1320,13 +1472,27 @@ class PlaybackService : MediaLibraryService() {
         ) {
             return unavailableSetMediaItems()
         }
+        // Capture the persisted favourite/recent order before leaving the callback thread.
+        // A single station leaf expands to its surrounding navigable queue; multi-item
+        // requests keep their supplied order untouched.
+        val queueItems: List<androidx.media3.common.MediaItem>
+        val queueStartIndex: Int
+        if (mediaItems.size == 1) {
+            val uuid = selectedId.removePrefix(AutoLibrary.RADIO_PREFIX)
+            queueItems = expandedRadioQueueItems(uuid)
+            queueStartIndex =
+                queueItems.indexOfFirst { it.mediaId == selectedId }.coerceAtLeast(0)
+        } else {
+            queueItems = mediaItems
+            queueStartIndex = startIndex.coerceIn(mediaItems.indices)
+        }
         // Resolution (health probe, re-resolve, HTTPS check) and the TuneIn kill switch run
         // on IO. The callback thread only wires the future, so Android Auto never blocks.
         val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
         app.scope.launch(Dispatchers.IO) {
             try {
                 val built =
-                    buildRadioPlaybackWindow(mediaItems, startIndex, startPositionMs)
+                    buildRadioPlaybackWindow(queueItems, queueStartIndex, startPositionMs)
                 if (built == null) {
                     if (!future.isCancelled) {
                         future.setException(
@@ -1586,6 +1752,7 @@ class PlaybackService : MediaLibraryService() {
         logoObserver?.cancel()
         radioBufferObserver?.cancel()
         compositeJob?.cancel()
+        radioReconnectJob?.cancel()
         session.release()
         queue.close()
         app.crossfadeState.value = CrossfadeUiState.IDLE
