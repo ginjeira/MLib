@@ -36,6 +36,7 @@ fun TrackActions(
     onLike: () -> Unit,
     onPlaylist: () -> Unit,
     onOrder: () -> Unit,
+    onPlayAndContinueMood: (() -> Unit)? = null,
     onDownload: () -> Unit,
     onRemoveLocal: () -> Unit,
     onOpenTelegram: () -> Unit,
@@ -97,6 +98,15 @@ fun TrackActions(
             app.playback?.addNext(track)
             onClose()
         }
+        if ((track.local || track.available) && onPlayAndContinueMood != null)
+            ActionRow(
+                Icons.Rounded.QueueMusic,
+                tr(R.string.mood_action_play_and_continue),
+                compact = compact,
+            ) {
+                onPlayAndContinueMood()
+                onClose()
+            }
         ActionRow(
             playbackOrderIcon(order),
             tr(R.string.playback_order),

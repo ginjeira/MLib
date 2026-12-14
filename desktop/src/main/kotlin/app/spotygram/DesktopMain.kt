@@ -201,6 +201,13 @@ fun main(arguments: Array<String>) {
                                     onStartPlaybackTransient = { tracks, index, order ->
                                         queue.start(tracks, index, order = order, persistMode = false)
                                     },
+                                    onStartMoodPlayback = { tracks, index ->
+                                        queue.startWithMoodContinuation(
+                                            tracks,
+                                            index,
+                                            persistMode = false,
+                                        )
+                                    },
                                     onImport = ::importFiles,
                                     onDownload = { ids -> app.action { app.download(ids) } },
                                     onPickCover = ::pickCover,

@@ -116,6 +116,13 @@ class SpotygramApp(val platform: Platform) {
     val downloading = MutableStateFlow(DownloadState())
     val theme = MutableStateFlow("system")
     val hideDuplicates by lazy { MutableStateFlow(prefs.getBoolean("hide_duplicates", true)) }
+    val moodContinuationMode by lazy {
+        MutableStateFlow(
+            MoodContinuationMode.fromKey(
+                prefs.getString(MoodContinuationMode.PREF_KEY, null)
+            )
+        )
+    }
     val resumeLongAudio by lazy { MutableStateFlow(prefs.getBoolean("resume_long_audio", true)) }
     val resumeMinutes by lazy {
         MutableStateFlow(prefs.getInt("resume_minutes", 30).coerceAtLeast(1))
@@ -793,6 +800,11 @@ class SpotygramApp(val platform: Platform) {
         val target = loudnessTargetFrom(value)
         prefs.edit().putFloat("loudness_target_lufs", target).apply()
         loudnessTargetLufs.value = target
+    }
+
+    fun changeMoodContinuationMode(mode: MoodContinuationMode) {
+        prefs.edit().putString(MoodContinuationMode.PREF_KEY, mode.key).apply()
+        moodContinuationMode.value = mode
     }
 
     fun changeLoudnessCeilingDbtp(value: Float) {

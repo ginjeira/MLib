@@ -18,6 +18,18 @@ private const val CROSSFADE_GAIN_WAIT_MS = 750L
 private const val CROSSFADE_ADAPTIVE_RESCHEDULE_TOLERANCE_MS = CROSSFADE_STEP_MS
 private const val CROSSFADE_MAX_RESCHEDULES = 4
 
+private const val MOOD_MAX_EXTENSIONS = 4
+private const val MOOD_MAX_APPENDED_TRACKS = 100
+private const val MOOD_CONTINUATION_LIMIT = 20
+private const val MOOD_MAX_PER_ARTIST = 2
+private const val MOOD_SEED_TRACKS = 4
+
+private enum class MoodTrigger {
+    AUTO,
+    CONFIRM,
+    MANUAL,
+}
+
 fun randomTrack(tracks: List<Track>): Track? {
     val playable = tracks.filter { it.local || it.available }
     return playable.takeIf { it.isNotEmpty() }?.let { it[playbackRandom.nextInt(it.size)] }
@@ -60,6 +72,14 @@ data class QueueSnapshot(
     val next: Int = -1,
 )
 
+data class MoodContinuationState(
+    val promptVisible: Boolean = false,
+    val appendedCount: Int = 0,
+    val continuationActive: Boolean = false,
+    val busy: Boolean = false,
+    val exhausted: Boolean = false,
+)
+
 /** Shared queue rules; each engine receives only previous, current and next. */
 class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private val gainResolver = PlaybackGainResolver(app)
@@ -98,6 +118,29 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private var deferredGainRefresh = false
     private var cleanupPosition: Long? = null
     private var pendingStart: Job? = null
+    private var closed = false
+    private val moodState = MutableStateFlow(MoodContinuationState())
+    val moodContinuation: StateFlow<MoodContinuationState> = moodState.asStateFlow()
+    private var moodJob: Job? = null
+    private var moodModeJob: Job? = null
+    private var moodSettingsJob: Job? = null
+    private var moodToken = 0L
+    private var moodForced = false
+    private var moodCancelled = false
+    private var moodPromptShown = false
+    private var moodPromptDismissed = false
+    private var moodPromptVisible = false
+    private var moodExhausted = false
+    private var moodExtensionsApplied = 0
+    private var moodAppendedTotal = 0
+    private var moodAnchorIds: List<String> = emptyList()
+    private var moodActive = false
+    private var moodBusy = false
+    private var moodPendingUserStart = false
+    private var moodPendingCheck = false
+    private var moodPendingStart: Job? = null
+    private var moodPaused = false
+    private var moodInternalStart = false
     private val progress = mutableMapOf<String, PlaybackProgress>()
     private val progressUpdates = mutableMapOf<String, PlaybackProgress?>()
     private var observedDuration = 0L
@@ -142,6 +185,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         window(preserve = true)
         changed(false)
     }
+    private val moodCheck = Runnable { evaluateMoodContinuation() }
 
     init {
         exo.setPlaybackSpeed(
@@ -302,8 +346,14 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         if (isPlaying) startPositionSavingJob()
                         else null
                     // Buffering also reports false; only a real pause clears user intent.
-                    if (!isPlaying && !exo.playWhenReady) cancelCrossfadeTransition()
-                    else if (isPlaying) scheduleCrossfade(exo.duration)
+                    if (!isPlaying && !exo.playWhenReady) {
+                        cancelCrossfadeTransition()
+                        if (!moodInternalStart) pauseMoodContinuation()
+                    } else if (isPlaying) {
+                        moodPaused = false
+                        scheduleCrossfade(exo.duration)
+                        requestMoodCheck()
+                    }
                     save()
                 }
 
@@ -342,6 +392,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         }
                         handler.removeCallbacks(slide)
                         handler.post(slide)
+                        if (exo.isPlaying || exo.playWhenReady) moodPaused = false
+                        requestMoodCheck()
                     }
                     if (crossfadeHandoff) {
                         // The composite already ramped the incoming engine to full volume.
@@ -426,6 +478,32 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     if (!editing && !restoring && exo.playbackState == Player.STATE_IDLE)
                         cancelCrossfadeTransition()
                     else scheduleCrossfade(exo.duration)
+                    if (
+                        events.containsAny(
+                            Player.EVENT_PLAYBACK_STATE_CHANGED,
+                            Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                            Player.EVENT_POSITION_DISCONTINUITY,
+                        )
+                    ) {
+                        if (restoring) {
+                            if (exo.playbackState == Player.STATE_ENDED) requestMoodCheck()
+                        } else if (!editing) {
+                            if (
+                                !exo.playWhenReady &&
+                                    !exo.isPlaying &&
+                                    exo.playbackState != Player.STATE_ENDED
+                            ) {
+                                if (!moodInternalStart) pauseMoodContinuation()
+                            } else if (
+                                exo.playbackState == Player.STATE_ENDED ||
+                                    exo.isPlaying ||
+                                    exo.playWhenReady
+                            ) {
+                                if (exo.isPlaying || exo.playWhenReady) moodPaused = false
+                                requestMoodCheck()
+                            }
+                        }
+                    }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -454,6 +532,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 }
             }
         )
+        ensureMoodObservers()
         val initialGeneration = generation
         restoringJob = scope.launch {
             try {
@@ -476,12 +555,29 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         }
                     }
                 }
+                val pendingMoodCheck = moodPendingCheck
+                val pendingStartWaiting = hasPendingQueueStart()
+                val pendingMoodStart = moodPendingStart != null && moodPendingStart?.isActive == true
+                val pendingForced = pendingMoodStart && moodForced
+                resetMoodQueueState()
+                // A queued mood start owns the forced flag until it installs its own queue.
+                if (pendingForced) moodForced = true
                 restoring = false
                 changed()
                 app.listeningCache.ready()
+                if (
+                    pendingMoodCheck &&
+                        !pendingStartWaiting &&
+                        !hasPendingQueueStart() &&
+                        !exo.isExternalMode()
+                )
+                    evaluateMoodContinuation()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 cancelPendingStart()
+                moodPendingStart?.cancel()
+                moodPendingStart = null
+                resetMoodQueueState()
                 restoring = false
                 app.notices.emit(friendly(e))
             }
@@ -509,16 +605,63 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         order: PlaybackOrder = savedMode.order,
         repeat: Int = savedMode.repeat,
         persistMode: Boolean = true,
+    ): Boolean =
+        startInternal(tracks, index, order, repeat, persistMode, moodContinuation = false)
+
+    fun startWithMoodContinuation(
+        tracks: List<Track>,
+        index: Int = 0,
+        persistMode: Boolean = false,
+    ): Boolean =
+        startInternal(
+            tracks,
+            index,
+            PlaybackOrder.ORDERED,
+            Player.REPEAT_MODE_OFF,
+            persistMode,
+            moodContinuation = true,
+        )
+
+    private fun startInternal(
+        tracks: List<Track>,
+        index: Int,
+        order: PlaybackOrder,
+        repeat: Int,
+        persistMode: Boolean,
+        moodContinuation: Boolean,
     ): Boolean {
         if (app.startupError.value.isNotEmpty()) return false
         if (blockedByCleanup()) return false
         if (index !in tracks.indices) return false
+        ensureMoodObservers()
+        moodPendingStart?.cancel()
+        moodPendingStart = null
+        cancelPendingStart()
+        resetMoodQueueState()
         if (restoring) {
-            pendingStart?.cancel()
-            pendingStart = scope.launch {
-                restoringJob?.join()
-                start(tracks, index, order, repeat, persistMode)
+            val job =
+                scope.launch(start = CoroutineStart.LAZY) {
+                    restoringJob?.join()
+                    val self = currentCoroutineContext()[Job]
+                    if (moodContinuation) {
+                        if (moodPendingStart === self) moodPendingStart = null
+                    } else if (pendingStart === self) {
+                        pendingStart = null
+                    }
+                    if (!scope.isActive) return@launch
+                    if (moodContinuation) {
+                        startWithMoodContinuation(tracks, index, persistMode)
+                    } else {
+                        start(tracks, index, order, repeat, persistMode)
+                    }
+                }
+            if (moodContinuation) {
+                moodPendingStart = job
+                prepareForcedMoodContinuation()
+            } else {
+                pendingStart = job
             }
+            job.start()
             return true
         }
         cancelCrossfadeTransition()
@@ -541,11 +684,87 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         window()
         applyFallbackTrackGain()
         ids.getOrNull(current)?.let { app.requestTrackLoudness(it) }
-        exo.prepare()
-        exo.play()
+        moodInternalStart = true
+        try {
+            exo.prepare()
+            exo.play()
+        } finally {
+            moodInternalStart = false
+        }
         ensurePositionSaveLoop()
         changed()
+        if (moodContinuation) {
+            prepareForcedMoodContinuation()
+            evaluateMoodContinuation()
+        } else {
+            evaluateMoodContinuation()
+        }
         return true
+    }
+
+    fun confirmMoodContinuation() {
+        handler.removeCallbacks(moodCheck)
+        if (effectiveMoodMode() == MoodContinuationMode.OFF) {
+            dismissMoodPrompt()
+            return
+        }
+        moodPromptVisible = false
+        moodPromptShown = true
+        moodCancelled = false
+        syncMoodState()
+        if (!moodBaseEligible() || !moodAtFinalTrack() || moodExhausted) return
+        if (moodBusy || moodJob?.isActive == true) {
+            val ended = exo.playbackState == Player.STATE_ENDED
+            val paused =
+                !ended &&
+                    !exo.isPlaying &&
+                    !exo.playWhenReady &&
+                    (moodPaused || exo.playbackState == Player.STATE_READY)
+            if (ended || paused) moodPendingUserStart = true
+            return
+        }
+        if (moodCapReached()) {
+            moodExhausted = true
+            syncMoodState()
+            return
+        }
+        launchMoodGeneration(MoodTrigger.CONFIRM, startWhenEnded = true)
+    }
+
+    fun dismissMoodPrompt() {
+        handler.removeCallbacks(moodCheck)
+        cancelMoodJob()
+        moodPromptVisible = false
+        moodPromptShown = true
+        moodPromptDismissed = true
+        if (moodExtensionsApplied == 0) moodActive = false
+        syncMoodState()
+    }
+
+    fun continueMoodNow() {
+        if (!moodBaseEligible() || moodExhausted) return
+        if (moodBusy || moodJob?.isActive == true) return
+        if (moodCapReached()) {
+            moodExhausted = true
+            syncMoodState()
+            return
+        }
+        moodCancelled = false
+        moodPromptDismissed = false
+        moodPromptVisible = false
+        moodPromptShown = true
+        syncMoodState()
+        val wasFinal = moodAtFinalTrack()
+        launchMoodGeneration(MoodTrigger.MANUAL, startWhenEnded = wasFinal)
+    }
+
+    fun cancelMoodContinuation() {
+        handler.removeCallbacks(moodCheck)
+        cancelMoodJob()
+        moodCancelled = true
+        moodPromptVisible = false
+        moodActive = false
+        syncMoodState()
     }
 
     fun resumeForCar() {
@@ -956,6 +1175,431 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         }
     }
 
+    private fun syncMoodState() {
+        moodState.value =
+            MoodContinuationState(
+                promptVisible = moodPromptVisible,
+                appendedCount = moodAppendedTotal,
+                continuationActive = moodActive,
+                busy = moodBusy,
+                exhausted = moodExhausted,
+            )
+    }
+
+    private fun cancelMoodJob() {
+        moodJob?.cancel()
+        moodJob = null
+        moodToken++
+        moodBusy = false
+        moodPendingUserStart = false
+    }
+
+    private fun resetMoodQueueState() {
+        handler.removeCallbacks(moodCheck)
+        cancelMoodJob()
+        moodForced = false
+        moodCancelled = false
+        moodPromptShown = false
+        moodPromptDismissed = false
+        moodPromptVisible = false
+        moodExhausted = false
+        moodExtensionsApplied = 0
+        moodAppendedTotal = 0
+        moodAnchorIds = emptyList()
+        moodActive = false
+        moodPendingCheck = false
+        moodPaused = false
+        syncMoodState()
+    }
+
+    private fun prepareForcedMoodContinuation() {
+        handler.removeCallbacks(moodCheck)
+        cancelMoodJob()
+        moodForced = true
+        moodCancelled = false
+        moodPromptShown = false
+        moodPromptDismissed = false
+        moodPromptVisible = false
+        moodExhausted = false
+        moodExtensionsApplied = 0
+        moodAppendedTotal = 0
+        moodAnchorIds = emptyList()
+        moodActive = false
+        moodPendingCheck = false
+        moodPaused = false
+        syncMoodState()
+    }
+
+    private fun interruptMoodContinuation(
+        resetPrompt: Boolean = true,
+        clearActive: Boolean = true,
+        markCancelled: Boolean = false,
+        resetSuppression: Boolean = false,
+    ) {
+        handler.removeCallbacks(moodCheck)
+        cancelMoodJob()
+        if (resetSuppression) {
+            moodCancelled = false
+            moodPromptDismissed = false
+            moodExhausted = false
+            moodPromptShown = false
+        }
+        if (markCancelled) moodCancelled = true
+        moodPromptVisible = false
+        if (resetPrompt) moodPromptShown = false
+        if (clearActive) moodActive = false
+        moodPaused = false
+        syncMoodState()
+    }
+
+    private fun pauseMoodContinuation() {
+        handler.removeCallbacks(moodCheck)
+        cancelMoodJob()
+        moodPromptVisible = false
+        moodPromptShown = false
+        moodActive = false
+        moodPaused = true
+        syncMoodState()
+    }
+
+    private fun failMoodGeneration() {
+        moodActive = false
+        moodPromptVisible = false
+        moodPromptShown = false
+        moodExhausted = false
+        moodPendingUserStart = false
+        syncMoodState()
+    }
+
+    private fun ensureMoodObservers() {
+        if (closed) return
+        if (moodModeJob?.isActive != true) {
+            val initialMode = app.moodContinuationMode.value
+            moodModeJob =
+                scope.launch {
+                    var previous = initialMode
+                    app.moodContinuationMode.collect { mode ->
+                        if (mode == previous) return@collect
+                        previous = mode
+                        handleMoodModeChanged(mode)
+                    }
+                }
+        }
+        if (moodSettingsJob?.isActive != true) {
+            val initialHideDuplicates = app.hideDuplicates.value
+            moodSettingsJob =
+                scope.launch {
+                    var previous = initialHideDuplicates
+                    app.hideDuplicates.collect { enabled ->
+                        if (enabled == previous) return@collect
+                        previous = enabled
+                        handleMoodSettingsChanged()
+                    }
+                }
+        }
+    }
+
+    private fun cancelMoodObservers() {
+        moodModeJob?.cancel()
+        moodModeJob = null
+        moodSettingsJob?.cancel()
+        moodSettingsJob = null
+    }
+
+    private fun handleMoodModeChanged(mode: MoodContinuationMode) {
+        if (closed || moodForced) return
+        handler.removeCallbacks(moodCheck)
+        val hadWork = moodBusy || moodJob?.isActive == true
+        if (mode == MoodContinuationMode.OFF) {
+            cancelMoodJob()
+            moodPromptVisible = false
+            moodPromptShown = false
+            moodActive = false
+            moodPendingUserStart = false
+            syncMoodState()
+            return
+        }
+        if (hadWork) {
+            cancelMoodJob()
+            moodActive = false
+        }
+        moodPromptVisible = false
+        moodPromptShown = false
+        syncMoodState()
+        if (moodCancelled || moodPromptDismissed || moodExhausted) return
+        if (hasPendingQueueStart()) return
+        if (restoring) {
+            moodPendingCheck = true
+            return
+        }
+        if (!moodBaseEligible() || !moodAtFinalTrack()) return
+        evaluateMoodContinuation()
+    }
+
+    private fun handleMoodSettingsChanged() {
+        if (closed) return
+        interruptMoodContinuation(
+            resetPrompt = true,
+            clearActive = true,
+            resetSuppression = true,
+        )
+        if (hasPendingQueueStart()) return
+        if (restoring) {
+            moodPendingCheck = true
+            return
+        }
+        if (moodBaseEligible() && moodAtFinalTrack()) requestMoodCheck()
+    }
+
+    private fun hasPendingQueueStart(): Boolean =
+        pendingStart != null || moodPendingStart != null
+
+    private fun requestMoodCheck() {
+        if (closed) return
+        if (hasPendingQueueStart()) return
+        if (restoring) {
+            moodPendingCheck = true
+            return
+        }
+        handler.post(moodCheck)
+    }
+
+    private fun moodBaseEligible(): Boolean {
+        if (closed || restoring || hasPendingQueueStart()) return false
+        if (app.musicCache.state.value.clearing) return false
+        if (app.startupError.value.isNotEmpty()) return false
+        if (exo.isExternalMode()) return false
+        if (ids.isEmpty() || path.isEmpty()) return false
+        if (mode.repeat != Player.REPEAT_MODE_OFF) return false
+        if (mode.order == PlaybackOrder.RANDOM) return false
+        if (path.size != ids.size) return false
+        if (cursor !in path.indices) return false
+        if (current !in ids.indices) return false
+        val seen = HashSet<Int>(path.size)
+        for (index in path) {
+            if (index !in ids.indices || !seen.add(index)) return false
+        }
+        if (crossfadeActive()) return false
+        return true
+    }
+
+    private fun moodAtFinalTrack(): Boolean =
+        cursor == path.lastIndex && nextQueueItem() == null
+
+    private fun moodCapReached(): Boolean =
+        moodExtensionsApplied >= MOOD_MAX_EXTENSIONS ||
+            moodAppendedTotal >= MOOD_MAX_APPENDED_TRACKS
+
+    private fun effectiveMoodMode(): MoodContinuationMode =
+        if (moodForced) MoodContinuationMode.ALWAYS else app.moodContinuationMode.value
+
+    private fun evaluateMoodContinuation() {
+        if (!moodBaseEligible()) return
+        if (moodCancelled || moodPromptDismissed || moodExhausted) return
+        if (moodBusy || moodJob?.isActive == true) return
+        if (!moodAtFinalTrack()) return
+        val mode = effectiveMoodMode()
+        if (mode == MoodContinuationMode.OFF) {
+            if (moodPromptVisible) {
+                moodPromptVisible = false
+                syncMoodState()
+            }
+            return
+        }
+        if (moodCapReached()) {
+            moodExhausted = true
+            syncMoodState()
+            return
+        }
+        val ended = exo.playbackState == Player.STATE_ENDED
+        val paused = !ended && moodPaused && !exo.isPlaying && !exo.playWhenReady
+        if (paused) return
+        if (mode == MoodContinuationMode.PROMPT) {
+            if (!moodPromptShown && !moodPromptVisible) {
+                moodPromptShown = true
+                moodPromptVisible = true
+                syncMoodState()
+            }
+            return
+        }
+        launchMoodGeneration(MoodTrigger.AUTO, startWhenEnded = false)
+    }
+
+    private fun moodResultStillValid(
+        trigger: MoodTrigger,
+        snapshotIds: List<String>,
+        snapshotPath: List<Int>,
+        snapshotCursor: Int,
+    ): Boolean {
+        if (closed || restoring || moodCancelled) return false
+        if (exo.isExternalMode()) return false
+        if (app.musicCache.state.value.clearing) return false
+        if (app.startupError.value.isNotEmpty()) return false
+        if (ids != snapshotIds || path != snapshotPath || cursor != snapshotCursor) return false
+        if (crossfadeActive()) return false
+        if (trigger == MoodTrigger.AUTO && !moodForced &&
+            app.moodContinuationMode.value != MoodContinuationMode.ALWAYS
+        )
+            return false
+        return true
+    }
+
+    private fun launchMoodGeneration(trigger: MoodTrigger, startWhenEnded: Boolean) {
+        if (!moodBaseEligible() || closed || restoring) return
+        if (moodBusy || moodJob?.isActive == true || moodExhausted) return
+        if (moodCapReached()) {
+            moodExhausted = true
+            syncMoodState()
+            return
+        }
+        val launchWasFinal = moodAtFinalTrack()
+        if (trigger != MoodTrigger.MANUAL && !launchWasFinal) return
+        val state = app.library.state.value
+        val snapshotIds = ids
+        val snapshotPath = path
+        val snapshotCursor = cursor
+        val seedTracks = ArrayList<Track>(MOOD_SEED_TRACKS)
+        val seenSeeds = HashSet<String>()
+        var pathIndex = snapshotCursor.coerceIn(0, snapshotPath.lastIndex)
+        while (pathIndex >= 0 && seedTracks.size < MOOD_SEED_TRACKS) {
+            val trackIndex = snapshotPath.getOrNull(pathIndex)
+            val trackId = trackIndex?.let { snapshotIds.getOrNull(it) }
+            val track = trackId?.let { state.byId[it] ?: app.track(it) }
+            if (track != null && seenSeeds.add(track.id)) seedTracks += track
+            pathIndex--
+        }
+        moodAnchorIds = seedTracks.map { it.id }
+        val excludedIds = snapshotIds.toSet()
+        val options =
+            MoodContinuationOptions(
+                limit = MOOD_CONTINUATION_LIMIT,
+                maxPerArtist = MOOD_MAX_PER_ARTIST,
+                hideDuplicates = app.hideDuplicates.value,
+            )
+        val token = ++moodToken
+        moodBusy = true
+        moodActive = true
+        moodPromptVisible = false
+        moodJob?.cancel()
+        syncMoodState()
+        moodJob =
+            scope.launch {
+                try {
+                    val result =
+                        withContext(Dispatchers.Default) {
+                            SmartMix.continueMood(
+                                state = state,
+                                seeds = seedTracks,
+                                excludedIds = excludedIds,
+                                options = options,
+                            )
+                        }
+                    if (moodToken != token) return@launch
+                    if (
+                        !moodResultStillValid(
+                            trigger,
+                            snapshotIds,
+                            snapshotPath,
+                            snapshotCursor,
+                        )
+                    ) {
+                        moodActive = false
+                        syncMoodState()
+                        return@launch
+                    }
+                    val extensionIds = result.tracks.map { it.id }
+                    if (extensionIds.isEmpty()) {
+                        moodExhausted = true
+                        moodActive = false
+                        return@launch
+                    }
+                    val remaining = MOOD_MAX_APPENDED_TRACKS - moodAppendedTotal
+                    if (remaining <= 0) {
+                        moodExhausted = true
+                        moodActive = false
+                        return@launch
+                    }
+                    val selectedIds =
+                        if (extensionIds.size > remaining) extensionIds.take(remaining)
+                        else extensionIds
+                    val append = appendMoodContinuation(ids, path, selectedIds)
+                    if (append == null) {
+                        failMoodGeneration()
+                        return@launch
+                    }
+                    ids = append.ids
+                    path = append.path
+                    moodExtensionsApplied++
+                    moodAppendedTotal += selectedIds.size
+                    moodActive = true
+                    moodPromptVisible = false
+                    moodExhausted =
+                        moodExhausted ||
+                            result.exhausted ||
+                            selectedIds.size < extensionIds.size ||
+                            moodCapReached()
+                    window(preserve = true)
+                    changed()
+                    syncMoodState()
+                    val ended = exo.playbackState == Player.STATE_ENDED
+                    val pausedAtFinal =
+                        !ended &&
+                            launchWasFinal &&
+                            !exo.isPlaying &&
+                            !exo.playWhenReady &&
+                            (moodPaused || exo.playbackState == Player.STATE_READY)
+                    val shouldStart =
+                        when {
+                            moodPendingUserStart -> ended || pausedAtFinal
+                            trigger == MoodTrigger.AUTO ->
+                                ended && exo.playWhenReady && sleepUntilState.value <= 0L
+                            else -> startWhenEnded && (ended || pausedAtFinal)
+                        }
+                    moodPendingUserStart = false
+                    if (shouldStart) {
+                        selectTrack(append.appendedIndices.first(), structural = true)
+                    } else if (exo.isPlaying) {
+                        scheduleCrossfade(exo.duration)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (moodToken == token) failMoodGeneration()
+                } finally {
+                    if (moodToken == token) {
+                        moodJob = null
+                        moodBusy = false
+                        syncMoodState()
+                    }
+                }
+            }
+    }
+
+    private fun selectTrack(index: Int, structural: Boolean = false) {
+        if (index !in ids.indices) return
+        moodPaused = false
+        cancelCrossfadeTransition()
+        savePosition()
+        if (mode.random) resetOrder(index)
+        else {
+            val start = cursor / ids.size * ids.size
+            val end = (start + ids.size).coerceAtMost(path.size)
+            val offset = path.subList(start, end).indexOf(index)
+            if (offset < 0) return
+            cursor = offset + start
+        }
+        moodInternalStart = true
+        try {
+            window()
+            exo.prepare()
+            exo.play()
+        } finally {
+            moodInternalStart = false
+        }
+        ensurePositionSaveLoop()
+        changed(structural)
+    }
+
     private fun nextQueueItem(): MediaItem? =
         path.getOrNull(cursor + 1)
             ?.let { index -> ids.getOrNull(index)?.let { app.track(it) } }
@@ -1318,7 +1962,24 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         val previousOrder = mode.order
         val hadTransient = transientMode != null
         val updated = PlaybackMode(order, normalizedRepeat(order, repeat))
-        if (updated == savedMode && !hadTransient) return
+        if (updated == savedMode && !hadTransient) {
+            if (moodForced) {
+                moodForced = false
+                interruptMoodContinuation(
+                    resetPrompt = true,
+                    clearActive = true,
+                    resetSuppression = true,
+                )
+                requestMoodCheck()
+            }
+            return
+        }
+        moodForced = false
+        interruptMoodContinuation(
+            resetPrompt = true,
+            clearActive = true,
+            resetSuppression = true,
+        )
         cancelCrossfadeTransition()
         val selected = current
         val reshuffle = previousOrder != updated.order
@@ -1328,6 +1989,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         window(preserve = true)
         onGainDataChanged()
         changed()
+        requestMoodCheck()
     }
 
     fun snapshot(): QueueSnapshot {
@@ -1346,18 +2008,13 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     fun select(index: Int) {
         if (blockedByCleanup()) return
         if (index !in ids.indices) return
-        cancelCrossfadeTransition()
-        savePosition()
-        if (mode.random) resetOrder(index)
-        else {
-            val start = cursor / ids.size * ids.size
-            cursor = path.subList(start, start + ids.size).indexOf(index) + start
-        }
-        window()
-        exo.prepare()
-        exo.play()
-        ensurePositionSaveLoop()
-        changed(false)
+        interruptMoodContinuation(
+            resetPrompt = true,
+            clearActive = true,
+            resetSuppression = true,
+        )
+        selectTrack(index)
+        evaluateMoodContinuation()
     }
 
     fun addNext(track: Track) {
@@ -1366,6 +2023,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             start(listOf(track), 0)
             return
         }
+        interruptMoodContinuation(
+            resetPrompt = true,
+            clearActive = true,
+            resetSuppression = true,
+        )
         cancelCrossfadeTransition()
         val selected = current
         if (!mode.shuffle) {
@@ -1375,6 +2037,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             window(preserve = true)
             onGainDataChanged()
             changed()
+            requestMoodCheck()
             return
         }
         ids = ids + track.id
@@ -1384,6 +2047,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             window(preserve = true)
             onGainDataChanged()
             changed()
+            requestMoodCheck()
             return
         }
         val order = path.toMutableList()
@@ -1393,6 +2057,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         window(preserve = true)
         onGainDataChanged()
         changed()
+        requestMoodCheck()
     }
 
     fun remove(index: Int) = removeIndices(setOf(index))
@@ -1402,6 +2067,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private fun removeIndices(removed: Set<Int>) {
         if (blockedByCleanup()) return
         if (removed.isEmpty()) return
+        interruptMoodContinuation(
+            resetPrompt = true,
+            clearActive = true,
+            resetSuppression = true,
+        )
         cancelCrossfadeTransition()
         savePosition()
         val selected = current
@@ -1418,6 +2088,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         window(preserve = selected !in removed)
         onGainDataChanged()
         changed()
+        requestMoodCheck()
     }
 
     fun moveUp(index: Int) {
@@ -1425,6 +2096,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         if (mode.shuffle || index !in ids.indices) return
         val neighbor = index + if (mode.order == PlaybackOrder.REVERSED) 1 else -1
         if (neighbor !in ids.indices) return
+        interruptMoodContinuation(
+            resetPrompt = true,
+            clearActive = true,
+            resetSuppression = true,
+        )
         cancelCrossfadeTransition()
         val selected = current
         val updated = ids.toMutableList()
@@ -1441,9 +2117,15 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         )
         window(preserve = true)
         changed()
+        requestMoodCheck()
     }
 
     fun clear() {
+        moodPendingStart?.cancel()
+        moodPendingStart = null
+        cancelMoodObservers()
+        interruptMoodContinuation(clearActive = true, resetPrompt = true, markCancelled = false)
+        resetMoodQueueState()
         cancelCrossfadeTransition()
         savePosition()
         cancelPendingStart()
@@ -1492,6 +2174,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             cleanupPosition = null
             return
         }
+        interruptMoodContinuation(clearActive = true, resetPrompt = true, markCancelled = false)
         cancelCrossfadeTransition()
         savePosition()
         cleanupPosition = exo.currentPosition.coerceAtLeast(0)
@@ -1712,8 +2395,13 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     }
 
     fun close(): Job {
+        closed = true
+        cancelMoodObservers()
+        moodPendingStart?.cancel()
+        moodPendingStart = null
         handler.removeCallbacks(slide)
         handler.removeCallbacks(persistSpeed)
+        resetMoodQueueState()
         cancelSleepTimer()
         persistSpeed.run()
         save()

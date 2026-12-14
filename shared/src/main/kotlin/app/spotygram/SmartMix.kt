@@ -59,6 +59,26 @@ data class SmartMixResult(
     val relaxed: Boolean,
 )
 
+data class MoodProfile(
+    val genres: List<String>,
+    val energy: Double?,
+    val intents: Set<SmartIntent>,
+    val decades: Set<Int>,
+    val seedIds: Set<String>,
+)
+
+data class MoodContinuationOptions(
+    val limit: Int = 20,
+    val maxPerArtist: Int = 2,
+    val hideDuplicates: Boolean = true,
+)
+
+data class MoodContinuationResult(
+    val tracks: List<Track>,
+    val profile: MoodProfile,
+    val exhausted: Boolean,
+)
+
 private const val SMART_MAX_INPUT_CHARS = 4096
 private const val SMART_MAX_NORMALIZED_CHARS = 4096
 private const val SMART_MAX_TOKEN_CHARS = 64
@@ -709,6 +729,51 @@ private fun smartGenreProfile(genre: String): SmartGenreProfile {
     )
 }
 
+private fun smartKnownGenreProfile(genre: String): Pair<Double?, Set<SmartIntent>> {
+    val tokens = smartGenreTokens(genre)
+    if (tokens.isEmpty()) return null to emptySet()
+    val known = tokens.mapNotNull { smartGenreProfiles[it] }
+    if (known.isEmpty()) return null to emptySet()
+    val intents = LinkedHashSet<SmartIntent>()
+    known.forEach { intents.addAll(it.intents) }
+    return known.sumOf { it.energy } / known.size to intents
+}
+
+fun deriveMoodProfile(state: LibraryState, seeds: List<Track>): MoodProfile {
+    val uniqueSeeds = seeds.distinctBy { it.id }.sortedBy { it.id }
+    val genreWeights = HashMap<String, Double>()
+    val intents = LinkedHashSet<SmartIntent>()
+    val decades = LinkedHashSet<Int>()
+    var energySum = 0.0
+    var energyCount = 0
+    for (seed in uniqueSeeds) {
+        val facets = state.facets(seed)
+        val tokens = smartGenreTokens(facets.genre)
+        if (tokens.isNotEmpty()) {
+            val weight = 1.0 / tokens.size
+            for (token in tokens) genreWeights[token] = (genreWeights[token] ?: 0.0) + weight
+        }
+        val (energy, seedIntents) = smartKnownGenreProfile(facets.genre)
+        if (energy != null) {
+            energySum += energy
+            energyCount += 1
+        }
+        intents.addAll(seedIntents)
+        decadeStart(facets.year)?.let { decades.add(it) }
+    }
+    val genres =
+        genreWeights.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
+            .map { it.key }
+    return MoodProfile(
+        genres = genres,
+        energy = if (energyCount > 0) energySum / energyCount else null,
+        intents = SmartIntent.entries.filter { it in intents }.toCollection(LinkedHashSet()),
+        decades = decades.sorted().toSet(),
+        seedIds = seeds.map { it.id }.toSet(),
+    )
+}
+
 private data class SmartTrackFields(
     val title: String,
     val titleTokens: List<String>,
@@ -868,6 +933,48 @@ private fun smartMixTracks(ranked: List<Track>, options: SmartMixOptions): List<
     }
     return mix
 }
+
+private fun moodContinuationScore(state: LibraryState, track: Track, profile: MoodProfile): Double {
+    val facets = state.facets(track)
+    val profileGenres = profile.genres.toSet()
+    val candidateGenres = smartGenreTokens(facets.genre).toSet()
+    var score = 0.0
+    if (profileGenres.isNotEmpty() && candidateGenres.isNotEmpty()) {
+        val overlap = candidateGenres.count { it in profileGenres }
+        val union = profileGenres.size + candidateGenres.size - overlap
+        val jaccard = if (union > 0) overlap.toDouble() / union else 0.0
+        val coverage = overlap.toDouble() / profileGenres.size
+        score += coverage * 30.0 + jaccard * 20.0
+    }
+    val (candidateEnergy, candidateIntents) = smartKnownGenreProfile(facets.genre)
+    if (profile.intents.isNotEmpty() && candidateIntents.isNotEmpty()) {
+        val matched = candidateIntents.count { it in profile.intents }
+        score += matched.toDouble() / profile.intents.size * 30.0
+    }
+    if (profile.energy != null && candidateEnergy != null) {
+        score += (1.0 - abs(profile.energy - candidateEnergy)).coerceIn(0.0, 1.0) * 20.0
+    }
+    val candidateDecade = decadeStart(facets.year)
+    if (candidateDecade != null && profile.decades.isNotEmpty()) {
+        if (candidateDecade in profile.decades) {
+            score += 8.0
+        } else {
+            val nearest = profile.decades.minOf { abs(it - candidateDecade) }
+            score += 8.0 / (1.0 + nearest / 10.0)
+        }
+    }
+    if (track.liked) score += 0.3
+    score +=
+        when {
+            track.local && !track.temporary -> 0.3
+            track.local -> 0.2
+            track.available -> 0.1
+            else -> 0.0
+        }
+    return score
+}
+
+private const val MOOD_CONTINUATION_MAX_LIMIT = 25
 
 private fun smartShuffleSeed(rawQuery: String): Long {
     var hash = -3750763034362895579L
@@ -1160,5 +1267,78 @@ object SmartMix {
             fallback = fallback,
             relaxed = relaxed,
         )
+    }
+
+    /**
+     * Deterministically continues the mood of [seeds] from the local [state].
+     *
+     * Only playable library tracks are eligible. Excluded IDs always remove matching tracks;
+     * with duplicate hiding enabled, every duplicate-group alias of an excluded ID (and of a
+     * seed) is excluded too. Excluded artists are compared with [ArtistCatalog.normalize]
+     * (blank is one group). Options limit is clamped to 0..25, and non-positive limits or
+     * artist caps return an empty exhausted result. [MoodContinuationResult.exhausted] is true
+     * only when the eligible candidate pool is exhausted: no eligible unselected candidate
+     * remains after exclusions, duplicates and playability filtering (including empty pools).
+     * Selecting fewer tracks than the effective limit or per-artist cap while eligible
+     * candidates remain does not exhaust the pool. Hard exclusions, no-repeat and duplicate
+     * rules are never relaxed.
+     */
+    fun continueMood(
+        state: LibraryState,
+        seeds: List<Track>,
+        excludedIds: Set<String> = emptySet(),
+        excludedArtists: Set<String> = emptySet(),
+        options: MoodContinuationOptions = MoodContinuationOptions(),
+    ): MoodContinuationResult {
+        val profile = deriveMoodProfile(state, seeds)
+        val limit = options.limit.coerceIn(0, MOOD_CONTINUATION_MAX_LIMIT)
+        if (limit <= 0 || options.maxPerArtist <= 0) {
+            return MoodContinuationResult(emptyList(), profile, true)
+        }
+        val blockedIds = excludedIds + profile.seedIds
+        val blockedGroups =
+            if (options.hideDuplicates) blockedIds.map { state.duplicates.key(it) }.toSet()
+            else emptySet()
+        val excludedArtistKeys = excludedArtists.map { ArtistCatalog.normalize(it) }.toSet()
+        val seenBaseIds = HashSet<String>()
+        val filtered = ArrayList<Track>()
+        for (track in state.tracks) {
+            if (!track.inLibrary) continue
+            if (!(track.local || track.available)) continue
+            if (!seenBaseIds.add(track.id)) continue
+            if (track.id in blockedIds) continue
+            if (options.hideDuplicates && state.duplicates.key(track.id) in blockedGroups) continue
+            if (ArtistCatalog.normalize(track.artist) in excludedArtistKeys) continue
+            filtered.add(track)
+        }
+        val candidates =
+            if (options.hideDuplicates) smartCollapseDuplicates(state, filtered) else filtered
+        val ranked =
+            candidates
+                .map { track -> track to moodContinuationScore(state, track, profile) }
+                .sortedWith(
+                    compareByDescending<Pair<Track, Double>> { it.second }
+                        .thenBy { ArtistCatalog.normalize(it.first.artist) }
+                        .thenBy { normalizeSmartText(it.first.title) }
+                        .thenBy { it.first.id }
+                )
+                .map { it.first }
+        val selected = ArrayList<Track>()
+        val counts = HashMap<String, Int>()
+        val selectedIds = HashSet<String>()
+        val selectedGroups = HashSet<String>()
+        for (track in ranked) {
+            if (selected.size >= limit) break
+            if (track.id in selectedIds) continue
+            if (options.hideDuplicates && !selectedGroups.add(state.duplicates.key(track.id))) continue
+            val artist = ArtistCatalog.normalize(track.artist)
+            val count = counts[artist] ?: 0
+            if (count >= options.maxPerArtist) continue
+            counts[artist] = count + 1
+            selectedIds.add(track.id)
+            selected.add(track)
+        }
+        val exhausted = ranked.isEmpty() || selected.size >= ranked.size
+        return MoodContinuationResult(selected, profile, exhausted)
     }
 }

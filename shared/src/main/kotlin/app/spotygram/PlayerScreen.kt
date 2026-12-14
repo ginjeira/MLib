@@ -47,6 +47,10 @@ fun PlayerScreen(
     crossfade: CrossfadeUiState = CrossfadeUiState.IDLE,
     crossfadeSeconds: Int = 0,
     onCrossfadeSettings: (() -> Unit)? = null,
+    moodContinuation: MoodContinuationState = MoodContinuationState(),
+    onConfirmMoodContinuation: () -> Unit = {},
+    onDismissMoodPrompt: () -> Unit = {},
+    onCancelMoodContinuation: () -> Unit = {},
 ) {
     val largeText = LocalConfiguration.current.fontScale > 1.2f
     val volumeInset = if (player?.supportsVolumeControl == true) 48.dp else 0.dp
@@ -54,6 +58,18 @@ fun PlayerScreen(
     var shareCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val controls: @Composable () -> Unit = {
         PlayerDetails(track, onLike)
+        if (moodContinuation.promptVisible) {
+            Spacer(Modifier.height(10.dp))
+            MoodPromptCard(
+                moodContinuation,
+                onConfirmMoodContinuation,
+                onDismissMoodPrompt,
+            )
+        }
+        if (moodContinuation.continuationActive || moodContinuation.appendedCount > 0) {
+            Spacer(Modifier.height(8.dp))
+            MoodStatusChip(moodContinuation, onCancelMoodContinuation)
+        }
         val crossfadeSupported = player?.supportsTrueCrossfade == true
         if (crossfade.visible || (crossfadeSupported && crossfadeSeconds > 0)) {
             Spacer(Modifier.height(10.dp))
@@ -452,13 +468,24 @@ private fun PlayerProgress(track: Track, player: Player?) {
 }
 
 @Composable
-fun QueueSheet(library: LibraryState, state: Playing, app: SpotygramApp) {
+fun QueueSheet(
+    library: LibraryState,
+    state: Playing,
+    app: SpotygramApp,
+    moodContinuation: MoodContinuationState = MoodContinuationState(),
+    onConfirmMoodContinuation: () -> Unit = { app.playback?.confirmMoodContinuation() },
+    onDismissMoodPrompt: () -> Unit = { app.playback?.dismissMoodPrompt() },
+    onContinueMoodNow: () -> Unit = { app.playback?.continueMoodNow() },
+    onCancelMoodContinuation: () -> Unit = { app.playback?.cancelMoodContinuation() },
+    external: Boolean = app.player?.isExternalMode() == true,
+) {
     val revision by app.queueRevision.collectAsStateWithLifecycle()
     val crossfade by app.crossfadeState.collectAsStateWithLifecycle()
     val queue =
         remember(revision) {
             app.playback?.snapshot() ?: QueueSnapshot(emptyList(), emptyList(), -1)
         }
+    val moodWorking = tr(R.string.mood_working)
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding()) {
         Text(
             tr(if (state.random) R.string.random_pool else R.string.queue),
@@ -483,6 +510,54 @@ fun QueueSheet(library: LibraryState, state: Playing, app: SpotygramApp) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        if (!external) {
+            if (moodContinuation.promptVisible) {
+                MoodPromptCard(
+                    moodContinuation,
+                    onConfirmMoodContinuation,
+                    onDismissMoodPrompt,
+                    Modifier.padding(bottom = 8.dp),
+                )
+            }
+            if (moodContinuation.continuationActive || moodContinuation.appendedCount > 0) {
+                MoodStatusChip(
+                    moodContinuation,
+                    onCancelMoodContinuation,
+                    Modifier.padding(bottom = 8.dp),
+                )
+            }
+            if (!moodContinuation.promptVisible && queue.ids.isNotEmpty()) {
+                val canContinue =
+                    !moodContinuation.busy &&
+                        !moodContinuation.exhausted &&
+                        state.repeat == Player.REPEAT_MODE_OFF &&
+                        !state.random &&
+                        !crossfade.visible
+                GlassButton(
+                    onClick = onContinueMoodNow,
+                    enabled = canContinue,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    if (moodContinuation.busy)
+                        CircularProgressIndicator(
+                            Modifier.size(18.dp).semantics {
+                                contentDescription = moodWorking
+                                stateDescription = moodWorking
+                            },
+                            strokeWidth = 2.dp,
+                        )
+                    else Icon(Icons.Rounded.QueueMusic, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (moodContinuation.busy) tr(R.string.mood_working)
+                        else tr(R.string.mood_continue_now),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
         androidx.compose.foundation.lazy.LazyColumn(
             Modifier.heightIn(max = 500.dp),
             contentPadding = PaddingValues(bottom = 16.dp),
@@ -541,5 +616,106 @@ fun QueueSheet(library: LibraryState, state: Playing, app: SpotygramApp) {
             }
         }
         Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun MoodPromptCard(
+    mood: MoodContinuationState,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val moodWorking = tr(R.string.mood_working)
+    Column(
+        modifier.fillMaxWidth()
+            .liquidGlass(20.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Text(
+            tr(R.string.mood_prompt_question),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlassButton(
+                onClick = onConfirm,
+                enabled = !mood.busy,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                if (mood.busy)
+                    CircularProgressIndicator(
+                        Modifier.size(18.dp).semantics {
+                            contentDescription = moodWorking
+                            stateDescription = moodWorking
+                        },
+                        strokeWidth = 2.dp,
+                    )
+                else
+                    Text(
+                        tr(R.string.continue_action),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+            }
+            GlassButton(
+                onClick = onDismiss,
+                enabled = !mood.busy,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    tr(R.string.mood_prompt_no_thanks),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoodStatusChip(
+    mood: MoodContinuationState,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val moodWorking = tr(R.string.mood_working)
+    Row(
+        modifier.fillMaxWidth()
+            .liquidGlass(20.dp)
+            .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (mood.busy)
+            CircularProgressIndicator(
+                Modifier.size(16.dp).semantics {
+                    contentDescription = moodWorking
+                    stateDescription = moodWorking
+                },
+                strokeWidth = 2.dp,
+            )
+        Text(
+            if (mood.busy && mood.appendedCount == 0) tr(R.string.mood_working)
+            else tr(R.string.mood_status_continuing, mood.appendedCount),
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        GlassButton(
+            onClick = onCancel,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Text(tr(R.string.stop), maxLines = 1)
+        }
     }
 }

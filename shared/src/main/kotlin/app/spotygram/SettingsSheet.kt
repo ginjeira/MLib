@@ -172,6 +172,7 @@ fun SettingsSheet(
     val loudnessTargetLufs by app.loudnessTargetLufs.collectAsStateWithLifecycle()
     val loudnessCeilingDbtp by app.loudnessCeilingDbtp.collectAsStateWithLifecycle()
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
+    val moodContinuationMode by app.moodContinuationMode.collectAsStateWithLifecycle()
     val radioBufferSeconds by app.radioBufferSeconds.collectAsStateWithLifecycle()
     val radioHistory by app.radioHistory.history.collectAsStateWithLifecycle()
     val radioWishlist by app.radioHistory.wishlist.collectAsStateWithLifecycle()
@@ -190,6 +191,7 @@ fun SettingsSheet(
     var loudnessTargetDialog by remember { mutableStateOf(false) }
     var loudnessCeilingDialog by remember { mutableStateOf(false) }
     var crossfadeDialog by remember { mutableStateOf(false) }
+    var moodContinuationDialog by remember { mutableStateOf(false) }
     var radioBufferDialog by remember { mutableStateOf(false) }
     var confirmClearRadioHistory by remember { mutableStateOf(false) }
     var radioHistoryCleared by remember { mutableStateOf(false) }
@@ -256,6 +258,29 @@ fun SettingsSheet(
                     ActionRow(Icons.Rounded.Bedtime, tr(R.string.sleep_timer)) {
                         sleepDialog = true
                     }
+                }
+                item(key = "mood_continuation") {
+                    val modeLabel = moodContinuationModeLabel(moodContinuationMode)
+                    ListItem(
+                        headlineContent = { Text(tr(R.string.mood_continuation)) },
+                        supportingContent = {
+                            Column {
+                                Text(modeLabel)
+                                Text(
+                                    tr(R.string.mood_continuation_help),
+                                    Modifier.padding(top = 2.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        leadingContent = { Icon(Icons.Rounded.QueueMusic, null) },
+                        trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                        modifier =
+                            Modifier.clickable { moodContinuationDialog = true }
+                                .semantics { stateDescription = modeLabel },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
                 }
                 item(key = "audio_quality") {
                     Text(
@@ -1809,6 +1834,54 @@ fun SettingsSheet(
             },
         )
     }
+    if (moodContinuationDialog) {
+        GlassDialog(
+            onDismissRequest = { moodContinuationDialog = false },
+            title = { Text(tr(R.string.mood_continuation)) },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        tr(R.string.mood_continuation_help),
+                        Modifier.padding(bottom = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(Modifier.selectableGroup()) {
+                        MoodContinuationMode.entries.forEach { mode ->
+                            val selected = mode == moodContinuationMode
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .selectable(
+                                        selected = selected,
+                                        role = Role.RadioButton,
+                                        onClick = {
+                                            app.changeMoodContinuationMode(mode)
+                                            moodContinuationDialog = false
+                                        },
+                                    )
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(selected = selected, onClick = null)
+                                Text(
+                                    moodContinuationModeLabel(mode),
+                                    Modifier.weight(1f).padding(start = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { moodContinuationDialog = false }) {
+                    Text(tr(R.string.cancel))
+                }
+            },
+        )
+    }
     if (radioBufferDialog) {
         GlassDialog(
             onDismissRequest = { radioBufferDialog = false },
@@ -2064,6 +2137,13 @@ fun SettingsSheet(
         )
     }
 }
+
+private fun moodContinuationModeLabel(mode: MoodContinuationMode): String =
+    when (mode) {
+        MoodContinuationMode.OFF -> tr(R.string.mood_continuation_mode_off)
+        MoodContinuationMode.PROMPT -> tr(R.string.mood_continuation_mode_prompt)
+        MoodContinuationMode.ALWAYS -> tr(R.string.mood_continuation_mode_always)
+    }
 
 private fun crossfadeLabel(seconds: Int): String =
     if (seconds <= 0) tr(R.string.crossfade_off)

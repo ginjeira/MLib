@@ -167,6 +167,9 @@ class MainActivity : ComponentActivity() {
                     onStartPlaybackTransient = { tracks, index, order ->
                         playerConnection.play(tracks, index, order, persistMode = false)
                     },
+                    onStartMoodPlayback = { tracks, index ->
+                        playerConnection.playWithMoodContinuation(tracks, index)
+                    },
                     onImport = { picker.launch(arrayOf("audio/*")) },
                     onPickCover = { callback ->
                         coverTarget = callback

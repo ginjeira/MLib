@@ -156,6 +156,7 @@ fun SpotygramUI(
     onDownload: (List<String>) -> Unit,
     onPickCover: ((ByteArray?) -> Unit) -> Unit = { callback -> callback(null) },
     onStartPlaybackTransient: ((List<Track>, Int, PlaybackOrder) -> Unit)? = null,
+    onStartMoodPlayback: ((List<Track>, Int) -> Unit)? = null,
 ) {
     val library by app.library.state.collectAsStateWithLifecycle()
     val auth by app.telegram.auth.collectAsStateWithLifecycle()
@@ -179,6 +180,10 @@ fun SpotygramUI(
     val playing = observePlayer(player).copy(order = mode.order, repeat = mode.repeat)
     val crossfade by app.crossfadeState.collectAsStateWithLifecycle()
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
+    val moodPlayback = app.playback
+    val moodContinuation =
+        if (moodPlayback != null) moodPlayback.moodContinuation.collectAsStateWithLifecycle().value
+        else MoodContinuationState()
     val radioFavorites by app.radio.favorites.collectAsStateWithLifecycle()
     val radioRecents by app.radio.recents.collectAsStateWithLifecycle()
     val radioNowPlaying by app.radio.nowPlaying.collectAsStateWithLifecycle()
@@ -454,6 +459,16 @@ fun SpotygramUI(
         if (transient != null) transient(tracks, index, order)
         else onStartPlayback(tracks, index, order)
     }
+    fun playAndContinueMood(track: Track) {
+        val playable = listOf(track).filter { it.local || it.available }
+        if (playable.isEmpty()) {
+            app.notices.tryEmit(tr(R.string.no_local_copy))
+            return
+        }
+        val callback = onStartMoodPlayback
+        if (callback != null) callback(playable, 0)
+        else app.playback?.startWithMoodContinuation(playable, 0, persistMode = false)
+    }
     fun playMix(tracks: List<Track>, startIndex: Int, shuffle: Boolean, query: String) {
         val playable = tracks.filter { it.local || it.available }
         if (playable.isEmpty()) {
@@ -666,6 +681,8 @@ fun SpotygramUI(
                 onLike = { like(track) },
                 onPlaylist = { addToPlaylist(listOf(track.id)) },
                 onOrder = { sheet = "playbackOrder" },
+                onPlayAndContinueMood =
+                    if (track.local || track.available) ({ playAndContinueMood(track) }) else null,
                 onDownload = { onDownload(listOf(track.id)) },
                 onRemoveLocal = {
                     sheet = ""
@@ -968,6 +985,14 @@ fun SpotygramUI(
                             crossfade = crossfade,
                             crossfadeSeconds = crossfadeSeconds,
                             onCrossfadeSettings = { sheet = "settings" },
+                            moodContinuation = moodContinuation,
+                            onConfirmMoodContinuation = {
+                                app.playback?.confirmMoodContinuation()
+                            },
+                            onDismissMoodPrompt = { app.playback?.dismissMoodPrompt() },
+                            onCancelMoodContinuation = {
+                                app.playback?.cancelMoodContinuation()
+                            },
                         )
                     else ->
                         Scaffold(
@@ -2056,7 +2081,26 @@ fun SpotygramUI(
                                                 onClose = ::closeSheet,
                                             )
                                         }
-                                    "queue" -> QueueSheet(library, playing, app)
+                                    "queue" ->
+                                        QueueSheet(
+                                            library,
+                                            playing,
+                                            app,
+                                            moodContinuation = moodContinuation,
+                                            onConfirmMoodContinuation = {
+                                                app.playback?.confirmMoodContinuation()
+                                            },
+                                            onDismissMoodPrompt = {
+                                                app.playback?.dismissMoodPrompt()
+                                            },
+                                            onContinueMoodNow = {
+                                                app.playback?.continueMoodNow()
+                                            },
+                                            onCancelMoodContinuation = {
+                                                app.playback?.cancelMoodContinuation()
+                                            },
+                                            external = externalItem != null,
+                                        )
                                     "speed" ->
                                         PlaybackSpeedSheet(
                                             playing,

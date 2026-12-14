@@ -29,6 +29,7 @@ class PlayerConnection(private val activity: ComponentActivity, private val app:
         val selected: String,
         val order: PlaybackOrder?,
         val persistMode: Boolean = true,
+        val moodContinuation: Boolean = false,
     )
 
     private var pending: Request? = null
@@ -55,8 +56,23 @@ class PlayerConnection(private val activity: ComponentActivity, private val app:
         order: PlaybackOrder? = null,
         persistMode: Boolean = true,
     ) {
+        enqueue(tracks, index, order, persistMode, moodContinuation = false)
+    }
+
+    fun playWithMoodContinuation(tracks: List<Track>, index: Int = 0) {
+        enqueue(tracks, index, order = null, persistMode = false, moodContinuation = true)
+    }
+
+    private fun enqueue(
+        tracks: List<Track>,
+        index: Int,
+        order: PlaybackOrder?,
+        persistMode: Boolean,
+        moodContinuation: Boolean,
+    ) {
         if (!started || index !in tracks.indices) return
-        pending = Request(tracks.map { it.id }, tracks[index].id, order, persistMode)
+        pending =
+            Request(tracks.map { it.id }, tracks[index].id, order, persistMode, moodContinuation)
         retries = 1
         if (dispatch()) return
         waiting.value = true
@@ -73,6 +89,12 @@ class PlayerConnection(private val activity: ComponentActivity, private val app:
         pending = null
         waiting.value = false
         if (index < 0) app.notices.tryEmit(tr(R.string.no_local_copy))
+        else if (request.moodContinuation)
+            service.startWithMoodContinuation(
+                tracks,
+                index,
+                persistMode = request.persistMode,
+            )
         else
             service.start(
                 tracks,
