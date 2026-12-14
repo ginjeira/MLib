@@ -1816,6 +1816,47 @@ class RadioRepositoryTest {
         }
 
     @Test
+    fun discoveredSongCallbackSkipsStationSelfMetadataButKeepsNowPlayingDisplay() = runBlocking {
+        var now = 5_000L
+        val discovered = mutableListOf<DiscoveredSong>()
+        val store = RadioStore(RepoPreferences())
+        val storedStation = station("u1", https).copy(name = "M80 Radio")
+        store.toggleFavorite(storedStation)
+        val repository =
+            repository(
+                RoutingTransport(),
+                store = store,
+                nowMillis = { now },
+                onSongDiscovered = { stationUuid, stationName, artist, title, at ->
+                    discovered += DiscoveredSong(stationUuid, stationName, artist, title, at)
+                },
+            )
+
+        repository.beginNowPlaying("u1", "M80 Radio")
+        repository.updateNowPlayingTitle("M80 Radio - M80 96.0 FM", "u1")
+        assertTrue(discovered.isEmpty())
+        assertEquals("M80 Radio", repository.nowPlaying.value.artist)
+        assertEquals("M80 96.0 FM", repository.nowPlaying.value.songTitle)
+
+        now = 6_000L
+        repository.updateNowPlayingTitle("Artist - https://m80.pt/stream", "u1")
+        assertTrue(discovered.isEmpty())
+
+        now = 7_000L
+        repository.updateNowPlayingTitle("Queen - Radio Ga Ga", "u1")
+        assertEquals(
+            listOf(DiscoveredSong("u1", "M80 Radio", "Queen", "Radio Ga Ga", 7_000L)),
+            discovered,
+        )
+
+        repository.beginNowPlaying("u2", "Rádio Comercial")
+        repository.updateNowPlayingTitle("Rádio Comercial - Comercial FM", "u2")
+        assertEquals(1, discovered.size)
+        assertEquals("Rádio Comercial", repository.nowPlaying.value.artist)
+        assertEquals("Comercial FM", repository.nowPlaying.value.songTitle)
+    }
+
+    @Test
     fun discoveredSongCallbackFollowsClearStationSwitchAndMismatch() = runBlocking {
         var now = 100L
         val discovered = mutableListOf<DiscoveredSong>()

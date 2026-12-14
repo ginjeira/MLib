@@ -151,6 +151,97 @@ class RadioHistoryRepositoryTest {
     }
 
     @Test
+    fun recordDefensivelyRejectsStationSelfMetadataThroughRepository() {
+        val root = Files.createTempDirectory("mlib-radio-repo-self").toFile()
+        val db = openHistoryDb(root)
+        try {
+            val store = RadioSongHistoryStore(db)
+            val repository =
+                RadioHistoryRepository(
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    store = store,
+                    ioDispatcher = Dispatchers.Unconfined,
+                    nowMillis = { 1_000L },
+                )
+
+            repository.record("u1", "M80 Radio", "M80 Radio", "M80 96.0 FM")
+            repository.record("u1", "M80 Radio", "M80", "M80 Radio")
+            repository.record("u2", "Rádio Comercial", "Artist", "Comercial FM")
+            assertTrue(repository.history.value.isEmpty())
+            assertEquals(0, store.count())
+
+            repository.record("u1", "M80 Radio", "Queen", "Radio Ga Ga")
+            assertEquals("Radio Ga Ga", repository.history.value.single().title)
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun refreshPrunesExistingPollutedHistoryAndWishlistRows() {
+        val root = Files.createTempDirectory("mlib-radio-repo-prune").toFile()
+        val db = openHistoryDb(root)
+        try {
+            val store = RadioSongHistoryStore(db)
+            db.execSQL(
+                "INSERT INTO radio_song_history(station_uuid,station_name,artist,title,song_key,first_seen_at,last_seen_at,seen_count) VALUES(?,?,?,?,?,?,?,?)",
+                arrayOf<Any?>(
+                    "u1",
+                    "M80 Radio",
+                    "M80 Radio",
+                    "M80 96.0 FM",
+                    "a:m80 radio|t:m80 96 0 fm",
+                    1_000L,
+                    1_000L,
+                    1,
+                ),
+            )
+            db.execSQL(
+                "INSERT INTO radio_song_wishlist(song_key,artist,title,station_uuid,station_name,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                arrayOf<Any?>(
+                    "a:m80 radio|t:m80 radio",
+                    "M80 Radio",
+                    "M80 Radio",
+                    "u1",
+                    "M80 Radio",
+                    1_000L,
+                    1_000L,
+                ),
+            )
+            insertWishlistRow(
+                db,
+                songKey = "a:artist|t:radio ga ga",
+                artist = "Artist",
+                title = "Radio Ga Ga",
+                stationUuid = "u1",
+                stationName = "M80 Radio",
+            )
+            assertTrue(store.record("u1", "M80 Radio", "Queen", "Radio Ga Ga", 2_000L))
+            assertTrue(store.record("u3", "Other Station", "Artist", "Comercial FM", 3_000L))
+
+            val repository =
+                RadioHistoryRepository(
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    store = store,
+                    ioDispatcher = Dispatchers.Unconfined,
+                )
+            repository.refresh()
+            assertEquals(2, repository.history.value.size)
+            assertEquals(
+                setOf("Radio Ga Ga", "Comercial FM"),
+                repository.history.value.map { it.title }.toSet(),
+            )
+            assertEquals(setOf("a:artist|t:radio ga ga"), repository.wishlist.value)
+            assertEquals(2, store.count())
+            assertEquals(setOf("a:artist|t:radio ga ga"), store.wishlistKeys())
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun recordToggleClearAndRefreshNeverCrashWhenStoreUnavailableOrFails() {
         val root = Files.createTempDirectory("mlib-radio-repo-errors").toFile()
         try {
@@ -302,6 +393,20 @@ class RadioHistoryRepositoryTest {
             db.close()
             root.deleteRecursively()
         }
+    }
+
+    private fun insertWishlistRow(
+        db: DesktopDatabase,
+        songKey: String,
+        artist: String,
+        title: String,
+        stationUuid: String,
+        stationName: String,
+    ) {
+        db.execSQL(
+            "INSERT INTO radio_song_wishlist(song_key,artist,title,station_uuid,station_name,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+            arrayOf<Any?>(songKey, artist, title, stationUuid, stationName, 1_000L, 1_000L),
+        )
     }
 
     private fun openHistoryDb(root: File): DesktopDatabase {

@@ -1074,10 +1074,19 @@ class RadioRepository(
                 updatedAt = changedAt,
             )
         scheduleArtwork(current.stationUuid, parsed.artist, parsed.title)
-        if (!isRadioHistoryAdOrPlaceholder(parsed.artist, parsed.title)) {
-            val stationName =
-                station(current.stationUuid)?.name?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: current.stationName
+        val station = station(current.stationUuid)
+        val stationName =
+            station?.name?.trim()?.takeIf { it.isNotEmpty() }
+                ?: current.stationName
+        if (
+            !isRadioHistoryAdOrPlaceholder(parsed.artist, parsed.title) &&
+                !isRadioHistoryStationMetadata(
+                    parsed.artist,
+                    parsed.title,
+                    station,
+                    stationName,
+                )
+        ) {
             try {
                 onSongDiscovered(
                     current.stationUuid,

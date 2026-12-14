@@ -38,6 +38,95 @@ data class RadioSongMatch(
     val trackIds: List<String> = emptyList(),
 )
 
+data class RadioSongStationOccurrence(
+    val stationUuid: String,
+    val stationName: String,
+    val firstSeenAt: Long,
+    val lastSeenAt: Long,
+    val seenCount: Int,
+)
+
+data class RadioSongHistoryGroup(
+    val songKey: String,
+    val artist: String,
+    val title: String,
+    val occurrences: List<RadioSongStationOccurrence>,
+)
+
+fun RadioSongHistoryGroup.totalSeenCount(): Int = occurrences.sumOf { it.seenCount }
+
+fun RadioSongHistoryGroup.stationCount(): Int = occurrences.size
+
+fun groupRadioSongHistory(entries: List<RadioSongHistoryEntry>): List<RadioSongHistoryGroup> {
+    if (entries.isEmpty()) return emptyList()
+    val grouped = LinkedHashMap<String, MutableList<RadioSongHistoryEntry>>()
+    for (entry in entries) {
+        val key = entry.songKey.ifBlank { radioSongKey(entry.artist, entry.title) }
+        grouped.getOrPut(key) { mutableListOf() }.add(entry)
+    }
+    return grouped.map { (key, groupEntries) ->
+            val ordered =
+                groupEntries.sortedWith(
+                    compareByDescending<RadioSongHistoryEntry> { it.lastSeenAt }
+                        .thenByDescending { it.id }
+                        .thenByDescending { it.firstSeenAt }
+                )
+            val artist =
+                ordered.firstOrNull { it.artist.isNotBlank() }?.artist
+                    ?: ordered.firstOrNull()?.artist.orEmpty()
+            val title =
+                ordered.firstOrNull { it.title.isNotBlank() }?.title
+                    ?: ordered.firstOrNull()?.title.orEmpty()
+            val perStation = LinkedHashMap<String, MutableList<RadioSongHistoryEntry>>()
+            for (entry in ordered) {
+                val stationKey =
+                    if (entry.stationUuid.isNotBlank()) {
+                        "uuid:${entry.stationUuid}"
+                    } else {
+                        val normalizedName =
+                            radioSongNormalizeText(
+                                entry.stationName,
+                                RADIO_SONG_HISTORY_MAX_STATION_NAME_CHARS,
+                            )
+                        "name:$normalizedName:${entry.stationUuid}"
+                    }
+                perStation.getOrPut(stationKey) { mutableListOf() }.add(entry)
+            }
+            val occurrences =
+                perStation.values
+                    .map { stationEntries ->
+                        val latest = stationEntries.first()
+                        RadioSongStationOccurrence(
+                            stationUuid =
+                                stationEntries.firstOrNull { it.stationUuid.isNotBlank() }
+                                    ?.stationUuid ?: latest.stationUuid,
+                            stationName =
+                                stationEntries.firstOrNull { it.stationName.isNotBlank() }
+                                    ?.stationName.orEmpty(),
+                            firstSeenAt = stationEntries.minOf { it.firstSeenAt },
+                            lastSeenAt = stationEntries.maxOf { it.lastSeenAt },
+                            seenCount = stationEntries.sumOf { it.seenCount },
+                        )
+                    }
+                    .sortedWith(
+                        compareByDescending<RadioSongStationOccurrence> { it.lastSeenAt }
+                            .thenBy { it.stationUuid }
+                            .thenBy { it.stationName }
+                    )
+            RadioSongHistoryGroup(
+                songKey = key,
+                artist = artist,
+                title = title,
+                occurrences = occurrences,
+            )
+        }
+        .sortedWith(
+            compareByDescending<RadioSongHistoryGroup> { group ->
+                group.occurrences.maxOfOrNull { it.lastSeenAt } ?: Long.MIN_VALUE
+            }.thenBy { it.songKey }
+        )
+}
+
 internal const val RADIO_SONG_HISTORY_MAX_ENTRIES = 500
 internal const val RADIO_SONG_HISTORY_DEDUPE_WINDOW_MILLIS = 30L * 60L * 1000L
 internal const val RADIO_SONG_HISTORY_MAX_STATION_UUID_CHARS = 100
@@ -147,6 +236,260 @@ internal fun isRadioHistoryAdOrPlaceholder(artist: String, title: String): Boole
     }
 }
 
+private val radioHistoryStationGenericTokens =
+    setOf(
+        "radio",
+        "fm",
+        "am",
+        "online",
+        "live",
+        "direto",
+        "stream",
+        "web",
+        "oficial",
+        "official",
+        "portugal",
+        "pt",
+        "app",
+        "mhz",
+        "khz",
+        "megahertz",
+        "kilohertz",
+    )
+
+private val radioHistoryFrequencyUnitTokens =
+    setOf(
+        "mhz",
+        "khz",
+        "megahertz",
+        "kilohertz",
+    )
+
+private val radioHistoryUrlTokens =
+    setOf(
+        "http",
+        "https",
+        "www",
+        "com",
+        "net",
+        "org",
+        "info",
+        "html",
+        "htm",
+        "m3u",
+        "m3u8",
+        "aac",
+        "mp3",
+    )
+
+private val radioHistoryDomainRegex =
+    Regex(
+        """(?i)(?:[a-z][a-z0-9+.-]*://)?(?:www\.)*((?:[\p{L}\p{N}-]+\.)+\p{L}{2,})(?::\d{1,5})?(?:[/?#]\S*)?"""
+    )
+
+private val radioHistoryUrlPattern =
+    Regex(
+        """(?i)^(?:[a-z][a-z0-9+.-]*://)?(?:www\.)*(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?::\d{1,5})?(?:[/?#]\S*)?$"""
+    )
+
+private data class RadioHistoryStationBrand(
+    val fullName: String,
+    val brandName: String,
+    val essentialTokens: List<String>,
+    val joinedBrands: Set<String>,
+    val essentialUsable: Boolean,
+)
+
+private fun radioHistoryTokens(value: String, maxChars: Int): List<String> =
+    radioSongNormalizeText(value, maxChars).split(' ').filter { it.isNotEmpty() }
+
+private fun isRadioHistoryNumericToken(token: String): Boolean =
+    token.any(Char::isDigit)
+
+private fun isRadioHistoryNumberOrFrequencyToken(token: String): Boolean {
+    if (token.isEmpty()) return false
+    if (token in radioHistoryFrequencyUnitTokens) return true
+    if (token.all(Char::isDigit)) return true
+    return token.length > 1 &&
+        token.last() == 's' &&
+        token.dropLast(1).all(Char::isDigit)
+}
+
+private fun isRadioHistoryStationNoiseToken(token: String): Boolean =
+    token in radioHistoryStationGenericTokens ||
+        token in radioHistoryUrlTokens ||
+        isRadioHistoryNumberOrFrequencyToken(token)
+
+private fun radioHistoryDomainHost(value: String): String? =
+    radioHistoryDomainRegex.find(value.trim())?.groupValues?.getOrNull(1)?.takeIf { it.isNotEmpty() }
+
+private fun buildRadioHistoryStationBrand(rawName: String): RadioHistoryStationBrand? {
+    val fullName =
+        radioSongNormalizeText(rawName, RADIO_SONG_HISTORY_MAX_STATION_NAME_CHARS)
+    if (fullName.length < 2) return null
+    val brandName =
+        radioSongNormalizeText(
+                normalizedStationBrand(rawName),
+                RADIO_SONG_HISTORY_MAX_STATION_NAME_CHARS,
+            )
+            .ifEmpty { fullName }
+    if (brandName.length < 2) return null
+    val fullTokens = fullName.split(' ').filter { it.isNotEmpty() }
+    val brandTokens = brandName.split(' ').filter { it.isNotEmpty() }
+    val essentialTokens =
+        brandTokens.filterNot { isRadioHistoryStationNoiseToken(it) }
+    val essentialWithoutGenericFull =
+        fullTokens.filterNot { isRadioHistoryStationNoiseToken(it) }
+    val joinedBrands =
+        buildSet {
+            add(brandTokens.joinToString(""))
+            add(fullTokens.joinToString(""))
+            if (essentialTokens.isNotEmpty()) add(essentialTokens.joinToString(""))
+            if (essentialWithoutGenericFull.isNotEmpty()) {
+                add(essentialWithoutGenericFull.joinToString(""))
+            }
+        }
+    val essentialUsable =
+        essentialTokens.isNotEmpty() && essentialTokens.joinToString("").length >= 2
+    return RadioHistoryStationBrand(
+        fullName = fullName,
+        brandName = brandName,
+        essentialTokens = essentialTokens,
+        joinedBrands = joinedBrands,
+        essentialUsable = essentialUsable,
+    )
+}
+
+private fun radioHistoryStationTokensMatch(
+    rawTokens: List<String>,
+    station: RadioHistoryStationBrand,
+): Boolean {
+    if (!station.essentialUsable) return false
+    val essential = station.essentialTokens
+    val filtered = ArrayList<String>(rawTokens.size)
+    for (token in rawTokens) {
+        when {
+            token in essential -> filtered.add(token)
+            token in radioHistoryStationGenericTokens -> Unit
+            token in radioHistoryUrlTokens -> Unit
+            isRadioHistoryNumericToken(token) -> Unit
+            token in radioHistoryFrequencyUnitTokens -> Unit
+            else -> filtered.add(token)
+        }
+    }
+    if (filtered == essential) return true
+    if (filtered.size == 1 && filtered[0] in station.joinedBrands) return true
+    return false
+}
+
+private fun matchesRadioHistoryStationValue(
+    rawValue: String,
+    maxChars: Int,
+    station: RadioHistoryStationBrand,
+): Boolean {
+    val normalized = radioSongNormalizeText(rawValue, maxChars)
+    if (normalized.isEmpty()) return false
+    if (normalized == station.fullName || normalized == station.brandName) return true
+    if (!station.essentialUsable) return false
+    val candidates = ArrayList<List<String>>()
+    val rawTokens = normalized.split(' ').filter { it.isNotEmpty() }
+    if (rawTokens.isNotEmpty()) candidates.add(rawTokens)
+    val brandCut =
+        radioSongNormalizeText(normalizedStationBrand(rawValue), maxChars)
+    if (brandCut.isNotEmpty() && brandCut != normalized) {
+        val cutTokens = brandCut.split(' ').filter { it.isNotEmpty() }
+        if (cutTokens.isNotEmpty()) candidates.add(cutTokens)
+    }
+    val host = radioHistoryDomainHost(rawValue)
+    if (host != null) {
+        val labels =
+            host.split('.')
+                .map { radioSongNormalizeText(it, maxChars) }
+                .filter { it.isNotEmpty() }
+        if (labels.isNotEmpty()) {
+            candidates.add(labels.flatMap { it.split(' ') }.filter { it.isNotEmpty() })
+            for (label in labels) {
+                if (label in station.joinedBrands) return true
+                if (station.essentialTokens.size == 1 && label == station.essentialTokens[0]) {
+                    return true
+                }
+            }
+        }
+    }
+    return candidates.any { radioHistoryStationTokensMatch(it, station) }
+}
+
+private fun isRadioHistoryGenericStationMetadata(value: String, maxChars: Int): Boolean {
+    val raw = sanitizeRadioSongText(value, maxChars)
+    if (raw.isEmpty()) return false
+    if (radioHistoryUrlPattern.matches(raw)) return true
+    val tokens = radioHistoryTokens(raw, maxChars)
+    if (tokens.isEmpty()) return false
+    var genericCount = 0
+    var hasSignal = false
+    for (token in tokens) {
+        when {
+            token in radioHistoryFrequencyUnitTokens -> {
+                genericCount += 1
+                hasSignal = true
+            }
+            token in radioHistoryStationGenericTokens -> genericCount += 1
+            token in radioHistoryUrlTokens -> {
+                genericCount += 1
+                hasSignal = true
+            }
+            isRadioHistoryNumberOrFrequencyToken(token) -> hasSignal = true
+            else -> return false
+        }
+    }
+    if (genericCount == 0) return false
+    return hasSignal
+}
+
+internal fun isRadioHistoryStationMetadata(
+    artist: String,
+    title: String,
+    station: RadioStation?,
+    fallbackStationName: String = "",
+): Boolean =
+    isRadioHistoryStationMetadata(
+        artist,
+        title,
+        station?.name.orEmpty(),
+        fallbackStationName,
+    )
+
+internal fun isRadioHistoryStationMetadata(
+    artist: String,
+    title: String,
+    stationName: String,
+    fallbackStationName: String = "",
+): Boolean {
+    if (isRadioHistoryGenericStationMetadata(title, RADIO_SONG_HISTORY_MAX_TITLE_CHARS)) {
+        return true
+    }
+    if (isRadioHistoryGenericStationMetadata(artist, RADIO_SONG_HISTORY_MAX_ARTIST_CHARS)) {
+        return true
+    }
+    val stations =
+        listOf(stationName, fallbackStationName)
+            .mapNotNull { buildRadioHistoryStationBrand(it) }
+            .distinctBy { it.fullName to it.brandName }
+    if (stations.isEmpty()) return false
+    return stations.any { station ->
+        matchesRadioHistoryStationValue(
+            artist,
+            RADIO_SONG_HISTORY_MAX_ARTIST_CHARS,
+            station,
+        ) ||
+            matchesRadioHistoryStationValue(
+                title,
+                RADIO_SONG_HISTORY_MAX_TITLE_CHARS,
+                station,
+            )
+    }
+}
+
 /**
  * Creates the local radio history/wishlist tables and indexes idempotently. These tables
  * are intentionally local-only: they are not part of [LibraryState], export or cloud sync.
@@ -204,7 +547,11 @@ class RadioSongHistoryStore(
             val cleanTitle = sanitizeRadioSongText(title, MAX_TITLE_CHARS)
             if (uuid.isEmpty() || cleanTitle.isEmpty()) return@safe false
             val key = radioSongKey(cleanArtist, cleanTitle)
-            if (key.isEmpty() || isRadioHistoryAdOrPlaceholder(cleanArtist, cleanTitle)) {
+            if (
+                key.isEmpty() ||
+                    isRadioHistoryAdOrPlaceholder(cleanArtist, cleanTitle) ||
+                    isRadioHistoryStationMetadata(cleanArtist, cleanTitle, name)
+            ) {
                 return@safe false
             }
             db.transaction {
@@ -275,6 +622,61 @@ class RadioSongHistoryStore(
             "DELETE FROM radio_song_history WHERE song_key NOT IN (SELECT song_key FROM radio_song_wishlist) AND id NOT IN (SELECT id FROM radio_song_history WHERE song_key NOT IN (SELECT song_key FROM radio_song_wishlist) ORDER BY last_seen_at DESC, id DESC LIMIT $allowedNonWishlist)"
         )
     }
+
+    fun pruneStationMetadata(): Int =
+        safe(0) {
+            db.transaction {
+                val historyIds = mutableListOf<Long>()
+                db.rawQuery(
+                        "SELECT id,station_name,artist,title FROM radio_song_history ORDER BY id ASC",
+                        null,
+                    )
+                    .use { cursor ->
+                        while (cursor.moveToNext()) {
+                            if (
+                                isRadioHistoryStationMetadata(
+                                    cursor.getString(2),
+                                    cursor.getString(3),
+                                    cursor.getString(1),
+                                )
+                            ) {
+                                historyIds.add(cursor.getLong(0))
+                            }
+                        }
+                    }
+                val wishlistKeys = mutableListOf<String>()
+                db.rawQuery(
+                        "SELECT song_key,station_name,artist,title FROM radio_song_wishlist ORDER BY updated_at DESC, song_key ASC",
+                        null,
+                    )
+                    .use { cursor ->
+                        while (cursor.moveToNext()) {
+                            if (
+                                isRadioHistoryStationMetadata(
+                                    cursor.getString(2),
+                                    cursor.getString(3),
+                                    cursor.getString(1),
+                                )
+                            ) {
+                                wishlistKeys.add(cursor.getString(0))
+                            }
+                        }
+                    }
+                var removed = 0
+                for (id in historyIds) {
+                    execSQL("DELETE FROM radio_song_history WHERE id=?", arrayOf<Any?>(id))
+                    removed += 1
+                }
+                for (key in wishlistKeys) {
+                    execSQL(
+                        "DELETE FROM radio_song_wishlist WHERE song_key=?",
+                        arrayOf<Any?>(key),
+                    )
+                    removed += 1
+                }
+                removed
+            }
+        }
 
     fun history(limit: Int = MAX_ENTRIES): List<RadioSongHistoryEntry> =
         historyOrNull(limit) ?: emptyList()
@@ -413,40 +815,46 @@ class RadioSongHistoryStore(
                     sanitizeRadioSongText(stationUuid, MAX_STATION_UUID_CHARS)
                 val name =
                     sanitizeRadioSongText(stationName, MAX_STATION_NAME_CHARS)
-                db.transaction {
-                    val exists =
-                        rawQuery(
-                                "SELECT 1 FROM radio_song_wishlist WHERE song_key=?",
-                                arrayOf(key),
+                if (isRadioHistoryStationMetadata(cleanArtist, cleanTitle, name)) {
+                    false
+                } else {
+                    db.transaction {
+                        val exists =
+                            rawQuery(
+                                    "SELECT 1 FROM radio_song_wishlist WHERE song_key=?",
+                                    arrayOf(key),
+                                )
+                                .use { it.moveToFirst() }
+                        if (exists) {
+                            delete("radio_song_wishlist", "song_key=?", arrayOf(key))
+                            false
+                        } else {
+                            val wishCount =
+                                rawQuery("SELECT COUNT(*) FROM radio_song_wishlist", null)
+                                    .use { cursor ->
+                                        if (cursor.moveToFirst()) cursor.getInt(0) else 0
+                                    }
+                            if (wishCount >= MAX_WISHLIST) {
+                                val excess = wishCount - MAX_WISHLIST + 1
+                                execSQL(
+                                    "DELETE FROM radio_song_wishlist WHERE song_key IN (SELECT song_key FROM radio_song_wishlist ORDER BY updated_at ASC, song_key ASC LIMIT $excess)"
+                                )
+                            }
+                            insertOrThrow(
+                                "radio_song_wishlist",
+                                null,
+                                Values().apply {
+                                    put("song_key", key)
+                                    put("artist", cleanArtist)
+                                    put("title", cleanTitle)
+                                    put("station_uuid", uuid)
+                                    put("station_name", name)
+                                    put("created_at", timestamp)
+                                    put("updated_at", timestamp)
+                                },
                             )
-                            .use { it.moveToFirst() }
-                    if (exists) {
-                        delete("radio_song_wishlist", "song_key=?", arrayOf(key))
-                        false
-                    } else {
-                        val wishCount =
-                            rawQuery("SELECT COUNT(*) FROM radio_song_wishlist", null)
-                                .use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
-                        if (wishCount >= MAX_WISHLIST) {
-                            val excess = wishCount - MAX_WISHLIST + 1
-                            execSQL(
-                                "DELETE FROM radio_song_wishlist WHERE song_key IN (SELECT song_key FROM radio_song_wishlist ORDER BY updated_at ASC, song_key ASC LIMIT $excess)"
-                            )
+                            true
                         }
-                        insertOrThrow(
-                            "radio_song_wishlist",
-                            null,
-                            Values().apply {
-                                put("song_key", key)
-                                put("artist", cleanArtist)
-                                put("title", cleanTitle)
-                                put("station_uuid", uuid)
-                                put("station_name", name)
-                                put("created_at", timestamp)
-                                put("updated_at", timestamp)
-                            },
-                        )
-                        true
                     }
                 }
             }

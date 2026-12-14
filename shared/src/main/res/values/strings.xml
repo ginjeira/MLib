@@ -1080,6 +1080,7 @@
     <string name="radio_history_subtitle">Local history of songs heard on radio. Stored only on this device.</string>
     <string name="radio_history_count">%1$d songs</string>
     <string name="radio_history_filter_all">All</string>
+    <string name="radio_history_all_stations">All stations</string>
     <string name="radio_history_filter_saved">Saved</string>
     <string name="radio_history_filter_in_library">In library</string>
     <string name="radio_history_filter_missing">Missing</string>
@@ -1092,6 +1093,8 @@
     <string name="radio_history_filter_empty_help">Try another filter or listen to more radio.</string>
     <string name="radio_history_last_seen">Last heard: %1$s</string>
     <string name="radio_history_seen_count">Heard %1$d times</string>
+    <string name="radio_history_heard_on_station">Heard on %1$s</string>
+    <string name="radio_history_station_logo">Station logo: %1$s</string>
     <string name="radio_history_save">Save to wishlist</string>
     <string name="radio_history_remove_saved">Remove from saved</string>
     <string name="radio_history_saved">Saved</string>

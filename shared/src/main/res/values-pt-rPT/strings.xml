@@ -1085,6 +1085,7 @@
     <string name="radio_history_subtitle">Histórico local das músicas ouvidas na rádio. Guardado apenas neste dispositivo.</string>
     <string name="radio_history_count">%1$d músicas</string>
     <string name="radio_history_filter_all">Todas</string>
+    <string name="radio_history_all_stations">Todas as estações</string>
     <string name="radio_history_filter_saved">Guardadas</string>
     <string name="radio_history_filter_in_library">Na biblioteca</string>
     <string name="radio_history_filter_missing">Em falta</string>
@@ -1097,6 +1098,8 @@
     <string name="radio_history_filter_empty_help">Experimente outro filtro ou ouça mais rádio.</string>
     <string name="radio_history_last_seen">Última vez ouvida: %1$s</string>
     <string name="radio_history_seen_count">Ouvida %1$d vezes</string>
+    <string name="radio_history_heard_on_station">Ouvida em %1$s</string>
+    <string name="radio_history_station_logo">Logótipo da estação: %1$s</string>
     <string name="radio_history_save">Guardar na lista de desejos</string>
     <string name="radio_history_remove_saved">Remover dos guardados</string>
     <string name="radio_history_saved">Guardada</string>

@@ -56,6 +56,7 @@ class RadioHistoryRepository(
         timestamp: Long = nowMillis(),
     ) {
         scope.launch(ioDispatcher) {
+            if (isRadioHistoryStationMetadata(artist, title, stationName)) return@launch
             mutex.withLock {
                 try {
                     val store = storeProvider() ?: return@withLock
@@ -136,6 +137,7 @@ class RadioHistoryRepository(
             mutex.withLock {
                 try {
                     val store = storeProvider() ?: return@withLock
+                    store.pruneStationMetadata()
                     publishLocked(store)
                 } catch (ce: CancellationException) {
                     throw ce

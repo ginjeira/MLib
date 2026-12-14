@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,6 +67,476 @@ class RadioSongHistoryTest {
         assertFalse(isRadioHistoryAdOrPlaceholder("Artist", "Spotify Song"))
         assertFalse(isRadioHistoryAdOrPlaceholder("", "Normal Title"))
         assertFalse(isRadioHistoryAdOrPlaceholder("The Artist", "Song"))
+    }
+
+    @Test
+    fun stationMetadataFilterRejectsStationBrandsQualifiersFrequenciesAndDomains() {
+        val m80 =
+            RadioStation(
+                uuid = "m80",
+                name = "M80 Radio",
+                urlResolved = "https://stream.example/m80",
+                homepage = "",
+                favicon = "",
+                tags = "",
+                countryCode = "",
+                language = "",
+                codec = "",
+                bitrate = 128,
+                hls = false,
+                lastCheckOk = true,
+                sslError = false,
+                clickCount = 0,
+                votes = 0,
+            )
+        assertTrue(isRadioHistoryStationMetadata("M80 Radio", "M80 Radio", m80))
+        assertTrue(isRadioHistoryStationMetadata("M80", "M80 96.0 FM", m80))
+        assertTrue(isRadioHistoryStationMetadata("M80 96.0 FM", "M80 Radio", m80))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "M80 Radio", m80))
+        assertTrue(isRadioHistoryStationMetadata("M80", "m80.pt", m80))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "https://m80.pt/stream", m80))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "M80 Radio - O melhor", m80))
+
+        assertTrue(isRadioHistoryStationMetadata("RFM", "RFM - 80s", null, "RFM"))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "RFM 93.2 FM", "RFM"))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "https://rfm.pt", "RFM"))
+        assertTrue(isRadioHistoryStationMetadata("Rádio Comercial", "Song", "Rádio Comercial"))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "Rádio Comercial", "Rádio Comercial"))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "Comercial FM", "Rádio Comercial"))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "Radio Comercial 97.4", "Rádio Comercial"))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "radiocomercial.pt", "Rádio Comercial"))
+        assertTrue(
+            isRadioHistoryStationMetadata(
+                "Artist",
+                "https://radiocomercial.iol.pt/player",
+                "Rádio Comercial",
+            )
+        )
+        assertTrue(isRadioHistoryStationMetadata("Artist", "Rádio Renascença", "Rádio Renascença"))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "Renascença FM", "Rádio Renascença"))
+        assertTrue(
+            isRadioHistoryStationMetadata("Artist", "Radio Renascenca 101.1", "Rádio Renascença")
+        )
+        assertTrue(isRadioHistoryStationMetadata("Artist", "renascenca.pt", "Rádio Renascença"))
+
+        assertTrue(isRadioHistoryStationMetadata("Artist", "Radio FM 97.4", null))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "Radio 97.4", ""))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "www.radio.com", null))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "https://example.com/stream", null))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "https://example.com:8080/stream", null))
+        assertTrue(
+            isRadioHistoryStationMetadata(
+                "Artist",
+                "https://www.www.example.com:8443/stream",
+                null,
+            )
+        )
+        assertTrue(isRadioHistoryStationMetadata("Artist", "Radio 101.1 MHz", null))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "Radio 101.1 kHz", null))
+        assertTrue(isRadioHistoryStationMetadata("Artist", "Radio 101.1 megahertz", null))
+        assertTrue(
+            isRadioHistoryStationMetadata(
+                "Artist",
+                "Rádio Comercial 97.4 MHz",
+                "Rádio Comercial",
+            )
+        )
+        assertTrue(
+            isRadioHistoryStationMetadata(
+                "Artist",
+                "Rádio Comercial 97.4 kHz",
+                "Rádio Comercial",
+            )
+        )
+        assertTrue(
+            isRadioHistoryStationMetadata(
+                "Artist",
+                "Rádio Comercial 97.4 megahertz",
+                "Rádio Comercial",
+            )
+        )
+        assertTrue(isRadioHistoryStationMetadata("Artist", "M80 Radio", "M80 96.0 FM"))
+        assertTrue(
+            isRadioHistoryStationMetadata(
+                "Artist",
+                "Rádio Comercial",
+                "Rádio Comercial, 97.4 FM",
+            )
+        )
+    }
+
+    @Test
+    fun stationMetadataFilterKeepsLegitimateGenericTitlesAndNormalArtists() {
+        val stations = listOf("M80 Radio", "Rádio Comercial", "Radio")
+        for (stationName in stations) {
+            for (title in listOf("Radio Radio", "AM Radio", "Radio FM", "On the Radio")) {
+                assertFalse(
+                    "$stationName / $title",
+                    isRadioHistoryStationMetadata("Artist", title, stationName),
+                )
+            }
+        }
+        assertFalse(isRadioHistoryStationMetadata("Artist", "Radio Radio", null))
+        assertFalse(isRadioHistoryStationMetadata("Artist", "AM Radio", null))
+        assertFalse(isRadioHistoryStationMetadata("Artist", "Radio FM", null))
+        assertFalse(isRadioHistoryStationMetadata("Radiohead", "Creep", null))
+        assertFalse(isRadioHistoryStationMetadata("AM Radio", "Song", null))
+        assertFalse(isRadioHistoryStationMetadata("Radio Radio", "Song", null))
+        assertFalse(isRadioHistoryStationMetadata("The Radio", "Song", null))
+        assertFalse(isRadioHistoryStationMetadata("AM Radio", "Song", "M80 Radio"))
+
+        assertTrue(isRadioHistoryStationMetadata("Radio FM 97.4", "Song", null))
+        assertTrue(isRadioHistoryStationMetadata("https://example.com:8080/stream", "Song", null))
+        assertTrue(
+            isRadioHistoryStationMetadata(
+                "https://www.www.example.com:8443/stream",
+                "Song",
+                null,
+            )
+        )
+        assertTrue(isRadioHistoryStationMetadata("m80.pt", "Song", null))
+    }
+
+    @Test
+    fun stationMetadataFilterKeepsSongsAndIgnoresEmptyOrShortStations() {
+        val stations = listOf("M80 Radio", "RFM", "Rádio Comercial", "Rádio Renascença")
+        val songs =
+            listOf(
+                "Radio Ga Ga",
+                "On the Radio",
+                "Radio Radio",
+                "AM Radio",
+                "The Radio Song",
+                "Video Killed the Radio Star",
+                "1979",
+                "Mr. Brightside",
+            )
+        for (stationName in stations) {
+            for (song in songs) {
+                assertFalse(
+                    "$stationName / $song",
+                    isRadioHistoryStationMetadata("Artist", song, stationName),
+                )
+            }
+        }
+        assertFalse(isRadioHistoryStationMetadata("Artist", "Radio Ga Ga", null))
+        assertFalse(isRadioHistoryStationMetadata("Artist", "Radio Ga Ga", "", ""))
+        assertFalse(isRadioHistoryStationMetadata("Artist", "Normal Song", "A"))
+        assertTrue(isRadioHistoryStationMetadata("", "Radio", "Radio"))
+        assertFalse(isRadioHistoryStationMetadata("Artist", "Radio", null))
+    }
+
+    @Test
+    fun recordAndWishlistRejectStationSelfMetadataDefensively() {
+        val root = Files.createTempDirectory("mlib-radio-history-self").toFile()
+        val db = openHistoryDb(root)
+        try {
+            val store = RadioSongHistoryStore(db)
+            assertFalse(store.record("u1", "M80 Radio", "M80 Radio", "M80 Radio", 1_000L))
+            assertFalse(store.record("u1", "M80 Radio", "M80 96.0 FM", "M80 Radio", 1_000L))
+            assertFalse(store.record("u1", "M80 Radio", "Artist", "M80 96.0 FM", 1_000L))
+            assertFalse(
+                store.record("u2", "Rádio Comercial", "Rádio Comercial", "Comercial FM", 1_000L)
+            )
+            assertFalse(store.record("u3", "RFM", "Artist", "RFM - 80s", 1_000L))
+            assertFalse(store.record("u4", "", "Artist", "Radio FM 97.4", 1_000L))
+            assertEquals(0, store.count())
+            assertFalse(
+                store.toggleWishlist(
+                    songKey = "a:m80 radio|t:m80 radio",
+                    artist = "M80 Radio",
+                    title = "M80 Radio",
+                    stationUuid = "u1",
+                    stationName = "M80 Radio",
+                    timestamp = 2_000L,
+                )
+            )
+            assertTrue(store.wishlistKeys().isEmpty())
+
+            assertTrue(store.record("u1", "M80 Radio", "Queen", "Radio Ga Ga", 3_000L))
+            assertEquals("Radio Ga Ga", store.history().single().title)
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pruneStationMetadataRemovesOldPollutedHistoryAndWishlistRowsOnly() {
+        val root = Files.createTempDirectory("mlib-radio-history-prune-self").toFile()
+        val db = openHistoryDb(root)
+        try {
+            val store = RadioSongHistoryStore(db)
+            insertHistoryRow(
+                db,
+                stationUuid = "u1",
+                stationName = "M80 Radio",
+                artist = "M80 Radio",
+                title = "M80 96.0 FM",
+                firstSeenAt = 1_000L,
+                lastSeenAt = 1_000L,
+            )
+            insertHistoryRow(
+                db,
+                stationUuid = "u2",
+                stationName = "Rádio Comercial",
+                artist = "Rádio Comercial",
+                title = "Comercial FM",
+                firstSeenAt = 1_100L,
+                lastSeenAt = 1_100L,
+            )
+            insertHistoryRow(
+                db,
+                stationUuid = "u1",
+                stationName = "M80 Radio",
+                artist = "Artist",
+                title = "Radio Ga Ga",
+                firstSeenAt = 1_200L,
+                lastSeenAt = 1_200L,
+            )
+            insertHistoryRow(
+                db,
+                stationUuid = "u3",
+                stationName = "Other Station",
+                artist = "Artist",
+                title = "Comercial FM",
+                firstSeenAt = 1_300L,
+                lastSeenAt = 1_300L,
+            )
+            insertWishlistRow(
+                db,
+                songKey = "a:m80 radio|t:m80 radio",
+                artist = "M80 Radio",
+                title = "M80 Radio",
+                stationUuid = "u1",
+                stationName = "M80 Radio",
+            )
+            insertWishlistRow(
+                db,
+                songKey = "a:artist|t:radio ga ga",
+                artist = "Artist",
+                title = "Radio Ga Ga",
+                stationUuid = "u1",
+                stationName = "M80 Radio",
+            )
+            assertEquals(4, store.count())
+            assertEquals(2, store.wishlist().size)
+
+            assertEquals(3, store.pruneStationMetadata())
+            val history = store.history()
+            assertEquals(2, history.size)
+            assertEquals(
+                setOf("Radio Ga Ga", "Comercial FM"),
+                history.map { it.title }.toSet(),
+            )
+            val keptOtherStation = history.first { it.stationUuid == "u3" }
+            assertEquals("Other Station", keptOtherStation.stationName)
+            val wish = store.wishlist().single()
+            assertEquals("a:artist|t:radio ga ga", wish.songKey)
+            assertEquals(0, store.pruneStationMetadata())
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pruneStationMetadataScansHistoryAndWishlistBeyondFiveHundredRows() {
+        val root = Files.createTempDirectory("mlib-radio-history-prune-all").toFile()
+        val db = openHistoryDb(root)
+        try {
+            val store = RadioSongHistoryStore(db)
+            for (index in 1..RadioSongHistoryStore.MAX_ENTRIES) {
+                insertHistoryRow(
+                    db,
+                    stationUuid = "u1",
+                    stationName = "Station",
+                    artist = "Artist",
+                    title = "Track $index",
+                    firstSeenAt = index.toLong(),
+                    lastSeenAt = index.toLong(),
+                )
+                insertWishlistRow(
+                    db,
+                    songKey = "a:artist|t:saved $index",
+                    artist = "Artist",
+                    title = "Saved $index",
+                    stationUuid = "u1",
+                    stationName = "Station",
+                )
+            }
+            insertHistoryRow(
+                db,
+                stationUuid = "u2",
+                stationName = "M80 Radio",
+                artist = "M80 Radio",
+                title = "M80 96.0 FM",
+                firstSeenAt = 10_000L,
+                lastSeenAt = 10_000L,
+            )
+            insertWishlistRow(
+                db,
+                songKey = "a:m80 radio|t:m80 96 0 fm",
+                artist = "M80 Radio",
+                title = "M80 96.0 FM",
+                stationUuid = "u2",
+                stationName = "M80 Radio",
+            )
+            assertEquals(RadioSongHistoryStore.MAX_ENTRIES + 1, store.count())
+            assertEquals(RadioSongHistoryStore.MAX_WISHLIST + 1, store.wishlist().size)
+
+            assertEquals(2, store.pruneStationMetadata())
+            assertEquals(RadioSongHistoryStore.MAX_ENTRIES, store.count())
+            assertEquals(RadioSongHistoryStore.MAX_WISHLIST, store.wishlist().size)
+            assertFalse(store.history().any { it.stationUuid == "u2" })
+            assertTrue(store.wishlist().none { it.artist == "M80 Radio" })
+            assertEquals(0, store.pruneStationMetadata())
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stationFilterUsesFilteredOccurrenceMetadataAndDropsStaleSelection() {
+        val group =
+            groupRadioSongHistory(
+                listOf(
+                    RadioSongHistoryEntry(
+                        id = 1,
+                        stationUuid = "u1",
+                        stationName = "Station One",
+                        artist = "Artist",
+                        title = "Song",
+                        songKey = "a:artist|t:song",
+                        firstSeenAt = 100L,
+                        lastSeenAt = 300L,
+                        seenCount = 1,
+                    ),
+                    RadioSongHistoryEntry(
+                        id = 2,
+                        stationUuid = "u2",
+                        stationName = "Station Two",
+                        artist = "Artist",
+                        title = "Song",
+                        songKey = "a:artist|t:song",
+                        firstSeenAt = 200L,
+                        lastSeenAt = 900L,
+                        seenCount = 4,
+                    ),
+                )
+            )
+                .single()
+        val keyOne = radioHistoryStationKey("u1", "Station One")
+        val keyTwo = radioHistoryStationKey("u2", "Station Two")
+
+        val filteredToOne = radioHistoryFilteredOccurrences(group, keyOne)
+        assertEquals(listOf("u1"), filteredToOne.map { it.stationUuid })
+        assertEquals(300L, radioHistoryOccurrencesLastSeen(filteredToOne))
+        assertEquals(1, radioHistoryOccurrencesSeenCount(filteredToOne))
+
+        val filteredToTwo = radioHistoryFilteredOccurrences(group, keyTwo)
+        assertEquals(listOf("u2"), filteredToTwo.map { it.stationUuid })
+        assertEquals(900L, radioHistoryOccurrencesLastSeen(filteredToTwo))
+        assertEquals(4, radioHistoryOccurrencesSeenCount(filteredToTwo))
+
+        assertEquals(900L, radioHistoryOccurrencesLastSeen(group.occurrences))
+        assertEquals(5, radioHistoryOccurrencesSeenCount(group.occurrences))
+
+        assertEquals(keyOne, radioHistoryResolvedStationFilter(keyOne, setOf(keyOne, keyTwo)))
+        assertNull(radioHistoryResolvedStationFilter(keyOne, setOf(keyTwo)))
+        assertNull(radioHistoryResolvedStationFilter(keyOne, emptySet()))
+        assertNull(radioHistoryResolvedStationFilter(null, emptySet()))
+    }
+
+    @Test
+    fun groupRadioSongHistoryAggregatesStationsOrdersAndMergesDuplicates() {
+        assertTrue(groupRadioSongHistory(emptyList()).isEmpty())
+
+        val entries =
+            listOf(
+                RadioSongHistoryEntry(
+                    id = 1,
+                    stationUuid = "u1",
+                    stationName = "Station One",
+                    artist = "Artist",
+                    title = "Song",
+                    songKey = "a:artist|t:song",
+                    firstSeenAt = 100L,
+                    lastSeenAt = 300L,
+                    seenCount = 3,
+                ),
+                RadioSongHistoryEntry(
+                    id = 2,
+                    stationUuid = "u2",
+                    stationName = "Station Two",
+                    artist = "Artist",
+                    title = "Song",
+                    songKey = "a:artist|t:song",
+                    firstSeenAt = 200L,
+                    lastSeenAt = 500L,
+                    seenCount = 2,
+                ),
+                RadioSongHistoryEntry(
+                    id = 3,
+                    stationUuid = "u1",
+                    stationName = "Old Name",
+                    artist = "Old Artist",
+                    title = "Old Title",
+                    songKey = "a:artist|t:song",
+                    firstSeenAt = 50L,
+                    lastSeenAt = 400L,
+                    seenCount = 1,
+                ),
+                RadioSongHistoryEntry(
+                    id = 4,
+                    stationUuid = "u3",
+                    stationName = "Station Three",
+                    artist = "Other",
+                    title = "Other Song",
+                    songKey = "a:other|t:other song",
+                    firstSeenAt = 400L,
+                    lastSeenAt = 400L,
+                    seenCount = 1,
+                ),
+            )
+        val groups = groupRadioSongHistory(entries)
+        assertEquals(2, groups.size)
+        assertEquals("a:artist|t:song", groups[0].songKey)
+        assertEquals("Artist", groups[0].artist)
+        assertEquals("Song", groups[0].title)
+        assertEquals(listOf("u2", "u1"), groups[0].occurrences.map { it.stationUuid })
+        assertEquals(2, groups[0].stationCount())
+        assertEquals(6, groups[0].totalSeenCount())
+        val merged = groups[0].occurrences.first { it.stationUuid == "u1" }
+        assertEquals("Old Name", merged.stationName)
+        assertEquals(50L, merged.firstSeenAt)
+        assertEquals(400L, merged.lastSeenAt)
+        assertEquals(4, merged.seenCount)
+        assertEquals("a:other|t:other song", groups[1].songKey)
+        assertEquals(1, groups[1].occurrences.size)
+        assertEquals(400L, groups[1].occurrences.single().lastSeenAt)
+
+        val tie =
+            groupRadioSongHistory(
+                listOf(
+                    RadioSongHistoryEntry(
+                        stationUuid = "u1",
+                        artist = "A",
+                        title = "One",
+                        songKey = "a:a|t:one",
+                        lastSeenAt = 10L,
+                    ),
+                    RadioSongHistoryEntry(
+                        stationUuid = "u1",
+                        artist = "B",
+                        title = "Two",
+                        songKey = "a:b|t:two",
+                        lastSeenAt = 10L,
+                    ),
+                )
+            )
+        assertEquals(listOf("a:a|t:one", "a:b|t:two"), tie.map { it.songKey })
     }
 
     @Test
@@ -510,6 +981,53 @@ class RadioSongHistoryTest {
 
     private fun storeWithClosedDb(db: DesktopDatabase): RadioSongHistoryStore =
         RadioSongHistoryStore(db)
+
+    private fun insertHistoryRow(
+        db: DesktopDatabase,
+        stationUuid: String,
+        stationName: String,
+        artist: String,
+        title: String,
+        firstSeenAt: Long,
+        lastSeenAt: Long,
+    ) {
+        val key = radioSongKey(artist, title)
+        db.execSQL(
+            "INSERT INTO radio_song_history(station_uuid,station_name,artist,title,song_key,first_seen_at,last_seen_at,seen_count) VALUES(?,?,?,?,?,?,?,?)",
+            arrayOf<Any?>(
+                stationUuid,
+                stationName,
+                artist,
+                title,
+                key,
+                firstSeenAt,
+                lastSeenAt,
+                1,
+            ),
+        )
+    }
+
+    private fun insertWishlistRow(
+        db: DesktopDatabase,
+        songKey: String,
+        artist: String,
+        title: String,
+        stationUuid: String,
+        stationName: String,
+    ) {
+        db.execSQL(
+            "INSERT INTO radio_song_wishlist(song_key,artist,title,station_uuid,station_name,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+            arrayOf<Any?>(
+                songKey,
+                artist,
+                title,
+                stationUuid,
+                stationName,
+                1_000L,
+                1_000L,
+            ),
+        )
+    }
 
     private fun track(id: String, title: String, artist: String): Track =
         Track(
