@@ -1044,7 +1044,9 @@ class CrossfadePlayer(
                 if (released || exitingExternal || !externalMode || engine !== active) return
                 if (
                     reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS &&
-                        reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                        reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY &&
+                        reason !=
+                            Player.PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED_TOO_LONG
                 ) {
                     return
                 }
@@ -1078,9 +1080,13 @@ class CrossfadePlayer(
         val current = index == currentIndex
         val durationMs = if (current) active.duration else C.TIME_UNSET
         val durationUs = if (durationMs > 0L) durationMs * 1000L else C.TIME_UNSET
+        val liveConfiguration = item.liveConfiguration
+        val isLive = liveConfiguration != MediaItem.LiveConfiguration.UNSET
         val builder =
             SimpleBasePlayer.MediaItemData.Builder(uid(item, index))
                 .setMediaItem(item)
+                .setLiveConfiguration(if (isLive) liveConfiguration else null)
+                .setIsDynamic(isLive)
                 .setDurationUs(durationUs)
                 .setIsSeekable(true)
         if (current) {

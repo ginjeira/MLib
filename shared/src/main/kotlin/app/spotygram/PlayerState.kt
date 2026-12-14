@@ -92,13 +92,13 @@ fun observePlayer(player: Player?, positionUpdates: Boolean = false): Playing {
 
 /**
  * Returns whether a playback toggle should pause. This prevents live radio from restarting while
- * playback is suppressed (for example by a transient audio focus loss) when playWhenReady remains
- * true and the player is buffering.
+ * playback is suppressed (for example by a transient audio focus loss or suppression timeout)
+ * when playWhenReady remains true and the player is buffering or suppressed. STATE_IDLE is also
+ * paused so a fatal-error radio reconnect with playWhenReady=true cancels instead of immediately
+ * re-preparing; STATE_ENDED still takes the replay branch.
  */
 fun shouldPauseOnToggle(playWhenReady: Boolean, playbackState: Int): Boolean =
-    playWhenReady &&
-        playbackState != Player.STATE_ENDED &&
-        playbackState != Player.STATE_IDLE
+    playWhenReady && playbackState != Player.STATE_ENDED
 
 fun togglePlayback(player: Player?) {
     if (player == null) return

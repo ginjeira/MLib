@@ -754,6 +754,14 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
 
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (playWhenReady) return
+                    val item = player.currentMediaItem ?: return
+                    if (item.isExternalStreamItem() && item.radioStationUuid() != null) {
+                        resetRadioReconnect()
+                    }
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY) resetRadioReconnect()
                 }
@@ -933,15 +941,14 @@ class PlaybackService : MediaLibraryService() {
         )
         radioReconnectJob = app.scope.launch {
             delay(delayMs)
-            if (!player.playWhenReady || !isCurrentExternalRadioItem(player, uuid)) {
-                return@launch
-            }
             withContext(Dispatchers.Main.immediate) {
-                if (player.playWhenReady && isCurrentExternalRadioItem(player, uuid)) {
+                if (!player.playWhenReady || !isCurrentExternalRadioItem(player, uuid)) {
                     radioReconnectJob = null
-                    player.prepare()
-                    player.play()
+                    return@withContext
                 }
+                radioReconnectJob = null
+                player.prepare()
+                player.play()
             }
         }
     }
@@ -1126,9 +1133,8 @@ class PlaybackService : MediaLibraryService() {
         radioBufferConfig.radioMode = true
         val station = app.radio.station(uuid)
         if (station != null) {
-            app.radio.recordPlayed(station)
             app.radio.beginNowPlaying(uuid, station.name)
-            app.radio.requestLogo(station)
+            app.scope.launch(Dispatchers.IO) { app.radio.recordPlayed(station) }
         } else {
             app.radio.beginNowPlaying(
                 uuid,

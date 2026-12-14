@@ -15,6 +15,7 @@ class PlaybackTogglePolicyTest {
     fun suppressedPlayerPauses() {
         assertTrue(shouldPauseOnToggle(true, Player.STATE_READY))
         assertTrue(shouldPauseOnToggle(true, Player.STATE_BUFFERING))
+        assertTrue(shouldPauseOnToggle(true, Player.STATE_IDLE))
     }
 
     @Test
@@ -26,8 +27,8 @@ class PlaybackTogglePolicyTest {
     }
 
     @Test
-    fun endedAndIdleStayOnReplayBranch() {
+    fun endedStaysOnReplayBranch() {
         assertFalse(shouldPauseOnToggle(true, Player.STATE_ENDED))
-        assertFalse(shouldPauseOnToggle(true, Player.STATE_IDLE))
+        assertTrue(shouldPauseOnToggle(true, Player.STATE_IDLE))
     }
 }
