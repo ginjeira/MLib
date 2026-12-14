@@ -231,6 +231,11 @@ class AndroidPlatform(val context: AndroidApplication) : Platform {
 
     override val supportsCrossfadeEnvelopeAnalysis = true
 
+    override fun analyzeMixAnalysis(file: java.io.File): TrackMixAnalysis? =
+        AndroidLoudnessAnalyzer.analyze(file, withMix = true)?.mix
+
+    override val supportsMixAnalysis = true
+
     override fun personalMessageLink(user: Long, message: Long, account: Long): String =
         "tg://openmessage?user_id=$user&message_id=$message" +
             if (account > 0) "&account_user_id=$account" else ""

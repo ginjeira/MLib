@@ -67,6 +67,10 @@ interface Player {
     fun crossfadeOverdue(): Boolean = false
     /** Starts an overlapping fade; returns false when no overlap is possible. */
     fun beginCrossfade(fadeMs: Long): Boolean = false
+    /** Prepares a beat-matched true-mix transition on the incoming engine, when supported. */
+    fun prepareTrueMix(plan: MixTransitionPlan): Boolean = false
+    /** Starts a previously prepared beat-matched true-mix transition, when supported. */
+    fun beginTrueMix(plan: MixTransitionPlan): Boolean = false
     fun cancelCrossfade() {}
     /**
      * Starts an external HTTP/HLS stream without touching the saved Track queue. Engines that

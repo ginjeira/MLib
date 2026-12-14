@@ -50,7 +50,7 @@ object AndroidLoudnessAnalyzer {
      * track, the layout is unsupported, the codec fails, or the calling thread was
      * interrupted. Never throws for a malformed or undecodable file.
      */
-    fun analyze(file: File): LoudnessAnalysis? {
+    fun analyze(file: File, withMix: Boolean = false): LoudnessAnalysis? {
         if (Thread.currentThread().isInterrupted) return null
         val extractor = MediaExtractor()
         try {
@@ -81,9 +81,18 @@ object AndroidLoudnessAnalyzer {
                 else PCM_16_BIT
             extractor.selectTrack(trackIndex)
             return if (mime == MediaFormat.MIMETYPE_AUDIO_RAW)
-                decodeRaw(extractor, sampleRate, channels, encoding, file)
+                decodeRaw(extractor, sampleRate, channels, encoding, file, withMix)
             else
-                decodeCompressed(extractor, format, mime, sampleRate, channels, encoding, file)
+                decodeCompressed(
+                    extractor,
+                    format,
+                    mime,
+                    sampleRate,
+                    channels,
+                    encoding,
+                    file,
+                    withMix,
+                )
         } catch (e: Exception) {
             Log.w(TAG, "Loudness analysis failed for ${file.name}", e)
             return null
@@ -119,6 +128,7 @@ object AndroidLoudnessAnalyzer {
         channels: Int,
         encoding: Int,
         file: File,
+        withMix: Boolean,
     ): LoudnessAnalysis? {
         if (!supportsEncoding(encoding)) {
             Log.w(TAG, "Unsupported raw PCM encoding $encoding in ${file.name}")
@@ -126,6 +136,7 @@ object AndroidLoudnessAnalyzer {
         }
         val meter = LoudnessMeter(sampleRate, channels)
         val envelopeMeter = EnvelopeMeter(sampleRate, channels)
+        val mixAnalyzer = if (withMix) MixAnalyzer(sampleRate, channels) else null
         val chunk = FloatArray(CHUNK_FRAMES * channels)
         val buffer = ByteBuffer.allocateDirect(RAW_BUFFER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
         try {
@@ -143,13 +154,16 @@ object AndroidLoudnessAnalyzer {
                 }
                 buffer.position(0)
                 buffer.limit(size)
-                if (!feed(meter, envelopeMeter, buffer, encoding, channels, chunk)) {
+                if (!feed(meter, envelopeMeter, mixAnalyzer, buffer, encoding, channels, chunk)) {
                     Log.w(TAG, "Unsupported raw PCM encoding $encoding in ${file.name}")
                     return null
                 }
                 extractor.advance()
             }
-            return meter.finish().copy(envelope = envelopeMeter.finish())
+            return meter.finish().copy(
+                envelope = envelopeMeter.finish(),
+                mix = mixAnalyzer?.finish(),
+            )
         } catch (e: Exception) {
             Log.w(TAG, "Raw decode failed for ${file.name}", e)
             return null
@@ -164,9 +178,11 @@ object AndroidLoudnessAnalyzer {
         channels: Int,
         initialEncoding: Int,
         file: File,
+        withMix: Boolean,
     ): LoudnessAnalysis? {
         val meter = LoudnessMeter(sampleRate, channels)
         val envelopeMeter = EnvelopeMeter(sampleRate, channels)
+        val mixAnalyzer = if (withMix) MixAnalyzer(sampleRate, channels) else null
         val chunk = FloatArray(CHUNK_FRAMES * channels)
         val bufferInfo = MediaCodec.BufferInfo()
         val decoder = MediaCodec.createDecoderByType(mime)
@@ -226,6 +242,7 @@ object AndroidLoudnessAnalyzer {
                             bufferInfo,
                             meter,
                             envelopeMeter,
+                            mixAnalyzer,
                             encoding,
                             channels,
                             chunk,
@@ -240,7 +257,10 @@ object AndroidLoudnessAnalyzer {
                     }
                 }
             }
-            return meter.finish().copy(envelope = envelopeMeter.finish())
+            return meter.finish().copy(
+                envelope = envelopeMeter.finish(),
+                mix = mixAnalyzer?.finish(),
+            )
         } catch (e: Exception) {
             Log.w(TAG, "Decode failed for ${file.name}", e)
             return null
@@ -293,6 +313,7 @@ object AndroidLoudnessAnalyzer {
         info: MediaCodec.BufferInfo,
         meter: LoudnessMeter,
         envelopeMeter: EnvelopeMeter,
+        mixAnalyzer: MixAnalyzer?,
         encoding: Int,
         channels: Int,
         chunk: FloatArray,
@@ -301,7 +322,7 @@ object AndroidLoudnessAnalyzer {
         val buffer = decoder.getOutputBuffer(outputIndex) ?: return true
         buffer.position(info.offset)
         buffer.limit(info.offset + info.size)
-        return feed(meter, envelopeMeter, buffer, encoding, channels, chunk)
+        return feed(meter, envelopeMeter, mixAnalyzer, buffer, encoding, channels, chunk)
     }
 
     /**
@@ -311,6 +332,7 @@ object AndroidLoudnessAnalyzer {
     private fun feed(
         meter: LoudnessMeter,
         envelopeMeter: EnvelopeMeter,
+        mixAnalyzer: MixAnalyzer?,
         buffer: ByteBuffer,
         encoding: Int,
         channels: Int,
@@ -352,12 +374,14 @@ object AndroidLoudnessAnalyzer {
             if (chunkFrame == CHUNK_FRAMES) {
                 meter.accept(chunk, chunkFrame)
                 envelopeMeter.accept(chunk, chunkFrame)
+                mixAnalyzer?.accept(chunk, chunkFrame)
                 chunkFrame = 0
             }
         }
         if (chunkFrame > 0) {
             meter.accept(chunk, chunkFrame)
             envelopeMeter.accept(chunk, chunkFrame)
+            mixAnalyzer?.accept(chunk, chunkFrame)
         }
         return true
     }

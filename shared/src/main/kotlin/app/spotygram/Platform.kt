@@ -53,6 +53,14 @@ interface Platform {
     val supportsLoudnessAnalysis: Boolean get() = false
     fun analyzeCrossfadeEnvelope(file: java.io.File): TrackEnvelopeSummary? = null
     val supportsCrossfadeEnvelopeAnalysis: Boolean get() = false
+    /**
+     * Optional local beat/mix analysis. Android decodes the file synchronously and returns
+     * the beat grid/confidence used by local Automix; hosts without a decoder return null.
+     * Callers must run this off the main thread.
+     */
+    fun analyzeMixAnalysis(file: java.io.File): TrackMixAnalysis? = null
+    /** Whether [analyzeMixAnalysis] is implemented. */
+    val supportsMixAnalysis: Boolean get() = false
     val supportsAppLock: Boolean get() = false
     /** Re-encodes a picked image into a compact JPEG suitable for a stored cover. */
     fun prepareCoverImage(bytes: ByteArray, maxSize: Int = 512): ByteArray? = null

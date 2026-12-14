@@ -29,6 +29,7 @@ data class LoudnessAnalysis(
     val channels: Int,
     val analysisVersion: Int = LOUDNESS_ANALYSIS_VERSION,
     val envelope: TrackEnvelopeSummary? = null,
+    val mix: TrackMixAnalysis? = null,
 )
 
 /**

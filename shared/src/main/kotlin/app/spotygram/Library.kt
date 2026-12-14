@@ -17,13 +17,14 @@ class Library(private val platform: Platform) : AutoCloseable {
     val sync: LibrarySync = LibrarySync(platform, { writableDatabase }, { reload() })
     private val publishing = Mutex()
     private val storage = lazy {
-        platform.openDatabase("library.db", 21, ::onCreate, ::onUpgrade, ::onOpen)
+        platform.openDatabase("library.db", 22, ::onCreate, ::onUpgrade, ::onOpen)
     }
     private val loudnessStorage = lazy { LoudnessStore(database) }
     internal val podcastStore by lazy { PodcastStore(writableDatabase) }
     internal val radioSongHistoryStore by lazy { RadioSongHistoryStore(writableDatabase) }
     internal val crossfadeEnvelopeStore by lazy { CrossfadeEnvelopeStore(writableDatabase) }
     internal val automationStore by lazy { AutomationStore(writableDatabase) }
+    internal val mixAnalysisStore by lazy { MixAnalysisStore(writableDatabase) }
     private val database
         get() = storage.value
 
@@ -63,6 +64,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         createRadioHistoryStorage(db)
         createCrossfadeEnvelopeStorage(db)
         createAutomationStorage(db)
+        createMixAnalysisStorage(db)
         sync.install(db)
     }
 
@@ -149,6 +151,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         if (oldVersion < 19) createRadioHistoryStorage(db)
         if (oldVersion < 20) createCrossfadeEnvelopeStorage(db)
         if (oldVersion < 21) createAutomationStorage(db)
+        if (oldVersion < 22) createMixAnalysisStorage(db)
     }
 
     private fun addTrackFacetStorage(db: SqlDatabase) {
@@ -433,6 +436,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         createRadioHistoryStorage(db)
         createCrossfadeEnvelopeStorage(db)
         createAutomationStorage(db)
+        createMixAnalysisStorage(db)
         sync.opened(db)
         // TDLib file IDs belong to one client lifetime, not to the persisted catalog.
         // Clear old bindings before any new audio/thumbnail completion can match them.

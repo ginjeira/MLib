@@ -763,7 +763,7 @@ class LibraryMigrationTest {
                     it.moveToFirst()
                     it.getInt(0)
                 }
-            assertEquals(21, version)
+            assertEquals(22, version)
             val tables =
                 db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
                     buildList {
@@ -840,7 +840,7 @@ class LibraryMigrationTest {
                     it.moveToFirst()
                     it.getInt(0)
                 }
-            assertEquals(21, version)
+            assertEquals(22, version)
         }
 
         val repaired = library(root)
@@ -959,7 +959,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(21, version)
+                assertEquals(22, version)
                 val columns =
                     db.rawQuery("PRAGMA table_info(crossfade_envelopes)", null).use { c ->
                         buildList { while (c.moveToNext()) add(c.getString(1)) }
@@ -1049,7 +1049,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(21, version)
+                assertEquals(22, version)
                 db.execSQL("DROP INDEX IF EXISTS crossfade_envelopes_version")
                 db.execSQL("DROP INDEX IF EXISTS crossfade_envelopes_file_key")
                 db.execSQL("ALTER TABLE crossfade_envelopes DROP COLUMN tail_fade_ms")
@@ -1198,7 +1198,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(21, version)
+                assertEquals(22, version)
                 val tables =
                     db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
                         buildList { while (c.moveToNext()) add(c.getString(0)) }
@@ -1292,7 +1292,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(21, version)
+                assertEquals(22, version)
                 db.execSQL("DROP INDEX IF EXISTS automation_rules_position")
                 db.execSQL("ALTER TABLE automation_rules DROP COLUMN preset")
                 db.execSQL("ALTER TABLE automation_rules DROP COLUMN updated_at")
@@ -1349,6 +1349,341 @@ class LibraryMigrationTest {
                 assertEquals("Kept", reopened.state.value.tracks.single().title)
             } finally {
                 reopened.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun upgradingSchemaTwentyOneAddsMixAnalysisStorageAndPreservesExistingData() = runBlocking {
+        val root = Files.createTempDirectory("mlib-mix-schema-twenty-one").toFile()
+        val trackId = "1:10"
+        try {
+            val initial = library(root)
+            try {
+                initial.reload()
+                initial.source(ChatChoice(1, "Source"), true)
+                initial.upsert(
+                    listOf(
+                        Track(trackId, 1, 10, 100, "Kept", "Artist", 180, 1_000, "Source", 1),
+                    ),
+                )
+                initial.saveLoudness(
+                    LoudnessTrackRecord(
+                        contentKey = "fk:kept",
+                        fileKey = "kept",
+                        lufs = -14.0,
+                        status = LoudnessStatus.READY,
+                    ),
+                )
+                assertTrue(
+                    initial.radioSongHistoryStore.record(
+                        "u1",
+                        "Station",
+                        "Artist",
+                        "History Song",
+                        1_000L,
+                    ),
+                )
+                assertTrue(
+                    initial.crossfadeEnvelopeStore.put(
+                        CrossfadeEnvelopeRecord(
+                            trackId = trackId,
+                            fileKey = "kept",
+                            summary = TrackEnvelopeSummary(tailFadeMs = 650L),
+                        ),
+                    ),
+                )
+                assertTrue(
+                    initial.automationStore.putRule(
+                        AutomationRule(
+                            id = "keep",
+                            name = "Kept Rule",
+                            trigger = AutomationTriggerKind.CAR_CONNECTED,
+                            action = AutomationActionKind.CONTINUE_PODCAST,
+                        ),
+                    ),
+                )
+            } finally {
+                initial.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL("DROP INDEX IF EXISTS mix_analyses_version")
+                db.execSQL("DROP INDEX IF EXISTS mix_analyses_file_key")
+                db.execSQL("DROP INDEX IF EXISTS mix_analyses_track_id")
+                db.execSQL("DROP TABLE IF EXISTS mix_analyses")
+                db.execSQL("PRAGMA user_version=21")
+            }
+
+            val record =
+                MixAnalysisRecord(
+                    trackId = trackId,
+                    fileKey = "kept",
+                    sourceSize = 1_000L,
+                    sourceMtime = 2_000L,
+                    analyzedAt = 3_000L,
+                    analysis =
+                        TrackMixAnalysis(
+                            bpm = 128.0,
+                            beatPeriodMs = 468.75,
+                            firstBeatMs = 120L,
+                            firstDownbeatMs = 589L,
+                            firstAudibleMs = 80L,
+                            phraseBeats = 16,
+                            confidence = 0.82f,
+                            energy = 0.71f,
+                            durationMs = 180_000L,
+                        ),
+                )
+            val upgraded = library(root)
+            try {
+                upgraded.reload()
+                assertEquals("Kept", upgraded.state.value.tracks.single().title)
+                assertEquals(LoudnessStatus.READY, upgraded.loudnessRecord("fk:kept")?.status)
+                assertEquals(1, upgraded.radioSongHistoryStore.count())
+                assertEquals(
+                    650L,
+                    upgraded.crossfadeEnvelopeStore.get(trackId)?.summary?.tailFadeMs,
+                )
+                assertEquals("keep", upgraded.automationStore.loadRules().single().id)
+                assertTrue(upgraded.mixAnalysisStore.put(record))
+                assertEquals(record, upgraded.mixAnalysisStore.get(trackId))
+            } finally {
+                upgraded.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val version =
+                    db.rawQuery("PRAGMA user_version", null).use {
+                        it.moveToFirst()
+                        it.getInt(0)
+                    }
+                assertEquals(22, version)
+                val tables =
+                    db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(0)) }
+                    }
+                assertTrue(tables.contains("mix_analyses"))
+                val columns =
+                    db.rawQuery("PRAGMA table_info(mix_analyses)", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(1)) }
+                    }
+                assertTrue(
+                    columns.containsAll(
+                        listOf(
+                            "track_id",
+                            "file_key",
+                            "source_size",
+                            "source_mtime",
+                            "analysis_version",
+                            "analyzed_at",
+                            "bpm",
+                            "beat_period_ms",
+                            "first_beat_ms",
+                            "first_downbeat_ms",
+                            "first_audible_ms",
+                            "phrase_beats",
+                            "confidence",
+                            "energy",
+                            "duration_ms",
+                        ),
+                    ),
+                )
+                val indexes =
+                    db.rawQuery("SELECT name FROM sqlite_master WHERE type='index'", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(0)) }
+                    }
+                assertTrue(indexes.contains("mix_analyses_track_id"))
+                assertTrue(indexes.contains("mix_analyses_version"))
+                assertTrue(indexes.contains("mix_analyses_file_key"))
+            }
+            val reopened = library(root)
+            try {
+                reopened.reload()
+                assertEquals(record, reopened.mixAnalysisStore.get(trackId))
+                assertEquals("Kept", reopened.state.value.tracks.single().title)
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stampedSchemaTwentyTwoRepairsMixAnalysisStoragePreservingData(): Unit = runBlocking {
+        val root = Files.createTempDirectory("mlib-mix-schema-twenty-two-repair").toFile()
+        val trackId = "1:11"
+        try {
+            val initial = library(root)
+            try {
+                initial.reload()
+                initial.source(ChatChoice(1, "Source"), true)
+                initial.upsert(
+                    listOf(
+                        Track(trackId, 1, 11, 101, "Kept", "Artist", 180, 1_000, "Source", 1),
+                    ),
+                )
+                assertTrue(
+                    initial.mixAnalysisStore.put(
+                        MixAnalysisRecord(
+                            trackId = trackId,
+                            fileKey = "fk-kept",
+                            sourceSize = 1_000L,
+                            sourceMtime = 2_000L,
+                            analyzedAt = 3_000L,
+                            analysis =
+                                TrackMixAnalysis(
+                                    bpm = 140.0,
+                                    beatPeriodMs = 428.57142857142856,
+                                    firstBeatMs = 90L,
+                                    firstDownbeatMs = 518L,
+                                    firstAudibleMs = 70L,
+                                    phraseBeats = 16,
+                                    confidence = 0.75f,
+                                    energy = 0.65f,
+                                    durationMs = 190_000L,
+                                ),
+                        ),
+                    ),
+                )
+            } finally {
+                initial.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val version =
+                    db.rawQuery("PRAGMA user_version", null).use {
+                        it.moveToFirst()
+                        it.getInt(0)
+                    }
+                assertEquals(22, version)
+                db.execSQL("DROP INDEX IF EXISTS mix_analyses_version")
+                db.execSQL("DROP INDEX IF EXISTS mix_analyses_file_key")
+                db.execSQL("ALTER TABLE mix_analyses DROP COLUMN energy")
+                db.execSQL("ALTER TABLE mix_analyses DROP COLUMN phrase_beats")
+            }
+
+            val repaired = library(root)
+            try {
+                repaired.reload()
+                assertEquals("Kept", repaired.state.value.tracks.single().title)
+                val found = repaired.mixAnalysisStore.get(trackId)
+                assertNotNull(found)
+                assertEquals("fk-kept", found!!.fileKey)
+                assertEquals(140.0, found.analysis.bpm, 0.0)
+                assertEquals(428.57142857142856, found.analysis.beatPeriodMs, 1e-9)
+                assertEquals(90L, found.analysis.firstBeatMs)
+                assertEquals(518L, found.analysis.firstDownbeatMs)
+                assertEquals(70L, found.analysis.firstAudibleMs)
+                assertEquals(16, found.analysis.phraseBeats)
+                assertEquals(0.75f, found.analysis.confidence, 0f)
+                assertEquals(0f, found.analysis.energy, 0f)
+                assertEquals(190_000L, found.analysis.durationMs)
+                assertTrue(
+                    repaired.mixAnalysisStore.put(
+                        MixAnalysisRecord(
+                            trackId = "track-new",
+                            analysis =
+                                TrackMixAnalysis(
+                                    bpm = 100.0,
+                                    beatPeriodMs = 600.0,
+                                    firstBeatMs = 0L,
+                                    firstDownbeatMs = 0L,
+                                    confidence = 0.6f,
+                                    energy = 0.5f,
+                                    durationMs = 60_000L,
+                                ),
+                        ),
+                    ),
+                )
+                assertEquals(0.5f, repaired.mixAnalysisStore.get("track-new")?.analysis?.energy)
+            } finally {
+                repaired.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val columns =
+                    db.rawQuery("PRAGMA table_info(mix_analyses)", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(1)) }
+                    }
+                assertTrue(columns.contains("energy"))
+                assertTrue(columns.contains("phrase_beats"))
+                val indexes =
+                    db.rawQuery("SELECT name FROM sqlite_master WHERE type='index'", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(0)) }
+                    }
+                assertTrue(indexes.contains("mix_analyses_version"))
+                assertTrue(indexes.contains("mix_analyses_file_key"))
+                db.execSQL("DROP TABLE mix_analyses")
+            }
+            val recreated = library(root)
+            try {
+                recreated.reload()
+                assertEquals("Kept", recreated.state.value.tracks.single().title)
+                assertNull(recreated.mixAnalysisStore.get(trackId))
+                assertTrue(
+                    recreated.mixAnalysisStore.put(
+                        MixAnalysisRecord(
+                            trackId = trackId,
+                            fileKey = "rebuilt",
+                            analysis =
+                                TrackMixAnalysis(
+                                    bpm = 120.0,
+                                    beatPeriodMs = 500.0,
+                                    firstBeatMs = 0L,
+                                    firstDownbeatMs = 0L,
+                                    confidence = 0.7f,
+                                    durationMs = 60_000L,
+                                ),
+                        ),
+                    ),
+                )
+                assertEquals("rebuilt", recreated.mixAnalysisStore.get(trackId)?.fileKey)
+            } finally {
+                recreated.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mixAnalysisTableIsExcludedFromExportAndSyncSettings(): Unit = runBlocking {
+        val root = Files.createTempDirectory("mlib-mix-global-exclusion").toFile()
+        try {
+            val library = library(root)
+            try {
+                library.reload()
+                library.sync.bind(123L)
+                assertTrue(
+                    library.mixAnalysisStore.put(
+                        MixAnalysisRecord(
+                            trackId = "MIX_MIGRATION_SECRET",
+                            fileKey = "MIX_MIGRATION_KEY",
+                            analysis =
+                                TrackMixAnalysis(
+                                    bpm = 128.0,
+                                    beatPeriodMs = 468.75,
+                                    firstBeatMs = 0L,
+                                    firstDownbeatMs = 0L,
+                                    confidence = 0.8f,
+                                    durationMs = 60_000L,
+                                ),
+                        ),
+                    ),
+                )
+                for (json in listOf(library.exportJson(), library.exportJson(includeDiagnostics = true))) {
+                    assertFalse(json.contains("mix_analyses"))
+                    assertFalse(json.contains("MIX_MIGRATION_SECRET"))
+                    assertFalse(json.contains("MIX_MIGRATION_KEY"))
+                }
+                assertFalse(
+                    library.sync.records().any {
+                        it.key.contains("mix_analys") ||
+                            it.value.contains("MIX_MIGRATION_SECRET")
+                    },
+                )
+            } finally {
+                library.close()
             }
         } finally {
             root.deleteRecursively()

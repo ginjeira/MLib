@@ -147,6 +147,14 @@ class AndroidPlayer(
     }
     override fun crossfadeOverdue(): Boolean = crossfadePlayer?.crossfadeOverdue() ?: false
     override fun beginCrossfade(fadeMs: Long) = crossfadePlayer?.beginCrossfade(fadeMs) ?: false
+    override fun prepareTrueMix(plan: MixTransitionPlan): Boolean =
+        runCatching { crossfadePlayer?.prepareTrueMix(plan) ?: false }
+            .onFailure { Log.e(TAG, "prepareTrueMix failed", it) }
+            .getOrDefault(false)
+    override fun beginTrueMix(plan: MixTransitionPlan): Boolean =
+        runCatching { crossfadePlayer?.beginTrueMix(plan) ?: false }
+            .onFailure { Log.e(TAG, "beginTrueMix failed", it) }
+            .getOrDefault(false)
     override fun cancelCrossfade() {
         crossfadePlayer?.cancelCrossfade()
     }

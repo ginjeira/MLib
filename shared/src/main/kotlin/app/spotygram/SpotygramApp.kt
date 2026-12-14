@@ -23,6 +23,8 @@ private const val PODCAST_TRANSITION_GRACE_STEPS = 4
 private const val PODCAST_TRANSITION_GRACE_STEP_MS = 500L
 private const val CROSSFADE_ENVELOPE_CACHE_LIMIT = 64
 private const val CROSSFADE_ENVELOPE_REVALIDATE_MS = 10 * 60 * 1000L
+private const val MIX_ANALYSIS_CACHE_LIMIT = 64
+private const val MIX_ANALYSIS_REVALIDATE_MS = 10 * 60 * 1000L
 
 class SpotygramApp(val platform: Platform) {
     init {
@@ -101,6 +103,43 @@ class SpotygramApp(val platform: Platform) {
             ): Boolean = size > CROSSFADE_ENVELOPE_CACHE_LIMIT * 2
         }
     private val crossfadeEnvelopeInFlight = ConcurrentHashMap.newKeySet<String>()
+    private data class MixAnalysisValidation(
+        val fileKey: String,
+        val sourceSize: Long,
+        val analysisVersion: Int,
+        val validatedAt: Long,
+    )
+
+    private data class MixAnalysisUnavailableMarker(
+        val fileKey: String,
+        val sourceSize: Long,
+        val analysisVersion: Int,
+    )
+
+    private val mixAnalysisLock = Any()
+    private val mixAnalysisCache =
+        object : LinkedHashMap<String, MixAnalysisRecord>(16, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, MixAnalysisRecord>?
+            ): Boolean {
+                val evict = size > MIX_ANALYSIS_CACHE_LIMIT
+                if (evict && eldest != null) mixAnalysisValidated.remove(eldest.key)
+                return evict
+            }
+        }
+    private val mixAnalysisValidated =
+        object : LinkedHashMap<String, MixAnalysisValidation>(16, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, MixAnalysisValidation>?
+            ): Boolean = size > MIX_ANALYSIS_CACHE_LIMIT * 2
+        }
+    private val mixAnalysisUnavailableMarkers =
+        object : LinkedHashMap<String, MixAnalysisUnavailableMarker>(16, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, MixAnalysisUnavailableMarker>?
+            ): Boolean = size > MIX_ANALYSIS_CACHE_LIMIT * 2
+        }
+    private val mixAnalysisInFlight = ConcurrentHashMap.newKeySet<String>()
     private val metadataPendingStore by lazy {
         MetadataPendingStore(File(filesDir, METADATA_PENDING_FILE))
     }
@@ -168,6 +207,21 @@ class SpotygramApp(val platform: Platform) {
     }
     val crossfadeSeconds by lazy {
         MutableStateFlow(allowedCrossfadeSeconds(prefs.getInt("crossfade_seconds", 0)))
+    }
+    /** Local-only Automix switch; never stored in LibrarySync or CloudSync. */
+    val automixEnabled by lazy {
+        MutableStateFlow(prefs.getBoolean(AUTOMIX_ENABLED_PREF_KEY, false))
+    }
+    /** Local-only maximum tempo tolerance in percent, normalized to the allowed set. */
+    val automixMaxTempoPercent by lazy {
+        MutableStateFlow(
+            allowedAutomixMaxTempoPercent(
+                prefs.getInt(
+                    AUTOMIX_MAX_TEMPO_PERCENT_PREF_KEY,
+                    DEFAULT_AUTOMIX_MAX_TEMPO_PERCENT,
+                )
+            )
+        )
     }
     val radioBufferSeconds by lazy {
         MutableStateFlow(
@@ -313,6 +367,14 @@ class SpotygramApp(val platform: Platform) {
             loudnessCeilingFrom(prefs.getFloat("loudness_ceiling_dbtp", -1f))
         crossfadeSeconds.value =
             allowedCrossfadeSeconds(prefs.getInt("crossfade_seconds", 0))
+        automixEnabled.value = prefs.getBoolean(AUTOMIX_ENABLED_PREF_KEY, false)
+        automixMaxTempoPercent.value =
+            allowedAutomixMaxTempoPercent(
+                prefs.getInt(
+                    AUTOMIX_MAX_TEMPO_PERCENT_PREF_KEY,
+                    DEFAULT_AUTOMIX_MAX_TEMPO_PERCENT,
+                )
+            )
         radioBufferSeconds.value =
             allowedRadioBufferSeconds(
                 prefs.getInt("radio_buffer_seconds", DEFAULT_RADIO_BUFFER_SECONDS)
@@ -864,6 +926,19 @@ class SpotygramApp(val platform: Platform) {
         crossfadeState.value = CrossfadeUiState.IDLE
     }
 
+    /** Local-only Automix toggle; never synced to LibrarySync or CloudSync. */
+    fun changeAutomixEnabled(value: Boolean) {
+        prefs.edit().putBoolean(AUTOMIX_ENABLED_PREF_KEY, value).apply()
+        automixEnabled.value = value
+    }
+
+    /** Local-only Automix tempo tolerance; persisted normalized to the allowed values. */
+    fun changeAutomixMaxTempoPercent(value: Int) {
+        val percent = allowedAutomixMaxTempoPercent(value)
+        prefs.edit().putInt(AUTOMIX_MAX_TEMPO_PERCENT_PREF_KEY, percent).apply()
+        automixMaxTempoPercent.value = percent
+    }
+
     fun changeRadioBufferSeconds(value: Int) {
         val seconds = allowedRadioBufferSeconds(value)
         prefs.edit().putInt("radio_buffer_seconds", seconds).apply()
@@ -1377,6 +1452,10 @@ class SpotygramApp(val platform: Platform) {
             library.state.value.tracks.filter { it.fileId == id }.forEach {
                 invalidateCrossfadeEnvelope(it.id)
                 requestTrackLoudness(it.id)
+                invalidateMixAnalysis(it.id)
+                if (automixEnabled.value && crossfadeSeconds.value > 0) {
+                    requestMixAnalysis(it.id)
+                }
             }
         }
     }
@@ -2403,6 +2482,306 @@ class SpotygramApp(val platform: Platform) {
         val store = runCatching { library.crossfadeEnvelopeStore }.getOrNull()
         if (store?.put(record) == true) {
             cacheCrossfadeEnvelope(record, currentTrack)
+        }
+    }
+
+
+    private fun mixAnalysisRecordMatchesTrack(
+        record: MixAnalysisRecord,
+        track: Track,
+    ): Boolean {
+        val id = record.trackId.trim()
+        if (id.isEmpty() || id != track.id.trim()) return false
+        if (record.analysisVersion != MIX_ANALYSIS_VERSION) return false
+        val analysis = record.analysis
+        if (analysis.analysisVersion != MIX_ANALYSIS_VERSION) return false
+        if (!analysis.bpm.isFinite() || analysis.bpm <= 0.0) return false
+        if (!analysis.beatPeriodMs.isFinite() || analysis.beatPeriodMs < 0.0) return false
+        if (!analysis.confidence.isFinite() || analysis.confidence !in 0f..1f) return false
+        if (!analysis.energy.isFinite() || analysis.energy !in 0f..1f) return false
+        if (
+            analysis.firstBeatMs < 0L ||
+                analysis.firstDownbeatMs < 0L ||
+                analysis.firstAudibleMs < 0L ||
+                analysis.durationMs < 0L ||
+                analysis.phraseBeats <= 0
+        ) {
+            return false
+        }
+        if (record.fileKey.trim() != track.fileKey.trim()) return false
+        if (record.sourceSize != track.size) return false
+        return true
+    }
+
+    fun invalidateMixAnalysis(trackId: String) {
+        val id = trackId.trim()
+        if (id.isEmpty()) return
+        synchronized(mixAnalysisLock) {
+            mixAnalysisCache.remove(id)
+            mixAnalysisValidated.remove(id)
+            mixAnalysisUnavailableMarkers.remove(id)
+        }
+    }
+
+    private fun mixAnalysisUnavailableMatchesLocked(trackId: String, track: Track): Boolean {
+        val marker = mixAnalysisUnavailableMarkers[trackId] ?: return false
+        val matches =
+            marker.analysisVersion == MIX_ANALYSIS_VERSION &&
+                marker.fileKey == track.fileKey.trim() &&
+                marker.sourceSize == track.size
+        if (!matches) mixAnalysisUnavailableMarkers.remove(trackId)
+        return matches
+    }
+
+    fun mixAnalysisUnavailable(trackId: String): Boolean {
+        val id = trackId.trim()
+        if (id.isEmpty()) return false
+        val current = track(id) ?: return false
+        synchronized(mixAnalysisLock) {
+            return mixAnalysisUnavailableMatchesLocked(id, current)
+        }
+    }
+
+    fun mixAnalysisSettled(trackId: String): Boolean {
+        val id = trackId.trim()
+        if (id.isEmpty()) return false
+        val current = track(id) ?: return false
+        synchronized(mixAnalysisLock) {
+            val cached = mixAnalysisCache[id]
+            if (cached != null) {
+                if (mixAnalysisRecordMatchesTrack(cached, current)) return true
+                mixAnalysisCache.remove(id)
+                mixAnalysisValidated.remove(id)
+            }
+            return mixAnalysisUnavailableMatchesLocked(id, current)
+        }
+    }
+
+    private fun markMixAnalysisUnavailable(trackId: String, track: Track) {
+        val id = trackId.trim()
+        if (id.isEmpty()) return
+        synchronized(mixAnalysisLock) {
+            mixAnalysisCache.remove(id)
+            mixAnalysisValidated[id] =
+                MixAnalysisValidation(
+                    fileKey = track.fileKey.trim(),
+                    sourceSize = track.size,
+                    analysisVersion = MIX_ANALYSIS_VERSION,
+                    validatedAt = System.currentTimeMillis(),
+                )
+            mixAnalysisUnavailableMarkers[id] =
+                MixAnalysisUnavailableMarker(
+                    fileKey = track.fileKey.trim(),
+                    sourceSize = track.size,
+                    analysisVersion = MIX_ANALYSIS_VERSION,
+                )
+        }
+    }
+
+    private fun cacheMixAnalysis(
+        record: MixAnalysisRecord,
+        expectedTrack: Track? = null,
+    ) {
+        val id = record.trackId.trim()
+        if (id.isEmpty()) return
+        val current = expectedTrack ?: track(id) ?: return
+        if (!mixAnalysisRecordMatchesTrack(record, current)) return
+        synchronized(mixAnalysisLock) {
+            val latest = track(id) ?: return
+            if (!mixAnalysisRecordMatchesTrack(record, latest)) return
+            mixAnalysisCache[id] = record
+            mixAnalysisUnavailableMarkers.remove(id)
+            mixAnalysisValidated[id] =
+                MixAnalysisValidation(
+                    fileKey = latest.fileKey.trim(),
+                    sourceSize = latest.size,
+                    analysisVersion = MIX_ANALYSIS_VERSION,
+                    validatedAt = System.currentTimeMillis(),
+                )
+        }
+    }
+
+    private fun markMixAnalysisChecked(trackId: String, track: Track) {
+        synchronized(mixAnalysisLock) {
+            mixAnalysisValidated[trackId] =
+                MixAnalysisValidation(
+                    fileKey = track.fileKey.trim(),
+                    sourceSize = track.size,
+                    analysisVersion = MIX_ANALYSIS_VERSION,
+                    validatedAt = System.currentTimeMillis(),
+                )
+        }
+    }
+
+    private fun mixAnalysisNeedsValidation(
+        trackId: String,
+        track: Track,
+        now: Long,
+    ): Boolean {
+        synchronized(mixAnalysisLock) {
+            val cached = mixAnalysisCache[trackId]
+            if (cached != null && !mixAnalysisRecordMatchesTrack(cached, track)) {
+                mixAnalysisCache.remove(trackId)
+                mixAnalysisValidated.remove(trackId)
+                mixAnalysisUnavailableMarkers.remove(trackId)
+                return true
+            }
+            val validation = mixAnalysisValidated[trackId]
+            if (validation != null) {
+                val sameMetadata =
+                    validation.analysisVersion == MIX_ANALYSIS_VERSION &&
+                        validation.fileKey == track.fileKey.trim() &&
+                        validation.sourceSize == track.size
+                if (!sameMetadata) {
+                    mixAnalysisValidated.remove(trackId)
+                    mixAnalysisUnavailableMarkers.remove(trackId)
+                    return true
+                }
+                if (now - validation.validatedAt < MIX_ANALYSIS_REVALIDATE_MS) {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    /**
+     * Returns the cached beat/mix grid for [trackId] without DB or file IO. A record whose
+     * version or track fileKey/size metadata no longer matches is rejected as stale.
+     */
+    fun cachedMixAnalysis(trackId: String): TrackMixAnalysis? {
+        val id = trackId.trim()
+        if (id.isEmpty()) return null
+        val track = track(id) ?: return null
+        val record =
+            synchronized(mixAnalysisLock) {
+                val cached = mixAnalysisCache[id] ?: return@synchronized null
+                if (!mixAnalysisRecordMatchesTrack(cached, track)) {
+                    mixAnalysisCache.remove(id)
+                    mixAnalysisValidated.remove(id)
+                    return@synchronized null
+                }
+                cached
+            } ?: return null
+        return record.analysis
+    }
+
+    /**
+     * Requests local beat/mix analysis for [trackId] in the background. It is a no-op unless
+     * Automix is enabled and the host supports mix analysis; duplicate in-flight requests
+     * collapse, fresh cached/stored records are reused, and playback is never blocked.
+     */
+    fun requestMixAnalysis(trackId: String) {
+        val id = trackId.trim()
+        if (id.isEmpty()) return
+        if (!automixEnabled.value) return
+        if (!platform.supportsMixAnalysis) return
+        val track = track(id) ?: return
+        synchronized(mixAnalysisLock) {
+            if (mixAnalysisUnavailableMatchesLocked(id, track)) return
+        }
+        val now = System.currentTimeMillis()
+        if (!mixAnalysisNeedsValidation(id, track, now)) return
+        if (!mixAnalysisInFlight.add(id)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                loadMixAnalysis(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            } finally {
+                mixAnalysisInFlight.remove(id)
+            }
+        }
+    }
+
+    private suspend fun loadMixAnalysis(trackId: String) {
+        if (!automixEnabled.value || !platform.supportsMixAnalysis) return
+        val track = runCatching { track(trackId) }.getOrNull() ?: return
+        val files = runCatching { telegram.files }.getOrNull() ?: return
+        val store = runCatching { library.mixAnalysisStore }.getOrNull() ?: return
+        val file = loudnessSourceFile(track, files)
+        if (file == null) {
+            markMixAnalysisUnavailable(trackId, track)
+            return
+        }
+        val fileKey = track.fileKey.trim()
+        val size = file.length()
+        val mtime = file.lastModified()
+        val stored = store.getFresh(trackId, fileKey, size, mtime, MIX_ANALYSIS_VERSION)
+        if (stored != null && mixAnalysisRecordMatchesTrack(stored, track)) {
+            cacheMixAnalysis(stored, track)
+            return
+        }
+        val existing = store.get(trackId)
+        if (
+            existing != null &&
+                !existing.isFresh(fileKey, size, mtime, MIX_ANALYSIS_VERSION)
+        ) {
+            store.delete(trackId)
+        }
+        loudnessAnalysis.withLock {
+            val lockedTrack = runCatching { track(trackId) }.getOrNull() ?: return@withLock
+            val lockedFile = loudnessSourceFile(lockedTrack, files) ?: return@withLock
+            if (
+                lockedTrack.fileKey.trim() != fileKey ||
+                    lockedTrack.size != track.size ||
+                    lockedFile.length() != size ||
+                    lockedFile.lastModified() != mtime
+            ) {
+                return@withLock
+            }
+            val cached = synchronized(mixAnalysisLock) { mixAnalysisCache[trackId] }
+            if (
+                cached != null &&
+                    cached.isFresh(fileKey, size, mtime, MIX_ANALYSIS_VERSION) &&
+                    mixAnalysisRecordMatchesTrack(cached, lockedTrack)
+            ) {
+                markMixAnalysisChecked(trackId, lockedTrack)
+                return@withLock
+            }
+            val rechecked =
+                store.getFresh(trackId, fileKey, size, mtime, MIX_ANALYSIS_VERSION)
+            if (rechecked != null && mixAnalysisRecordMatchesTrack(rechecked, lockedTrack)) {
+                cacheMixAnalysis(rechecked, lockedTrack)
+                return@withLock
+            }
+            val analysis =
+                try {
+                    platform.analyzeMixAnalysis(lockedFile)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            if (analysis == null) {
+                markMixAnalysisUnavailable(trackId, lockedTrack)
+                return@withLock
+            }
+            val analyzedTrack = runCatching { track(trackId) }.getOrNull() ?: return@withLock
+            val analyzedFile =
+                loudnessSourceFile(analyzedTrack, files) ?: return@withLock
+            if (
+                analyzedTrack.fileKey.trim() != fileKey ||
+                    analyzedTrack.size != track.size ||
+                    analyzedFile.length() != size ||
+                    analyzedFile.lastModified() != mtime
+            ) {
+                return@withLock
+            }
+            val record =
+                MixAnalysisRecord(
+                    trackId = trackId,
+                    fileKey = fileKey,
+                    sourceSize = size,
+                    sourceMtime = mtime,
+                    analysisVersion = MIX_ANALYSIS_VERSION,
+                    analyzedAt = System.currentTimeMillis(),
+                    analysis = analysis,
+                )
+            if (store.put(record)) {
+                cacheMixAnalysis(record, analyzedTrack)
+            }
         }
     }
 
