@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
@@ -96,8 +97,13 @@ private data class PlayFailure(
     val result: RadioPlayResult,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
+fun RadioScreen(
+    app: SpotygramApp,
+    tab: RadioTab = RadioTab.DISCOVER,
+    onOpenHistory: () -> Unit = {},
+) {
     val favorites by app.radio.favorites.collectAsStateWithLifecycle()
     val recents by app.radio.recents.collectAsStateWithLifecycle()
     val top by app.radio.top.collectAsStateWithLifecycle()
@@ -301,14 +307,23 @@ fun RadioScreen(app: SpotygramApp, tab: RadioTab = RadioTab.DISCOVER) {
                     tr(R.string.radio),
                     style = MaterialTheme.typography.headlineSmall,
                 )
-                if (!desktop && tab != RadioTab.SEARCH) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!desktop && tab != RadioTab.SEARCH) {
                         TextButton(onClick = { showAddStation = true }) {
                             Text(tr(R.string.radio_add_station))
                         }
                         TextButton(onClick = { showImportStations = true }) {
                             Text(tr(R.string.radio_import_stations))
                         }
+                    }
+                    TextButton(onClick = onOpenHistory) {
+                        Icon(
+                            Icons.Rounded.History,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr(R.string.radio_history_title))
                     }
                 }
             }

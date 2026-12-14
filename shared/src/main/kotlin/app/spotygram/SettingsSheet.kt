@@ -173,6 +173,8 @@ fun SettingsSheet(
     val loudnessCeilingDbtp by app.loudnessCeilingDbtp.collectAsStateWithLifecycle()
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
     val radioBufferSeconds by app.radioBufferSeconds.collectAsStateWithLifecycle()
+    val radioHistory by app.radioHistory.history.collectAsStateWithLifecycle()
+    val radioWishlist by app.radioHistory.wishlist.collectAsStateWithLifecycle()
     val crossfadeSupported = !app.platform.isDesktop
     val measuredLoudnessSupported = app.platform.supportsLoudnessAnalysis
     var editingResume by rememberSaveable { mutableStateOf(false) }
@@ -189,6 +191,8 @@ fun SettingsSheet(
     var loudnessCeilingDialog by remember { mutableStateOf(false) }
     var crossfadeDialog by remember { mutableStateOf(false) }
     var radioBufferDialog by remember { mutableStateOf(false) }
+    var confirmClearRadioHistory by remember { mutableStateOf(false) }
+    var radioHistoryCleared by remember { mutableStateOf(false) }
     var changelogOpen by remember { mutableStateOf(false) }
     var duplicateDialog by remember { mutableStateOf(false) }
     var recoveryCode by remember { mutableStateOf("") }
@@ -196,6 +200,7 @@ fun SettingsSheet(
     var syncKeyError by rememberSaveable { mutableStateOf("") }
     val expandedAreas = remember { mutableStateMapOf<String, Boolean>() }
     val clipboard = LocalClipboardManager.current
+    LaunchedEffect(Unit) { app.radioHistory.refresh() }
     Column(Modifier.fillMaxWidth()) {
         SettingsHeader(R.string.settings, onClose, onBack)
         LazyColumn(
@@ -370,6 +375,54 @@ fun SettingsSheet(
                             modifier = Modifier.clickable { radioBufferDialog = true },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         )
+                    }
+                }
+                item(key = "radio_history") {
+                    val historyCount = radioHistory.size
+                    val savedCount = radioWishlist.size
+                    val canClear = historyCount > 0 || savedCount > 0
+                    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(Icons.Rounded.History, null, Modifier.size(24.dp))
+                            Column(Modifier.weight(1f).padding(start = 18.dp)) {
+                                Text(
+                                    tr(R.string.radio_history_title),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    tr(R.string.radio_history_summary, historyCount, savedCount),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    tr(R.string.radio_history_settings_help),
+                                    Modifier.padding(top = 2.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (radioHistoryCleared && !canClear) {
+                                    Text(
+                                        tr(R.string.radio_history_cleared),
+                                        Modifier.padding(top = 4.dp),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                        TextButton(
+                            onClick = { confirmClearRadioHistory = true },
+                            enabled = canClear,
+                            modifier =
+                                Modifier.padding(start = 24.dp).heightIn(min = 48.dp),
+                        ) {
+                            Icon(Icons.Rounded.DeleteSweep, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr(R.string.radio_history_clear))
+                        }
                     }
                 }
                 item(key = "positions") {
@@ -1782,6 +1835,31 @@ fun SettingsSheet(
             },
             confirmButton = {
                 TextButton(onClick = { radioBufferDialog = false }) { Text(tr(R.string.cancel)) }
+            },
+        )
+    }
+    if (confirmClearRadioHistory) {
+        GlassDialog(
+            onDismissRequest = { confirmClearRadioHistory = false },
+            title = { Text(tr(R.string.radio_history_clear_confirm_title)) },
+            text = { Text(tr(R.string.radio_history_clear_confirm_help)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearRadioHistory = false
+                        app.action {
+                            if (app.radioHistory.clearAllNow()) {
+                                radioHistoryCleared = true
+                                app.notices.emit(tr(R.string.radio_history_cleared))
+                            }
+                        }
+                    }
+                ) { Text(tr(R.string.radio_history_clear)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearRadioHistory = false }) {
+                    Text(tr(R.string.cancel))
+                }
             },
         )
     }

@@ -714,6 +714,174 @@ class LibraryMigrationTest {
     }
 
     @Test
+    fun upgradingSchemaEighteenAddsRadioHistoryStorageAndPreservesLibrary() = runBlocking {
+        val root = Files.createTempDirectory("mlib-radio-schema-eighteen").toFile()
+        val initial = library(root)
+        try {
+            initial.reload()
+            initial.source(ChatChoice(1, "Source"), true)
+            initial.upsert(
+                listOf(
+                    Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1),
+                ),
+            )
+        } finally {
+            initial.close()
+        }
+        DesktopDatabase(File(root, "library.db")).use { db ->
+            db.execSQL("DROP TABLE IF EXISTS radio_song_history")
+            db.execSQL("DROP TABLE IF EXISTS radio_song_wishlist")
+            db.execSQL("PRAGMA user_version=18")
+        }
+
+        val upgraded = library(root)
+        try {
+            upgraded.reload()
+            assertEquals("Song", upgraded.state.value.tracks.single().title)
+            assertEquals(1L, upgraded.state.value.sources.single().id)
+            assertTrue(
+                upgraded.radioSongHistoryStore.record(
+                    "u1",
+                    "Station",
+                    "Artist",
+                    "Song",
+                    1_000L,
+                )
+            )
+            val entry = upgraded.radioSongHistoryStore.history().single()
+            assertTrue(upgraded.radioSongHistoryStore.toggleWishlist(entry, 2_000L))
+            assertEquals(setOf(entry.songKey), upgraded.radioSongHistoryStore.wishlistKeys())
+        } finally {
+            upgraded.close()
+        }
+        DesktopDatabase(File(root, "library.db")).use { db ->
+            val version =
+                db.rawQuery("PRAGMA user_version", null).use {
+                    it.moveToFirst()
+                    it.getInt(0)
+                }
+            assertEquals(19, version)
+            val tables =
+                db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+                    buildList {
+                        while (c.moveToNext()) add(c.getString(0))
+                    }
+                }
+            assertTrue(
+                tables.containsAll(
+                    listOf("radio_song_history", "radio_song_wishlist")
+                )
+            )
+            val indexes =
+                db.rawQuery("SELECT name FROM sqlite_master WHERE type='index'", null).use { c ->
+                    buildList {
+                        while (c.moveToNext()) add(c.getString(0))
+                    }
+                }
+            assertTrue(
+                indexes.containsAll(
+                    listOf(
+                        "radio_song_history_last_seen",
+                        "radio_song_history_song_key",
+                        "radio_song_wishlist_updated",
+                    )
+                )
+            )
+        }
+        val reopened = library(root)
+        try {
+            reopened.reload()
+            assertEquals("Song", reopened.state.value.tracks.single().title)
+            assertEquals(1, reopened.radioSongHistoryStore.count())
+            assertEquals(setOf("a:artist|t:song"), reopened.radioSongHistoryStore.wishlistKeys())
+        } finally {
+            reopened.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stampedSchemaNineteenRepairsRadioHistoryTablesPreservingExistingData(): Unit =
+        runBlocking {
+        val root = Files.createTempDirectory("mlib-radio-schema-nineteen-repair").toFile()
+        var historyId = 0L
+        val initial = library(root)
+        try {
+            initial.reload()
+            initial.source(ChatChoice(1, "Source"), true)
+            initial.upsert(
+                listOf(
+                    Track("1:11", 1, 11, 101, "Kept", "Artist", 180, 1_000, "Source", 1),
+                ),
+            )
+            assertTrue(
+                initial.radioSongHistoryStore.record(
+                    "u1",
+                    "Station",
+                    "Artist",
+                    "History Song",
+                    1_000L,
+                )
+            )
+            val entry = initial.radioSongHistoryStore.history().single()
+            historyId = entry.id
+            assertTrue(initial.radioSongHistoryStore.toggleWishlist(entry, 2_000L))
+        } finally {
+            initial.close()
+        }
+        DesktopDatabase(File(root, "library.db")).use { db ->
+            db.execSQL("DROP INDEX IF EXISTS radio_song_history_song_key")
+            db.execSQL("DROP TABLE IF EXISTS radio_song_wishlist")
+            val version =
+                db.rawQuery("PRAGMA user_version", null).use {
+                    it.moveToFirst()
+                    it.getInt(0)
+                }
+            assertEquals(19, version)
+        }
+
+        val repaired = library(root)
+        try {
+            repaired.reload()
+            assertEquals("Kept", repaired.state.value.tracks.single().title)
+            val history = repaired.radioSongHistoryStore.history()
+            assertEquals(1, history.size)
+            assertEquals(historyId, history.single().id)
+            assertEquals("History Song", history.single().title)
+            assertTrue(repaired.radioSongHistoryStore.wishlistKeys().isEmpty())
+            assertTrue(repaired.radioSongHistoryStore.toggleWishlist(history.single(), 3_000L))
+            assertEquals(
+                setOf(history.single().songKey),
+                repaired.radioSongHistoryStore.wishlistKeys(),
+            )
+        } finally {
+            repaired.close()
+        }
+        DesktopDatabase(File(root, "library.db")).use { db ->
+            val tables =
+                db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+                    buildList {
+                        while (c.moveToNext()) add(c.getString(0))
+                    }
+                }
+            assertTrue(
+                tables.containsAll(
+                    listOf("radio_song_history", "radio_song_wishlist")
+                )
+            )
+            val indexes =
+                db.rawQuery("SELECT name FROM sqlite_master WHERE type='index'", null).use { c ->
+                    buildList {
+                        while (c.moveToNext()) add(c.getString(0))
+                    }
+                }
+            assertTrue(indexes.contains("radio_song_history_song_key"))
+            assertTrue(indexes.contains("radio_song_wishlist_updated"))
+        }
+        root.deleteRecursively()
+    }
+
+    @Test
     fun visibleAlbumsRequiresAtLeastOneLoadedMember() {
         val loaded = Track("1:1", 1, 1, 1, "Song", "Artist", 180, 1_000, "Source", 1)
         val present = Album(

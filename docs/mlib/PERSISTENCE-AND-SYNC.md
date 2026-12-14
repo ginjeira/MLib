@@ -10,12 +10,13 @@ The synchronisation channel is not a music source, an MCat destination, or the S
 
 ## Local persistence
 
-- The library is stored in the local SQLite database named `library.db`, currently schema version 16.
+- The library is stored in the local SQLite database named `library.db`, currently schema version 19.
 - Tracks, sources, profiles, playlists and playlist membership are represented in the catalogue.
 - Playlists carry `created_at`, `updated_at` and a local `position` used for custom ordering. Playlist timestamps and display order are local-first; the custom order is not part of CloudSync.
 - Playback progress has a local `playback_progress` table.
 - Android and desktop maintain independent databases.
 - TDLib file identifiers are cleared when a client lifetime changes; durable Telegram message/document references remain in the catalogue.
+- Local-only radio sidecar stores (`radio_endpoints_v1` fallback endpoints and `radio_diagnostics_v1` bounded diagnostics) and the radio discovery history/wishlist tables (`radio_song_history`, `radio_song_wishlist`) are per-device data: they are not exported, not part of CloudSync/`LibrarySync`, and are never sent to Telegram.
 
 ## CloudSync protocol
 
@@ -60,6 +61,7 @@ Actual audio files, local filesystem paths and TDLib authorisation/session data 
 - Playback queue and current playback position/progress.
 - Playback speed, order and repeat mode.
 - Download/cache files and temporary audio.
+- Radio discovery history and wishlist (`radio_song_history`/`radio_song_wishlist`), radio fallback endpoints (`radio_endpoints_v1`) and radio diagnostics (`radio_diagnostics_v1`); these are local-only and never synced.
 - TDLib client state, local database encryption/key material and device-specific runtime state.
 
 A second device reconstructs the catalogue and can resolve Telegram media references, but it does not inherit the first device's local audio cache or active playback session.
@@ -114,16 +116,19 @@ Esta correcção não altera o protocolo CloudSync. A migração, preservação 
 
 ## Correcção de baseline documental — 05-12-2026 (histórica)
 
-> **HISTÓRICO:** esta secção registou o estado na 0.1.44. O schema atual é **16**; ver a secção seguinte.
+> **HISTÓRICO:** esta secção registou o estado na 0.1.44. O schema atual é **19**; ver a secção seguinte.
 
 **Schema SQLite na data: 13.** `Library.kt` abria `library.db` com versão 13. As migrações 12 e 13 acrescentam, respetivamente, `created_at`/`updated_at` e `position` à tabela `playlists`, de forma idempotente. A ordem personalizada de playlists é local e não é sincronizada pelo CloudSync. As datas de criação/alteração são gravadas localmente e atualizadas ao renomear, alterar metadados, reordenar faixas, adicionar e remover. O protocolo CloudSync mantém-se inalterado.
 
-## Schema atual — 09-12-2026
+## Schema atual — 14-12-2026
 
-**Schema SQLite atual: 16.** `Library.kt` abre `library.db` com versão 16 e contém migrações até essa versão. A evolução desde a correcção de 05-12-2026:
+**Schema SQLite atual: 19.** `Library.kt` abre `library.db` com versão 19 e contém migrações até essa versão. A evolução desde a correcção de 05-12-2026:
 
 - **Schema 14 (0.1.51, Smart Library):** acrescenta `tracks.year` e `tracks.genre` com índices, e faz backfill a partir dos álbuns; o ano `0` e o género vazio significam “desconhecido”.
 - **Schema 15 (0.1.52, Metadata Center M1):** acrescenta a proveniência e os locks de ano/género (`year_source`/`year_locked`, `genre_source`/`genre_locked`) e as tabelas de trabalho/histórico `metadata_jobs` e `metadata_changes`, com backfill `LEGACY` e sync aditivo dos locks.
 - **Schema 16 (0.1.60, loudness medida):** acrescenta a cache de análise de loudness `loudness_tracks`, `loudness_links` e `loudness_albums`; é local ao dispositivo, invalidada por tamanho/mtime e `analysis_version`, e não faz parte do CloudSync.
+- **Schema 17 (0.1.74, Podcasts Fase 0):** acrescenta `podcast_shows` e `podcast_episodes`, com progresso/estado `played` locais; subscrições e progresso não são sincronizados.
+- **Schema 18 (0.1.81, ordem das subscrições):** acrescenta `podcast_shows.sort_order` por migração aditiva e idempotente; a ordem personalizada é local e não é sincronizada.
+- **Schema 19 (0.1.89, Rádio → Biblioteca / “Ouvido na rádio”):** acrescenta as tabelas locais `radio_song_history` (chave estação+música, `first_seen_at`/`last_seen_at`, `seen_count`, dedupe de 30 minutos, limite de 500 linhas não guardadas) e `radio_song_wishlist` (`song_key`, guardada; limite 500; as linhas guardadas sobrevivem à limpeza do histórico), com reparo idempotente em `onOpen`. Ambas são apenas locais: não são exportadas nem sincronizadas via CloudSync/`LibrarySync`; a limpeza nas Definições remove ambas. Os endpoints/diagnósticos de rádio da 0.1.88 (`radio_endpoints_v1`/`radio_diagnostics_v1`) são igualmente sidecars locais, não sincronizados.
 
 O wire format do CloudSync mantém-se **6** (`mlib-sync/6`). O schema é local; a migração continua aditiva e nunca reinicia a biblioteca.

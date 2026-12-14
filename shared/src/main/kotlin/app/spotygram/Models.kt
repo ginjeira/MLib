@@ -206,6 +206,52 @@ data class LibraryState(
             }
         }
     }
+    private val radioSongMatchIndex by lazy {
+        val byArtistTitle = HashMap<String, LinkedHashSet<String>>()
+        val byTitle = HashMap<String, LinkedHashSet<String>>()
+        for (track in tracks) {
+            if (!track.inLibrary) continue
+            val titleKey = radioSongNormalizeText(track.title, RADIO_SONG_HISTORY_MAX_TITLE_CHARS)
+            if (titleKey.isEmpty()) continue
+            val artistKey = radioSongNormalizeText(track.artist, RADIO_SONG_HISTORY_MAX_ARTIST_CHARS)
+            if (artistKey.isNotEmpty()) {
+                byArtistTitle
+                    .getOrPut("$artistKey|$titleKey") { LinkedHashSet() }
+                    .add(track.id)
+            }
+            byTitle.getOrPut(titleKey) { LinkedHashSet() }.add(track.id)
+        }
+        RadioSongMatchIndex(
+            byArtistTitle.mapValues { it.value.toList() },
+            byTitle.mapValues { it.value.toList() },
+        )
+    }
+
+    /**
+     * Matches a radio song against the tracks in this snapshot. Exact normalized
+     * artist+title yields [RadioSongMatchStatus.IN_LIBRARY]; a title-only match (blank or
+     * different artist) yields [RadioSongMatchStatus.POSSIBLE]. The index is built lazily
+     * once per snapshot, so a new LibraryState instance always gets a fresh cache.
+     */
+    fun matchRadioSong(artist: String, title: String): RadioSongMatch {
+        val titleKey = radioSongNormalizeText(title, RADIO_SONG_HISTORY_MAX_TITLE_CHARS)
+        if (titleKey.isEmpty()) {
+            return RadioSongMatch(RadioSongMatchStatus.MISSING, emptyList())
+        }
+        val artistKey = radioSongNormalizeText(artist, RADIO_SONG_HISTORY_MAX_ARTIST_CHARS)
+        val index = radioSongMatchIndex
+        if (artistKey.isNotEmpty()) {
+            val exact = index.byArtistTitle["$artistKey|$titleKey"]
+            if (!exact.isNullOrEmpty()) {
+                return RadioSongMatch(RadioSongMatchStatus.IN_LIBRARY, exact)
+            }
+        }
+        val possible = index.byTitle[titleKey]
+        if (!possible.isNullOrEmpty()) {
+            return RadioSongMatch(RadioSongMatchStatus.POSSIBLE, possible)
+        }
+        return RadioSongMatch(RadioSongMatchStatus.MISSING, emptyList())
+    }
 
     fun localDisplay(track: Track): Track {
         val liked = localGroups[track.path]?.any { it.liked } ?: track.liked
@@ -221,6 +267,11 @@ data class LibraryState(
         }
     }
 }
+
+private data class RadioSongMatchIndex(
+    val byArtistTitle: Map<String, List<String>>,
+    val byTitle: Map<String, List<String>>,
+)
 
 data class AuthState(
     val type: String = "welcome",

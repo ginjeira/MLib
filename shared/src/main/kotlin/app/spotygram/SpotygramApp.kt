@@ -173,6 +173,7 @@ class SpotygramApp(val platform: Platform) {
     val profiles by lazy { Profiles(this) }
     val sharing by lazy { Sharing(this) }
     val acquisition by lazy { MusicAcquisition(this) }
+    val radioHistory by lazy { RadioHistoryRepository(this) }
     val radio by lazy { RadioRepository(this) }
     val podcasts by lazy {
         PodcastRepository(scope, library.podcastStore, PodcastFeedClient())

@@ -84,6 +84,14 @@ class RadioRepository(
     private val endpointStore: RadioEndpointStore = RadioEndpointStore(),
     private val diagnosticsStore: RadioDiagnosticsStore = RadioDiagnosticsStore(),
     private val autoValidateEndpoints: Boolean = true,
+    private val onSongDiscovered:
+        (
+            stationUuid: String,
+            stationName: String,
+            artist: String,
+            title: String,
+            discoveredAt: Long,
+        ) -> Unit = { _, _, _, _, _ -> },
 ) {
     constructor(app: SpotygramApp) : this(
         store = RadioStore(app.getSharedPreferences(RADIO_PREFERENCES)),
@@ -102,6 +110,15 @@ class RadioRepository(
         logoStore = RadioLogoStore(app.getSharedPreferences(RADIO_PREFERENCES)),
         endpointStore = RadioEndpointStore(app.getSharedPreferences(RADIO_PREFERENCES)),
         diagnosticsStore = RadioDiagnosticsStore(app.getSharedPreferences(RADIO_PREFERENCES)),
+        onSongDiscovered = { stationUuid, stationName, artist, title, discoveredAt ->
+            app.radioHistory.record(
+                stationUuid,
+                stationName,
+                artist,
+                title,
+                discoveredAt,
+            )
+        },
     )
 
     private val effectiveLogoResolver: RadioLogoResolver? =
@@ -1048,14 +1065,33 @@ class RadioRepository(
         if (expected.isNotEmpty() && expected != current.stationUuid) return
         val parsed = parseIcyNowPlaying(rawTitle) ?: return
         if (current.songTitle == parsed.title && current.artist == parsed.artist) return
+        val changedAt = nowMillis()
         _nowPlaying.value =
             current.copy(
                 songTitle = parsed.title,
                 artist = parsed.artist,
                 artworkUri = "",
-                updatedAt = nowMillis(),
+                updatedAt = changedAt,
             )
         scheduleArtwork(current.stationUuid, parsed.artist, parsed.title)
+        if (!isRadioHistoryAdOrPlaceholder(parsed.artist, parsed.title)) {
+            val stationName =
+                station(current.stationUuid)?.name?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: current.stationName
+            try {
+                onSongDiscovered(
+                    current.stationUuid,
+                    stationName,
+                    parsed.artist,
+                    parsed.title,
+                    changedAt,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // History recording is best-effort and must never affect playback.
+            }
+        }
     }
 
     /**

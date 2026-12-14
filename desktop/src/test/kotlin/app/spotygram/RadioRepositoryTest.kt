@@ -1756,6 +1756,128 @@ class RadioRepositoryTest {
         assertTrue(repository.favorites.value.isEmpty())
     }
 
+    @Test
+    fun discoveredSongCallbackFiresOnceOnValidChangeAndSkipsAdsUnknownAndBadXml() =
+        runBlocking {
+            var now = 5_000L
+            val discovered = mutableListOf<DiscoveredSong>()
+            val store = RadioStore(RepoPreferences())
+            val storedStation = station("u1", https)
+            store.toggleFavorite(storedStation)
+            val repository =
+                repository(
+                    RoutingTransport(),
+                    store = store,
+                    nowMillis = { now },
+                    onSongDiscovered = { stationUuid, stationName, artist, title, at ->
+                        discovered += DiscoveredSong(stationUuid, stationName, artist, title, at)
+                    },
+                )
+
+            repository.beginNowPlaying("u1", "Ignored Name")
+            assertTrue(discovered.isEmpty())
+
+            repository.updateNowPlayingTitle("Artist - Song", "u1")
+            assertEquals(
+                listOf(DiscoveredSong("u1", "Station u1", "Artist", "Song", 5_000L)),
+                discovered,
+            )
+
+            // Repeated frames and unchanged state never fire twice.
+            repository.updateNowPlayingTitle("Artist - Song", "u1")
+            now = 6_000L
+            repository.updateNowPlayingTitle("Artist - Song", "u1")
+            assertEquals(1, discovered.size)
+
+            // A real song state change fires with the current timestamp.
+            repository.updateNowPlayingTitle("Artist - Song 2", "u1")
+            assertEquals(2, discovered.size)
+            assertEquals("Song 2", discovered.last().title)
+            assertEquals(6_000L, discovered.last().discoveredAt)
+
+            repository.updateNowPlayingTitle("Unknown", "u1")
+            repository.updateNowPlayingTitle("N/A", "u1")
+            repository.updateNowPlayingTitle("Publicidade", "u1")
+            repository.updateNowPlayingTitle("Publicidade - Comercial", "u1")
+            repository.updateNowPlayingTitle(
+                "<DB_SONG_ID>0</DB_SONG_ID><DB_ARTIST_NAME>A</DB_ARTIST_NAME><DB_TITLE_NAME>T</DB_TITLE_NAME>",
+                "u1",
+            )
+            repository.updateNowPlayingTitle(
+                """<?xml version="1.0"?><Other><Title>Nope</Title></Other>""",
+                "u1",
+            )
+            repository.updateNowPlayingTitle(
+                "<DB_ARTIST_NAME>A</DB_ARTIST_NAME>",
+                "u1",
+            )
+            assertEquals(2, discovered.size)
+        }
+
+    @Test
+    fun discoveredSongCallbackFollowsClearStationSwitchAndMismatch() = runBlocking {
+        var now = 100L
+        val discovered = mutableListOf<DiscoveredSong>()
+        val repository =
+            repository(
+                RoutingTransport(),
+                nowMillis = { now },
+                onSongDiscovered = { stationUuid, stationName, artist, title, at ->
+                    discovered += DiscoveredSong(stationUuid, stationName, artist, title, at)
+                },
+            )
+
+        repository.beginNowPlaying("u1", "Station One")
+        repository.updateNowPlayingTitle("A - One", "u1")
+        assertEquals(
+            DiscoveredSong("u1", "Station One", "A", "One", 100L),
+            discovered.single(),
+        )
+
+        repository.clearNowPlayingSong("u1")
+        now = 200L
+        repository.updateNowPlayingTitle("A - One", "u1")
+        assertEquals(2, discovered.size)
+        assertEquals(200L, discovered.last().discoveredAt)
+
+        // Expected station mismatch is ignored before parse/callback.
+        repository.updateNowPlayingTitle("A - One", "u2")
+        assertEquals(2, discovered.size)
+
+        repository.beginNowPlaying("u2", "Station Two")
+        now = 300L
+        repository.updateNowPlayingTitle("B - Two", "u2")
+        assertEquals(3, discovered.size)
+        assertEquals("u2", discovered.last().stationUuid)
+        assertEquals("Station Two", discovered.last().stationName)
+        assertEquals("B", discovered.last().artist)
+        assertEquals("Two", discovered.last().title)
+        assertEquals(300L, discovered.last().discoveredAt)
+
+        repository.beginNowPlaying("u1", "Station One")
+        now = 400L
+        repository.updateNowPlayingTitle("B - Two", "u1")
+        assertEquals(4, discovered.size)
+        assertEquals("u1", discovered.last().stationUuid)
+        assertEquals(400L, discovered.last().discoveredAt)
+    }
+
+    @Test
+    fun discoveredSongCallbackFailureDoesNotBreakNowPlaying() = runBlocking {
+        val repository =
+            repository(
+                RoutingTransport(),
+                onSongDiscovered = { _, _, _, _, _ -> throw IllegalStateException("boom") },
+            )
+
+        repository.beginNowPlaying("u1", "Station")
+        repository.updateNowPlayingTitle("Artist - Song", "u1")
+
+        assertEquals("u1", repository.nowPlaying.value.stationUuid)
+        assertEquals("Artist", repository.nowPlaying.value.artist)
+        assertEquals("Song", repository.nowPlaying.value.songTitle)
+    }
+
     private fun repository(
         transport: RadioBrowserTransport,
         played: MutableList<RadioStation> = mutableListOf(),
@@ -1776,6 +1898,14 @@ class RadioRepositoryTest {
         logoResolver: RadioLogoResolver? = null,
         endpointStore: RadioEndpointStore = RadioEndpointStore(),
         diagnosticsStore: RadioDiagnosticsStore = RadioDiagnosticsStore(),
+        onSongDiscovered:
+            (
+                stationUuid: String,
+                stationName: String,
+                artist: String,
+                title: String,
+                discoveredAt: Long,
+            ) -> Unit = { _, _, _, _, _ -> },
     ): RadioRepository =
         RadioRepository(
             store = store,
@@ -1807,6 +1937,7 @@ class RadioRepositoryTest {
             logoResolver = logoResolver,
             endpointStore = endpointStore,
             diagnosticsStore = diagnosticsStore,
+            onSongDiscovered = onSongDiscovered,
         )
 
     private fun healthyProbe(
@@ -1881,6 +2012,14 @@ class RadioRepositoryTest {
         ]}
         """
 }
+
+private data class DiscoveredSong(
+    val stationUuid: String,
+    val stationName: String,
+    val artist: String,
+    val title: String,
+    val discoveredAt: Long,
+)
 
 private class RecordingLogoResolver(private val logo: String?) : RadioLogoResolver {
     val requested = mutableListOf<String>()

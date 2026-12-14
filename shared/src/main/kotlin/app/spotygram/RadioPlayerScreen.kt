@@ -163,6 +163,7 @@ internal fun RadioPlayerScreen(
     state: Playing,
     player: Player?,
     onBack: () -> Unit,
+    onOpenHistory: () -> Unit = {},
 ) {
     val favorites by app.radio.favorites.collectAsStateWithLifecycle()
     val resolvedLogos by RadioLogoRegistry.logos.collectAsStateWithLifecycle()
@@ -329,6 +330,16 @@ internal fun RadioPlayerScreen(
                 Spacer(Modifier.width(8.dp))
                 Text(tr(R.string.radio_open_homepage), maxLines = 1)
             }
+        }
+        Spacer(Modifier.height(8.dp))
+        GlassButton(
+            onClick = onOpenHistory,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+        ) {
+            Icon(Icons.Rounded.History, null, Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(tr(R.string.radio_history_title), maxLines = 1)
         }
         Spacer(Modifier.height(8.dp))
         GlassButton(

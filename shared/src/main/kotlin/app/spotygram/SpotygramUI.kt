@@ -234,6 +234,7 @@ fun SpotygramUI(
         mutableIntStateOf(app.prefs.getInt("last_podcast_tab", 0).coerceIn(0, 2))
     }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
+    var radioHistoryOpen by rememberSaveable { mutableStateOf(false) }
     var browse by rememberSaveable { mutableStateOf(false) }
     var metadata by rememberSaveable { mutableStateOf(false) }
     var sectionMenuOpen by remember { mutableStateOf(false) }
@@ -466,6 +467,7 @@ fun SpotygramUI(
     fun navigate(index: Int) {
         focus.clearFocus()
         selectionReset++
+        radioHistoryOpen = false
         browse = false
         metadata = false
         tab = index
@@ -476,6 +478,7 @@ fun SpotygramUI(
         offline = false
     }
     fun openSection(index: Int) {
+        radioHistoryOpen = false
         when (index) {
             0 -> navigate(-1)
             1 ->
@@ -488,6 +491,7 @@ fun SpotygramUI(
     }
     fun selectSection(index: Int) {
         focus.clearFocus()
+        radioHistoryOpen = false
         if (index == SECTION_RADIO) {
             browse = false
             metadata = false
@@ -504,6 +508,7 @@ fun SpotygramUI(
     }
     fun openBottom(index: Int) {
         focus.clearFocus()
+        radioHistoryOpen = false
         if (section == SECTION_RADIO) {
             browse = false
             metadata = false
@@ -518,6 +523,7 @@ fun SpotygramUI(
     }
     fun openSettingsForActiveSection() {
         sectionMenuOpen = false
+        radioHistoryOpen = false
         when (section) {
             SECTION_RADIO -> {
                 browse = false
@@ -765,10 +771,12 @@ fun SpotygramUI(
                 !authVisible &&
                 (fullPlayer ||
                     musicBack ||
+                    (section == SECTION_RADIO && radioHistoryOpen) ||
                     (section == SECTION_RADIO && radioTab == 3) ||
                     connect)
     ) {
         when {
+            section == SECTION_RADIO && radioHistoryOpen -> radioHistoryOpen = false
             fullPlayer -> fullPlayer = false
             section == SECTION_RADIO && radioTab == 3 -> {
                 radioTab = lastRadioDestination.coerceIn(0, 2)
@@ -880,6 +888,16 @@ fun SpotygramUI(
                             playing,
                             player,
                             onBack = { fullPlayer = false },
+                            onOpenHistory = {
+                                fullPlayer = false
+                                browse = false
+                                metadata = false
+                                section = SECTION_RADIO
+                                if (radioTab !in 0..2) {
+                                    radioTab = lastRadioDestination.coerceIn(0, 2)
+                                }
+                                radioHistoryOpen = true
+                            },
                         )
                     fullPlayer && current != null ->
                         PlayerScreen(
@@ -1285,7 +1303,7 @@ fun SpotygramUI(
                                 }
                                 Box(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth()) {
                                     pages.SaveableStateProvider(
-                                        "$section:$radioTab:$podcastTab:$tab:$playlistId:$sourceId:$profileId:$browse:$metadata"
+                                        "$section:$radioTab:$podcastTab:$tab:$playlistId:$sourceId:$profileId:$browse:$metadata:$radioHistoryOpen"
                                     ) {
                                         when {
                                             metadata ->
@@ -1321,22 +1339,55 @@ fun SpotygramUI(
                                             section == SECTION_PODCASTS ->
                                                 PodcastScreen(app, podcastTab)
                                             section == SECTION_RADIO ->
-                                                when (radioTab) {
-                                                    0 -> RadioScreen(app, RadioTab.DISCOVER)
-                                                    1 -> RadioScreen(app, RadioTab.FAVORITES)
-                                                    2 -> RadioScreen(app, RadioTab.SEARCH)
-                                                    else ->
-                                                        Column(Modifier.fillMaxSize()) {
-                                                            settingsPane(
-                                                                { radioTab = lastRadioDestination.coerceIn(0, 2) },
-                                                                { radioTab = lastRadioDestination.coerceIn(0, 2) },
-                                                                {
-                                                                    metadata = true
-                                                                    browse = false
+                                                if (radioHistoryOpen) {
+                                                    RadioHistoryScreen(
+                                                        app,
+                                                        onBack = { radioHistoryOpen = false },
+                                                        onAcquire = { query ->
+                                                            acquisitionSeed = query
+                                                            acquisitionPrefillOnly = true
+                                                            sheet = "acquisition"
+                                                        },
+                                                    )
+                                                } else {
+                                                    when (radioTab) {
+                                                        0 ->
+                                                            RadioScreen(
+                                                                app,
+                                                                RadioTab.DISCOVER,
+                                                                onOpenHistory = {
+                                                                    radioHistoryOpen = true
                                                                 },
-                                                                true,
                                                             )
-                                                        }
+                                                        1 ->
+                                                            RadioScreen(
+                                                                app,
+                                                                RadioTab.FAVORITES,
+                                                                onOpenHistory = {
+                                                                    radioHistoryOpen = true
+                                                                },
+                                                            )
+                                                        2 ->
+                                                            RadioScreen(
+                                                                app,
+                                                                RadioTab.SEARCH,
+                                                                onOpenHistory = {
+                                                                    radioHistoryOpen = true
+                                                                },
+                                                            )
+                                                        else ->
+                                                            Column(Modifier.fillMaxSize()) {
+                                                                settingsPane(
+                                                                    { radioTab = lastRadioDestination.coerceIn(0, 2) },
+                                                                    { radioTab = lastRadioDestination.coerceIn(0, 2) },
+                                                                    {
+                                                                        metadata = true
+                                                                        browse = false
+                                                                    },
+                                                                    true,
+                                                                )
+                                                            }
+                                                    }
                                                 }
                                             tab == -3 ->
                                                 Column(Modifier.fillMaxSize()) {
