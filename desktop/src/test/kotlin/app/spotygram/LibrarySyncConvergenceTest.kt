@@ -1178,6 +1178,73 @@ class LibrarySyncConvergenceTest {
     }
 
     @Test
+    fun automationRulesAndMetaAreExcludedFromExportAndSyncSettings() = runBlocking {
+        val root = tempRoot("mlib-automation-export")
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(123L)
+            assertTrue(
+                library.automationStore.putRule(
+                    AutomationRule(
+                        id = "automation-secret-id",
+                        name = "AUTOMATION_SECRET_NAME",
+                        trigger = AutomationTriggerKind.CAR_CONNECTED,
+                        action = AutomationActionKind.CONTINUE_PODCAST,
+                    ),
+                ),
+            )
+            assertTrue(library.automationStore.setTravelModeEnabled(true))
+
+            val export = library.exportJson()
+            val diagnostic = library.exportJson(includeDiagnostics = true)
+            assertEquals(
+                setOf("schema", "exported_at", "tracks", "albums", "playlists", "sources"),
+                JSONObject(export).keys().asSequence().toSet(),
+            )
+            for (json in listOf(export, diagnostic)) {
+                assertFalse(json.contains("automation"))
+                assertFalse(json.contains("AUTOMATION_SECRET_NAME"))
+                assertFalse(json.contains("automation-secret-id"))
+                assertFalse(json.contains("travel_mode_enabled"))
+            }
+
+            assertEquals(
+                setOf(
+                    "theme",
+                    "language",
+                    "hide_duplicates",
+                    "resume_long_audio",
+                    "resume_minutes",
+                    "wifi_only",
+                    "discard_listened",
+                ),
+                LibrarySync.settings,
+            )
+            assertTrue(
+                runCatching { library.sync.setting("travel_mode_enabled", true) }.isFailure
+            )
+            val records = library.sync.records()
+            assertFalse(
+                records.any {
+                    it.key.contains("automation") ||
+                        it.key.contains("travel") ||
+                        it.value.contains("AUTOMATION_SECRET_NAME")
+                },
+            )
+            library.reload()
+            assertEquals(
+                "automation-secret-id",
+                library.automationStore.loadRules().single().id,
+            )
+            assertTrue(library.automationStore.travelModeEnabled())
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun protocolConstantsStayCompatible() {
         assertEquals(6, LibrarySync.FORMAT)
         assertEquals(1, SyncProtocol.MIN_FORMAT)

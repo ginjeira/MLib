@@ -495,16 +495,31 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         repeat: Int = savedMode.repeat,
         persistMode: Boolean = true,
     ) {
-        if (app.startupError.value.isNotEmpty()) return
-        if (blockedByCleanup()) return
-        if (index !in tracks.indices) return
+        startAndReport(tracks, index, order, repeat, persistMode)
+    }
+
+    /**
+     * Starts a queue or schedules it after restore and reports whether the request was accepted.
+     * Returns false when startup failed, cache cleanup blocks playback or [index] is invalid;
+     * returns true when playback was applied or the start was scheduled after restore.
+     */
+    fun startAndReport(
+        tracks: List<Track>,
+        index: Int,
+        order: PlaybackOrder = savedMode.order,
+        repeat: Int = savedMode.repeat,
+        persistMode: Boolean = true,
+    ): Boolean {
+        if (app.startupError.value.isNotEmpty()) return false
+        if (blockedByCleanup()) return false
+        if (index !in tracks.indices) return false
         if (restoring) {
             pendingStart?.cancel()
             pendingStart = scope.launch {
                 restoringJob?.join()
                 start(tracks, index, order, repeat, persistMode)
             }
-            return
+            return true
         }
         cancelCrossfadeTransition()
         savePosition()
@@ -530,6 +545,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         exo.play()
         ensurePositionSaveLoop()
         changed()
+        return true
     }
 
     fun resumeForCar() {

@@ -190,11 +190,22 @@ class PlaybackService : MediaLibraryService() {
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
             ) {
+                val wasCar = app.carSession.value
                 val carActive =
                     session.connectedControllers.any { isCarHostPackage(it.packageName) }
                 app.setCarSession(carActive)
-                if (carActive && app.androidAutoAutoplay.value) {
-                    app.resumeLastForCar()
+                if (!carActive) return
+                val legacyResume = {
+                    if (app.androidAutoAutoplay.value) app.resumeLastForCar()
+                }
+                app.scope.launch {
+                    try {
+                        app.automationCoordinator.handleCarConnection(wasCar, legacyResume)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        legacyResume()
+                    }
                 }
             }
 

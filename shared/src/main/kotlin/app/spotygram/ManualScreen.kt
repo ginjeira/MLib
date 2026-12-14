@@ -19,6 +19,7 @@ private val manualSections =
         ManualSection(R.string.manual_section_music, R.string.manual_music_body),
         ManualSection(R.string.manual_section_radio, R.string.manual_radio_body),
         ManualSection(R.string.manual_section_podcasts, R.string.manual_podcast_body),
+        ManualSection(R.string.manual_section_automations, R.string.manual_automations_body),
         ManualSection(R.string.manual_section_settings, R.string.manual_settings_body),
         ManualSection(R.string.manual_section_sync, R.string.manual_sync_body),
         ManualSection(R.string.manual_section_privacy, R.string.manual_privacy_body),

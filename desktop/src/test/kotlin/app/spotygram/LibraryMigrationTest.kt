@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.file.Files
 import java.util.Locale
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -762,7 +763,7 @@ class LibraryMigrationTest {
                     it.moveToFirst()
                     it.getInt(0)
                 }
-            assertEquals(20, version)
+            assertEquals(21, version)
             val tables =
                 db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
                     buildList {
@@ -839,7 +840,7 @@ class LibraryMigrationTest {
                     it.moveToFirst()
                     it.getInt(0)
                 }
-            assertEquals(20, version)
+            assertEquals(21, version)
         }
 
         val repaired = library(root)
@@ -958,7 +959,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(20, version)
+                assertEquals(21, version)
                 val columns =
                     db.rawQuery("PRAGMA table_info(crossfade_envelopes)", null).use { c ->
                         buildList { while (c.moveToNext()) add(c.getString(1)) }
@@ -1048,7 +1049,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(20, version)
+                assertEquals(21, version)
                 db.execSQL("DROP INDEX IF EXISTS crossfade_envelopes_version")
                 db.execSQL("DROP INDEX IF EXISTS crossfade_envelopes_file_key")
                 db.execSQL("ALTER TABLE crossfade_envelopes DROP COLUMN tail_fade_ms")
@@ -1109,6 +1110,245 @@ class LibraryMigrationTest {
                 assertEquals("rebuilt", recreated.crossfadeEnvelopeStore.get(trackId)?.fileKey)
             } finally {
                 recreated.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun upgradingSchemaTwentyAddsAutomationStorageAndPreservesExistingData() = runBlocking {
+        val root = Files.createTempDirectory("mlib-automation-schema-twenty").toFile()
+        val trackId = "1:10"
+        try {
+            val initial = library(root)
+            try {
+                initial.reload()
+                initial.source(ChatChoice(1, "Source"), true)
+                initial.upsert(
+                    listOf(
+                        Track(trackId, 1, 10, 100, "Kept", "Artist", 180, 1_000, "Source", 1),
+                    ),
+                )
+                initial.saveLoudness(
+                    LoudnessTrackRecord(
+                        contentKey = "fk:kept",
+                        fileKey = "kept",
+                        lufs = -14.0,
+                        status = LoudnessStatus.READY,
+                    ),
+                )
+                assertTrue(
+                    initial.radioSongHistoryStore.record(
+                        "u1",
+                        "Station",
+                        "Artist",
+                        "History Song",
+                        1_000L,
+                    ),
+                )
+                assertTrue(
+                    initial.crossfadeEnvelopeStore.put(
+                        CrossfadeEnvelopeRecord(
+                            trackId = trackId,
+                            fileKey = "kept",
+                            summary = TrackEnvelopeSummary(tailFadeMs = 700L),
+                        ),
+                    ),
+                )
+            } finally {
+                initial.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL("DROP INDEX IF EXISTS automation_rules_position")
+                db.execSQL("DROP TABLE IF EXISTS automation_rules")
+                db.execSQL("DROP TABLE IF EXISTS automation_meta")
+                db.execSQL("PRAGMA user_version=20")
+            }
+
+            val upgraded = library(root)
+            try {
+                upgraded.reload()
+                assertEquals("Kept", upgraded.state.value.tracks.single().title)
+                assertEquals(LoudnessStatus.READY, upgraded.loudnessRecord("fk:kept")?.status)
+                assertEquals(1, upgraded.radioSongHistoryStore.count())
+                assertEquals(
+                    700L,
+                    upgraded.crossfadeEnvelopeStore.get(trackId)?.summary?.tailFadeMs,
+                )
+                val storedRule =
+                    AutomationRule(
+                        id = "r1",
+                        name = "Rule",
+                        enabled = true,
+                        trigger = AutomationTriggerKind.CAR_CONNECTED,
+                        radioUuid = "u1",
+                        action = AutomationActionKind.PLAY_FAVORITE_RADIO,
+                        createdAt = 1L,
+                        updatedAt = 2L,
+                    )
+                assertTrue(upgraded.automationStore.putRule(storedRule))
+                assertTrue(upgraded.automationStore.setTravelModeEnabled(true))
+            } finally {
+                upgraded.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val version =
+                    db.rawQuery("PRAGMA user_version", null).use {
+                        it.moveToFirst()
+                        it.getInt(0)
+                    }
+                assertEquals(21, version)
+                val tables =
+                    db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(0)) }
+                    }
+                assertTrue(tables.containsAll(listOf("automation_rules", "automation_meta")))
+                val columns =
+                    db.rawQuery("PRAGMA table_info(automation_rules)", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(1)) }
+                    }
+                assertTrue(
+                    columns.containsAll(
+                        listOf(
+                            "id",
+                            "name",
+                            "enabled",
+                            "position",
+                            "trigger_kind",
+                            "trigger_params",
+                            "action_kind",
+                            "action_params",
+                            "preset",
+                            "created_at",
+                            "updated_at",
+                        )
+                    ),
+                )
+                val indexes =
+                    db.rawQuery("SELECT name FROM sqlite_master WHERE type='index'", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(0)) }
+                    }
+                assertTrue(indexes.contains("automation_rules_position"))
+                val indexColumns =
+                    db.rawQuery("PRAGMA index_info(automation_rules_position)", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(2)) }
+                    }
+                assertEquals(listOf("position", "id"), indexColumns)
+            }
+            val reopened = library(root)
+            try {
+                reopened.reload()
+                assertEquals("Kept", reopened.state.value.tracks.single().title)
+                assertEquals(1, reopened.radioSongHistoryStore.count())
+                assertEquals(
+                    700L,
+                    reopened.crossfadeEnvelopeStore.get(trackId)?.summary?.tailFadeMs,
+                )
+                assertEquals("r1", reopened.automationStore.loadRules().single().id)
+                assertTrue(reopened.automationStore.travelModeEnabled())
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stampedSchemaTwentyOneRepairsAutomationStoragePreservingData(): Unit = runBlocking {
+        val root = Files.createTempDirectory("mlib-automation-schema-twenty-one-repair").toFile()
+        try {
+            val initial = library(root)
+            try {
+                initial.reload()
+                initial.source(ChatChoice(1, "Source"), true)
+                initial.upsert(
+                    listOf(
+                        Track("1:11", 1, 11, 101, "Kept", "Artist", 180, 1_000, "Source", 1),
+                    ),
+                )
+                assertTrue(
+                    initial.automationStore.putRule(
+                        AutomationRule(
+                            id = "keep",
+                            name = "Kept Rule",
+                            enabled = true,
+                            trigger = AutomationTriggerKind.WIFI_CONNECTED,
+                            action = AutomationActionKind.CONTINUE_PODCAST,
+                            preset = "custom",
+                            createdAt = 10L,
+                            updatedAt = 20L,
+                        ),
+                    ),
+                )
+                assertTrue(initial.automationStore.setTravelModeEnabled(true))
+            } finally {
+                initial.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val version =
+                    db.rawQuery("PRAGMA user_version", null).use {
+                        it.moveToFirst()
+                        it.getInt(0)
+                    }
+                assertEquals(21, version)
+                db.execSQL("DROP INDEX IF EXISTS automation_rules_position")
+                db.execSQL("ALTER TABLE automation_rules DROP COLUMN preset")
+                db.execSQL("ALTER TABLE automation_rules DROP COLUMN updated_at")
+                db.execSQL("DROP TABLE automation_meta")
+            }
+
+            val repaired = library(root)
+            try {
+                repaired.reload()
+                assertEquals("Kept", repaired.state.value.tracks.single().title)
+                val rule = repaired.automationStore.loadRules().single()
+                assertEquals("keep", rule.id)
+                assertEquals("Kept Rule", rule.name)
+                assertEquals("", rule.preset)
+                assertEquals(0L, rule.updatedAt)
+                assertFalse(repaired.automationStore.travelModeEnabled())
+                assertTrue(
+                    repaired.automationStore.putRule(
+                        AutomationRule(
+                            id = "new",
+                            name = "New Rule",
+                            trigger = AutomationTriggerKind.CAR_CONNECTED,
+                            action = AutomationActionKind.CONTINUE_PODCAST,
+                        ),
+                    ),
+                )
+                assertTrue(repaired.automationStore.setTravelModeEnabled(true))
+                assertEquals(2, repaired.automationStore.loadRules().size)
+            } finally {
+                repaired.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val columns =
+                    db.rawQuery("PRAGMA table_info(automation_rules)", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(1)) }
+                    }
+                assertTrue(columns.containsAll(listOf("preset", "updated_at")))
+                val indexes =
+                    db.rawQuery("SELECT name FROM sqlite_master WHERE type='index'", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(0)) }
+                    }
+                assertTrue(indexes.contains("automation_rules_position"))
+                val tables =
+                    db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(0)) }
+                    }
+                assertTrue(tables.contains("automation_meta"))
+            }
+            val reopened = library(root)
+            try {
+                reopened.reload()
+                assertEquals(2, reopened.automationStore.loadRules().size)
+                assertTrue(reopened.automationStore.travelModeEnabled())
+                assertEquals("Kept", reopened.state.value.tracks.single().title)
+            } finally {
+                reopened.close()
             }
         } finally {
             root.deleteRecursively()

@@ -705,6 +705,18 @@ fun SettingsSheet(
                 }
             }
 
+            if (!app.platform.isDesktop) {
+                settingsArea(
+                    id = "automations",
+                    title = tr(R.string.settings_area_automations),
+                    expandedAreas = expandedAreas,
+                ) {
+                    item(key = "automations") {
+                        AutomationSettingsPanel(app)
+                    }
+                }
+            }
+
             settingsArea(
                 id = "storage",
                 title = tr(R.string.settings_area_storage),

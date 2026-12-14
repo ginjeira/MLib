@@ -45,7 +45,7 @@ class PodcastStoreTest {
                 assertTrue(columns.contains("sort_order"))
                 val version =
                     db.rawQuery("PRAGMA user_version", null).use { it.moveToFirst(); it.getInt(0) }
-                assertEquals(20, version)
+                assertEquals(21, version)
             }
         } finally {
             root.deleteRecursively()
@@ -546,7 +546,7 @@ class PodcastStoreTest {
                 assertTrue(columns.contains("sort_order"))
                 val version =
                     db.rawQuery("PRAGMA user_version", null).use { it.moveToFirst(); it.getInt(0) }
-                assertEquals(20, version)
+                assertEquals(21, version)
             }
         } finally {
             root.deleteRecursively()

@@ -205,6 +205,8 @@ class SpotygramApp(val platform: Platform) {
     val podcasts by lazy {
         PodcastRepository(scope, library.podcastStore, PodcastFeedClient())
     }
+    val automations by lazy { AutomationRepository(this) }
+    val automationCoordinator by lazy { AutomationCoordinator(this) }
     val podcastSearch by lazy { PodcastSearchClient() }
     val recommendationEngine by lazy {
         RecommendationEngine(
@@ -317,6 +319,14 @@ class SpotygramApp(val platform: Platform) {
                 if (e is CancellationException) throw e
                 startupError.value = tr(R.string.library_open_failed)
                 throw e
+            }
+        }
+        scope.launch {
+            try {
+                awaitLibrary()
+                automations.refresh()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
             }
         }
         scope.launch {

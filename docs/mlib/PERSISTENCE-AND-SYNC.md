@@ -10,13 +10,13 @@ The synchronisation channel is not a music source, an MCat destination, or the S
 
 ## Local persistence
 
-- The library is stored in the local SQLite database named `library.db`, currently schema version 20.
+- The library is stored in the local SQLite database named `library.db`, currently schema version 21.
 - Tracks, sources, profiles, playlists and playlist membership are represented in the catalogue.
 - Playlists carry `created_at`, `updated_at` and a local `position` used for custom ordering. Playlist timestamps and display order are local-first; the custom order is not part of CloudSync.
 - Playback progress has a local `playback_progress` table.
 - Android and desktop maintain independent databases.
 - TDLib file identifiers are cleared when a client lifetime changes; durable Telegram message/document references remain in the catalogue.
-- Local-only radio sidecar stores (`radio_endpoints_v1` fallback endpoints and `radio_diagnostics_v1` bounded diagnostics), the radio discovery history/wishlist tables (`radio_song_history`, `radio_song_wishlist`) and the crossfade envelope cache (`crossfade_envelopes`) are per-device data: they are not exported, not part of CloudSync/`LibrarySync`, and are never sent to Telegram.
+- Local-only radio sidecar stores (`radio_endpoints_v1` fallback endpoints and `radio_diagnostics_v1` bounded diagnostics), the radio discovery history/wishlist tables (`radio_song_history`, `radio_song_wishlist`), the crossfade envelope cache (`crossfade_envelopes`) and the automation tables (`automation_rules`, `automation_meta`) are per-device data: they are not exported (including CSV), not part of CloudSync/`LibrarySync`, and are never sent to Telegram.
 
 ## CloudSync protocol
 
@@ -61,7 +61,7 @@ Actual audio files, local filesystem paths and TDLib authorisation/session data 
 - Playback queue and current playback position/progress.
 - Playback speed, order and repeat mode.
 - Download/cache files and temporary audio.
-- Radio discovery history and wishlist (`radio_song_history`/`radio_song_wishlist`), radio fallback endpoints (`radio_endpoints_v1`), radio diagnostics (`radio_diagnostics_v1`) and crossfade envelopes (`crossfade_envelopes`); these are local-only and never synced.
+- Radio discovery history and wishlist (`radio_song_history`/`radio_song_wishlist`), radio fallback endpoints (`radio_endpoints_v1`), radio diagnostics (`radio_diagnostics_v1`), crossfade envelopes (`crossfade_envelopes`) and automation rules/meta (`automation_rules`/`automation_meta`, including Travel Mode presets); these are local-only and never synced.
 - Live Smart DJ description/filter/result/queue state (session-local; not persisted or synced). A Smart DJ mix saved as a playlist is an ordinary synced playlist.
 - TDLib client state, local database encryption/key material and device-specific runtime state.
 
@@ -117,13 +117,13 @@ Esta correcção não altera o protocolo CloudSync. A migração, preservação 
 
 ## Correcção de baseline documental — 05-12-2026 (histórica)
 
-> **HISTÓRICO:** esta secção registou o estado na 0.1.44. O schema atual é **20**; ver a secção seguinte.
+> **HISTÓRICO:** esta secção registou o estado na 0.1.44. O schema atual é **21**; ver a secção seguinte.
 
 **Schema SQLite na data: 13.** `Library.kt` abria `library.db` com versão 13. As migrações 12 e 13 acrescentam, respetivamente, `created_at`/`updated_at` e `position` à tabela `playlists`, de forma idempotente. A ordem personalizada de playlists é local e não é sincronizada pelo CloudSync. As datas de criação/alteração são gravadas localmente e atualizadas ao renomear, alterar metadados, reordenar faixas, adicionar e remover. O protocolo CloudSync mantém-se inalterado.
 
 ## Schema atual — 14-12-2026
 
-**Schema SQLite atual: 20.** `Library.kt` abre `library.db` com versão 20 e contém migrações até essa versão. A evolução desde a correcção de 05-12-2026:
+**Schema SQLite atual: 21.** `Library.kt` abre `library.db` com versão 21 e contém migrações até essa versão. A evolução desde a correcção de 05-12-2026:
 
 - **Schema 14 (0.1.51, Smart Library):** acrescenta `tracks.year` e `tracks.genre` com índices, e faz backfill a partir dos álbuns; o ano `0` e o género vazio significam “desconhecido”.
 - **Schema 15 (0.1.52, Metadata Center M1):** acrescenta a proveniência e os locks de ano/género (`year_source`/`year_locked`, `genre_source`/`genre_locked`) e as tabelas de trabalho/histórico `metadata_jobs` e `metadata_changes`, com backfill `LEGACY` e sync aditivo dos locks.
@@ -133,5 +133,6 @@ Esta correcção não altera o protocolo CloudSync. A migração, preservação 
 - **Schema 19 (0.1.89, Rádio → Biblioteca / “Ouvido na rádio”):** acrescenta as tabelas locais `radio_song_history` (chave estação+música, `first_seen_at`/`last_seen_at`, `seen_count`, dedupe de 30 minutos, limite de 500 linhas não guardadas) e `radio_song_wishlist` (`song_key`, guardada; limite 500; as linhas guardadas sobrevivem à limpeza do histórico), com reparo idempotente em `onOpen`. Ambas são apenas locais: não são exportadas nem sincronizadas via CloudSync/`LibrarySync`; a limpeza nas Definições remove ambas. Os endpoints/diagnósticos de rádio da 0.1.88 (`radio_endpoints_v1`/`radio_diagnostics_v1`) são igualmente sidecars locais, não sincronizados.
 - **Schema 20 (0.1.90, crossfade adaptativo local):** acrescenta a tabela local `crossfade_envelopes`, indexada por `track_id` (chave única), com `file_key`, `source_size`, `source_mtime`, `analysis_version`, `analyzed_at` e os campos do envelope (`head_silence_ms`, `head_attack_ms`, `tail_silence_ms`, `tail_fade_ms`, `body_rms_dbfs`, `duration_ms`), índices por `analysis_version` e `file_key` e reparo idempotente em `onOpen` (colunas em falta adicionadas, linhas sem chave/duplicadas removidas, índices garantidos; uma tabela sem chave é reconstruída por ser cache local recalculável). A frescura é revalidada por `analysis_version`, `file_key` opcional e tamanho/mtime da fonte; registos antigos ou alterados são reanalisados. É uma cache apenas local: não é exportada nem sincronizada via CloudSync/`LibrarySync` e não faz parte do protocolo de sync.
 - **Sem alteração de schema na 0.1.91 (Smart DJ / DJ por descrição):** o Smart DJ é um motor local, puro e determinístico baseado apenas em heurísticas sobre os metadados da biblioteca; **não introduz schema novo** (o schema mantém-se **20**), não cria tabelas nem estado em base de dados, e não usa nuvem, embeddings, análise de BPM, histórico de reprodução nem sincronização própria. A descrição, os filtros interpretados e a fila transitória da mistura são apenas de sessão e não são sincronizados. Guardar uma mistura como lista cria uma **playlist normal** local (a descrição guarda a query), que segue as regras normais de identidade/membros/ordem e de sync/exportação de playlists. A nota do manual de música/privacidade reflete este comportamento local.
+- **Schema 21 (0.1.92, automação local e Modo Viagem):** acrescenta as tabelas locais `automation_rules` (id, nome, enabled, posição, gatilho e parâmetros, ação e parâmetros, `preset`, timestamps) e `automation_meta` (chave/valor, incluindo o estado do Modo Viagem), por migração aditiva e reparo idempotente em `onOpen`. O limite é de **50 regras**, com ordenação determinística, ajuste/remoção de linhas inválidas, capacidade por linhas válidas e `replaceRules` a rejeitar excesso. As regras e o Modo Viagem são **apenas locais**: não são exportados (incluindo CSV), não fazem parte do CloudSync/`LibrarySync` e não são sincronizados.
 
 O wire format do CloudSync mantém-se **6** (`mlib-sync/6`). O schema é local; a migração continua aditiva e nunca reinicia a biblioteca.
