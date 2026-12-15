@@ -248,7 +248,7 @@ O modo **Loudness medida** acrescenta uma análise real por faixa a partir dos f
   true-peak sample-accurate), Android-only (desktop usa ReplayGain), ficheiros locais/cache
   TDLib completa e validação em dispositivo pendente. Detalhe em
   [`LOUDNESS-NORMALIZATION.md`](LOUDNESS-NORMALIZATION.md).
-- **Nota 0.1.98 (em preparação):** o modo `MEASURED` é sempre por faixa e independente (ignora
+- **Nota 0.1.98 (publicada em 14-12-2026):** o modo `MEASURED` é sempre por faixa e independente (ignora
   LUFS/peak de álbum e tags ReplayGain de álbum; apenas `REPLAYGAIN` legado usa tags de álbum);
   o alvo por omissão é **-18 LUFS** (opções -14/-16/-18/-20/-23); o `PlaybackQueue` faz
   pré-carregamento de loudness (atual+5), envelopes (2 seguintes) e Mix (atual+3) com retry

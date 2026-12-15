@@ -1,7 +1,7 @@
 # MLib — Normalização de loudness medida (P1)
 
 **Data:** 11-12-2026 (atualizado na 0.1.98: normalização medida por faixa, alvo -18 LUFS e lookahead)
-**Versão:** 0.1.98 (em preparação); v2 publicada em 11-12-2026 (0.1.65) — normalização automática
+**Versão:** 0.1.98 (publicada em 14-12-2026); v2 publicada em 11-12-2026 (0.1.65) — normalização automática
 **Âmbito:** normalização de loudness medida por faixa no Android, para ficheiros locais e
 para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. A Fase 1a
 acrescenta tags de álbum (ID3v2/FLAC) e modo álbum automático; a Fase 1c acrescenta o **álbum
@@ -15,7 +15,7 @@ tags de álbum. O alvo por omissão é **-18 LUFS** (opções -14/-16/-18/-20/-2
 seguintes são pré-analisadas em lookahead (ver §18). Não cobre um limiter true-peak
 sample-accurate, ganho medido no desktop, análise remota no servidor nem validação em dispositivo.
 
-> **Natureza:** este documento descreve o comportamento atual (0.1.98 em preparação),
+> **Natureza:** este documento descreve o comportamento atual (0.1.98 publicada em 14-12-2026),
 > mantendo o histórico da 0.1.65/0.1.64/0.1.60. O que não está implementado está listado
 > explicitamente em [Limitações](#9-limitações-e-follow-ups) e na secção
 > [10](#10-normalização-de-streams-e-cache-0164). O histórico da auditoria e os achados
@@ -819,7 +819,7 @@ herda apenas por usar o caminho padrão de renderers.
 
 ---
 
-## 18. 0.1.98 — normalização medida por faixa e lookahead (em preparação)
+## 18. 0.1.98 — normalização medida por faixa e lookahead (publicada em 14-12-2026)
 
 A 0.1.98 corrige a inconsistência entre faixas em filas de álbum/playlists e antecipa a
 análise das faixas seguintes para reduzir o fallback inicial e manter transições prontas. Não

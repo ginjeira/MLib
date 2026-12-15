@@ -585,7 +585,7 @@ Android Auto/DHU e a recuperação após reinício do serviço continuam pendent
 `null` (categoria `UNSUPPORTED`). O true peak tem transitórios nas fronteiras por zero-padding. O
 ganho final depende do `LoudnessEnhancer`/volume de cada OEM e só se valida em dispositivo.
 
-> **Nota 0.1.98 (em preparação):** a tabela acima é o baseline histórico da 0.1.60. Desde a
+> **Nota 0.1.98 (publicada em 14-12-2026):** a tabela acima é o baseline histórico da 0.1.60. Desde a
 > 0.1.98 o modo `MEASURED` é sempre por faixa (ignora tags/registos de álbum), o alvo por
 > omissão é **-18 LUFS** com opções **-14/-16/-18/-20/-23** (substitui o antigo -16/-14/-16/-18/-23)
 > e há lookahead de pré-carregamento de loudness/envelopes/Mix (atual+5, 2, atual+3; repetir-uma

@@ -247,7 +247,7 @@ O ponto 1 do `LMGL.md` está correto, mas **são dois problemas separados**:
 
 ## 10. Estado após a 0.1.60 (09-12-2026)
 
-> **Nota 0.1.98 (em preparação):** o estado da 0.1.60 abaixo é histórico. Desde a 0.1.98 o
+> **Nota 0.1.98 (publicada em 14-12-2026):** o estado da 0.1.60 abaixo é histórico. Desde a 0.1.98 o
 > alvo por omissão é **-18 LUFS** (opções -14/-16/-18/-20/-23), o modo `MEASURED` é sempre por
 > faixa e ignora tags/registos de álbum (apenas `REPLAYGAIN` legado usa tags de álbum), e há
 > lookahead de pré-carregamento de loudness/envelopes/Mix. Ver `LOUDNESS-NORMALIZATION.md` §18.
