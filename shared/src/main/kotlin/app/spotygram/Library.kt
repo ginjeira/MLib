@@ -1,6 +1,7 @@
 package app.spotygram
 
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -12,12 +13,76 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class LibraryRepairResult(
+    val relinked: Int = 0,
+    val removed: Int = 0,
+    val unavailable: Int = 0,
+    val errors: List<String> = emptyList(),
+)
+
+/** Identity rules shared by acquisition dedup and repair of legacy temporary message rows. */
+internal object TrackIdentityRepair {
+    private val spaces = Regex("\\s+")
+
+    fun isTemporaryMessageId(messageId: Long): Boolean = messageId <= 0L
+
+    fun isTemporaryCandidate(track: Track): Boolean =
+        track.chatId > 0L &&
+            track.profileUserId == 0L &&
+            !track.imported &&
+            isTemporaryMessageId(track.messageId)
+
+    private fun normalized(value: String): String =
+        value.trim().lowercase(Locale.ROOT).replace(spaces, " ")
+
+    fun sameFile(first: Track, second: Track): Boolean =
+        first.fileKey.isNotEmpty() && first.fileKey == second.fileKey ||
+            first.remoteId.isNotEmpty() && first.remoteId == second.remoteId
+
+    fun sameMetadata(first: Track, second: Track): Boolean {
+        if (normalized(first.title).isEmpty() || normalized(first.title) != normalized(second.title))
+            return false
+        if (normalized(first.artist) != normalized(second.artist)) return false
+        if (first.duration != second.duration || first.size != second.size) return false
+        return first.duration > 0 || first.size > 0 || second.duration > 0 || second.size > 0
+    }
+
+    fun confirmedSibling(
+        stale: Track,
+        tracks: List<Track>,
+        staleIds: Set<String>,
+    ): Track? {
+        if (stale.chatId <= 0L || stale.profileUserId != 0L || stale.imported) return null
+        return tracks
+            .asSequence()
+            .filter { candidate ->
+                candidate.id != stale.id &&
+                    candidate.id !in staleIds &&
+                    candidate.chatId == stale.chatId &&
+                    candidate.profileUserId == 0L &&
+                    !candidate.imported &&
+                    !isTemporaryMessageId(candidate.messageId) &&
+                    candidate.id == "${candidate.chatId}:${candidate.messageId}" &&
+                    (candidate.available || validAudioCopy(candidate.path, candidate.size)) &&
+                    (sameFile(stale, candidate) || sameMetadata(stale, candidate))
+            }
+            .sortedWith(
+                compareByDescending<Track> { sameFile(stale, it) }
+                    .thenByDescending { validAudioCopy(it.path, it.size) }
+                    .thenByDescending { it.available }
+                    .thenByDescending { it.date }
+                    .thenBy { it.id }
+            )
+            .firstOrNull()
+    }
+}
+
 class Library(private val platform: Platform) : AutoCloseable {
     val state = MutableStateFlow(LibraryState())
     val sync: LibrarySync = LibrarySync(platform, { writableDatabase }, { reload() })
     private val publishing = Mutex()
     private val storage = lazy {
-        platform.openDatabase("library.db", 23, ::onCreate, ::onUpgrade, ::onOpen)
+        platform.openDatabase("library.db", 24, ::onCreate, ::onUpgrade, ::onOpen)
     }
     private val loudnessStorage = lazy { LoudnessStore(database) }
     internal val podcastStore by lazy { PodcastStore(writableDatabase) }
@@ -40,7 +105,7 @@ class Library(private val platform: Platform) : AutoCloseable {
 
     private fun onCreate(db: SqlDatabase) {
         db.execSQL(
-            "CREATE TABLE tracks(id TEXT PRIMARY KEY,chat INTEGER,message INTEGER,file INTEGER,title TEXT,artist TEXT,duration INTEGER,size INTEGER,source TEXT,date INTEGER,art TEXT DEFAULT '',path TEXT DEFAULT '',liked INTEGER DEFAULT 0,available INTEGER DEFAULT 1,document INTEGER DEFAULT 0,file_key TEXT DEFAULT '',remote_id TEXT DEFAULT '',saved INTEGER DEFAULT 0,profile_user INTEGER NOT NULL DEFAULT 0,profile_position INTEGER NOT NULL DEFAULT -1,year INTEGER NOT NULL DEFAULT 0,genre TEXT NOT NULL DEFAULT '',year_source TEXT NOT NULL DEFAULT '',year_locked INTEGER NOT NULL DEFAULT 0,genre_source TEXT NOT NULL DEFAULT '',genre_locked INTEGER NOT NULL DEFAULT 0)"
+            "CREATE TABLE tracks(id TEXT PRIMARY KEY,chat INTEGER,message INTEGER,file INTEGER,title TEXT,artist TEXT,duration INTEGER,size INTEGER,source TEXT,date INTEGER,art TEXT DEFAULT '',path TEXT DEFAULT '',liked INTEGER DEFAULT 0,available INTEGER DEFAULT 1,document INTEGER DEFAULT 0,file_key TEXT DEFAULT '',remote_id TEXT DEFAULT '',saved INTEGER DEFAULT 0,profile_user INTEGER NOT NULL DEFAULT 0,profile_position INTEGER NOT NULL DEFAULT -1,year INTEGER NOT NULL DEFAULT 0,genre TEXT NOT NULL DEFAULT '',year_source TEXT NOT NULL DEFAULT '',year_locked INTEGER NOT NULL DEFAULT 0,genre_source TEXT NOT NULL DEFAULT '',genre_locked INTEGER NOT NULL DEFAULT 0,origin_chat INTEGER DEFAULT 0,origin_message INTEGER DEFAULT 0)"
         )
         db.execSQL("CREATE INDEX tracks_file ON tracks(file)")
         db.execSQL("CREATE INDEX tracks_chat ON tracks(chat)")
@@ -108,6 +173,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                 db.execSQL("ALTER TABLE playlists ADD COLUMN cover_url TEXT NOT NULL DEFAULT ''")
         }
         if (oldVersion < 23) ensurePlaylistMixStorage(db)
+        if (oldVersion < 24) ensureTrackOriginStorage(db)
         if (oldVersion < 6) sync.install(db)
         if (oldVersion < 7) sync.migrate(db)
         if (oldVersion < 11) sync.migratePlaylistMetadata(db)
@@ -153,6 +219,19 @@ class Library(private val platform: Platform) : AutoCloseable {
         if (oldVersion < 20) createCrossfadeEnvelopeStorage(db)
         if (oldVersion < 21) createAutomationStorage(db)
         if (oldVersion < 22) createMixAnalysisStorage(db)
+    }
+
+    private fun ensureTrackOriginStorage(db: SqlDatabase) {
+        fun hasTrackColumn(name: String): Boolean =
+            db.rawQuery("PRAGMA table_info(tracks)", null).use { cursor ->
+                var found = false
+                while (cursor.moveToNext()) if (cursor.getString(1) == name) found = true
+                found
+            }
+        if (!hasTrackColumn("origin_chat"))
+            db.execSQL("ALTER TABLE tracks ADD COLUMN origin_chat INTEGER DEFAULT 0")
+        if (!hasTrackColumn("origin_message"))
+            db.execSQL("ALTER TABLE tracks ADD COLUMN origin_message INTEGER DEFAULT 0")
     }
 
     private fun ensurePlaylistMixStorage(db: SqlDatabase) {
@@ -445,6 +524,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         // user_version is repaired if an earlier albums table lacks `account`.
         createAlbumStorage(db)
         ensurePlaylistMixStorage(db)
+        ensureTrackOriginStorage(db)
         createLoudnessStorage(db)
         createRadioHistoryStorage(db)
         createCrossfadeEnvelopeStorage(db)
@@ -505,7 +585,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                 }
             val profileTitles = profiles.associate { it.id to it.title }
             db.rawQuery(
-                    "SELECT tracks.id,chat,message,file,tracks.title,artist,duration,size,source,date,art,tracks.path,liked,available,document,tracks.file_key,tracks.remote_id,saved,profile_user,profile_position,CASE WHEN temporary_audio.file_key IS NULL THEN 0 ELSE 1 END,CASE WHEN profile_user=0 OR liked=1 OR tracks.id IN(SELECT track FROM playlist_tracks) OR (profile_position>=0 AND profile_user IN(SELECT id FROM profiles WHERE selected=1)) THEN 1 ELSE 0 END,year,genre,year_source,year_locked,genre_source,genre_locked FROM tracks LEFT JOIN temporary_audio ON tracks.file_key=temporary_audio.file_key WHERE profile_user!=0 OR chat=0 OR tracks.path!='' OR liked=1 OR tracks.id IN (SELECT track FROM playlist_tracks) OR tracks.id IN (SELECT track FROM album_tracks) OR chat IN (SELECT id FROM sources) ORDER BY date DESC,tracks.id DESC",
+                    "SELECT tracks.id,chat,message,file,tracks.title,artist,duration,size,source,date,art,tracks.path,liked,available,document,tracks.file_key,tracks.remote_id,saved,profile_user,profile_position,CASE WHEN temporary_audio.file_key IS NULL THEN 0 ELSE 1 END,CASE WHEN profile_user=0 OR liked=1 OR tracks.id IN(SELECT track FROM playlist_tracks) OR (profile_position>=0 AND profile_user IN(SELECT id FROM profiles WHERE selected=1)) THEN 1 ELSE 0 END,year,genre,year_source,year_locked,genre_source,genre_locked,origin_chat,origin_message FROM tracks LEFT JOIN temporary_audio ON tracks.file_key=temporary_audio.file_key WHERE profile_user!=0 OR chat=0 OR tracks.path!='' OR liked=1 OR tracks.id IN (SELECT track FROM playlist_tracks) OR tracks.id IN (SELECT track FROM album_tracks) OR chat IN (SELECT id FROM sources) ORDER BY date DESC,tracks.id DESC",
                     null,
                 )
                 .use { c ->
@@ -541,6 +621,8 @@ class Library(private val platform: Platform) : AutoCloseable {
                             yearLocked = c.getInt(25) == 1,
                             genreSource = c.getString(26),
                             genreLocked = c.getInt(27) == 1,
+                            originChatId = c.getLong(28),
+                            originMessageId = c.getLong(29),
                         )
                 }
             val lists = mutableListOf<Playlist>()
@@ -620,11 +702,11 @@ class Library(private val platform: Platform) : AutoCloseable {
 
     private fun upsertRows(db: SqlDatabase, tracks: List<Track>) {
         // Permanent tombstones must win over local re-indexing: a scan seeing the Telegram
-        // message again must not resurrect a merged/removed track. Profile tracks are
-        // re-materialized from profile audio and are not permanently tombstoned by a merge.
+        // message again, or a profile refresh seeing a removed profile audio again, must not
+        // resurrect a removed track.
         val deleted = sync.deletedTrackIds(db, tracks.map { it.id })
         tracks.forEach { t ->
-            if (t.profileUserId == 0L && t.id in deleted) return@forEach
+            if (t.id in deleted) return@forEach
             if (t.fileKey.isNotEmpty())
                 db.execSQL(
                     "UPDATE tracks SET path='' WHERE id=? AND file_key!='' AND file_key!=?",
@@ -656,6 +738,10 @@ class Library(private val platform: Platform) : AutoCloseable {
                     if (t.yearLocked) put("year_locked", 1)
                     if (t.genreSource.isNotEmpty()) put("genre_source", t.genreSource)
                     if (t.genreLocked) put("genre_locked", 1)
+                    // Origin is additive provenance: a default 0 from legacy callers never
+                    // erases an already recorded source chat/message.
+                    if (t.originChatId != 0L) put("origin_chat", t.originChatId)
+                    if (t.originMessageId != 0L) put("origin_message", t.originMessageId)
                     if (t.path.isNotEmpty())
                         put("path", t.path.takeIf { validAudioCopy(it, t.size) }.orEmpty())
                 }
@@ -808,16 +894,19 @@ class Library(private val platform: Platform) : AutoCloseable {
     suspend fun profileAudios(id: Long, tracks: List<Track>) =
         withContext(Dispatchers.IO) {
             writableDatabase.transaction {
+                val unique = tracks.distinctBy { it.id }
+                val deleted = sync.deletedTrackIds(this, unique.map { it.id })
+                val active = unique.filter { it.id !in deleted }
                 // Replace membership only after every page has arrived successfully.
                 execSQL(
                     "UPDATE tracks SET profile_position=-1,available=0 WHERE profile_user=?",
                     arrayOf(id),
                 )
-                upsertRows(this, tracks)
+                upsertRows(this, active)
                 update(
                     "profiles",
                     Values().apply {
-                        put("audio_count", tracks.size)
+                        put("audio_count", active.size)
                         put("loaded_at", System.currentTimeMillis())
                     },
                     "id=?",
@@ -825,6 +914,64 @@ class Library(private val platform: Platform) : AutoCloseable {
                 )
             }
             reload()
+        }
+
+    internal suspend fun tombstonedTrackIds(ids: Collection<String>): Set<String> =
+        withContext(Dispatchers.IO) {
+            sync.deletedTrackIds(writableDatabase, ids)
+        }
+
+    /**
+     * True when any track outside [excludeIds] still references the same physical/cache
+     * identity (file key, remote id, stored path or canonical path). [excludeIds] must only
+     * contain rows that are actually being removed/cleaned; selected-but-failed rows must stay
+     * visible so their shared file/cache and local binding are preserved.
+     */
+    internal suspend fun hasRetainedLocalAlias(
+        track: Track,
+        excludeIds: Set<String>,
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            val predicates = mutableListOf<String>()
+            val args = mutableListOf<String>()
+            if (track.path.isNotEmpty()) {
+                predicates += "(path!='' AND path=?)"
+                args += track.path
+            }
+            if (track.fileKey.isNotEmpty()) {
+                predicates += "(file_key!='' AND file_key=?)"
+                args += track.fileKey
+            }
+            if (track.remoteId.isNotEmpty()) {
+                predicates += "(remote_id!='' AND remote_id=?)"
+                args += track.remoteId
+            }
+            if (predicates.isEmpty()) return@withContext false
+            val ignoredIds = excludeIds + track.id
+            readableDatabase
+                .rawQuery(
+                    "SELECT id FROM tracks WHERE ${predicates.joinToString(" OR ")}",
+                    args.toTypedArray(),
+                )
+                .use { c ->
+                    while (c.moveToNext()) {
+                        if (c.getString(0) !in ignoredIds) return@withContext true
+                    }
+                }
+            if (track.path.isNotEmpty()) {
+                val canonical = TrackDeletion.canonicalPath(track.path) ?: track.path
+                readableDatabase.rawQuery("SELECT id,path FROM tracks WHERE path!=''", null).use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getString(0)
+                        if (id in ignoredIds) continue
+                        val path = c.getString(1)
+                        if (path == track.path) return@withContext true
+                        if ((TrackDeletion.canonicalPath(path) ?: path) == canonical)
+                            return@withContext true
+                    }
+                }
+            }
+            false
         }
 
     suspend fun importedAudioReference(id: String, key: String, remote: String) =
@@ -1751,13 +1898,269 @@ class Library(private val platform: Platform) : AutoCloseable {
         }
 
     /**
+     * Reconciles playlist/album memberships that still point at stale temporary Telegram
+     * message rows. A confirmed sibling row in the same chat (same file key/remote id or
+     * identical recording metadata) replaces the stale id while preserving positions.
+     * Verified missing rows without a sibling are marked unavailable; unreferenced stale
+     * rows are removed with a sync tombstone. Heuristic temporary rows only relink when a
+     * sibling exists so ordinary reads never turn a valid track unavailable.
+     */
+    fun confirmedSiblingFor(track: Track, staleIds: Set<String> = emptySet()): Track? =
+        TrackIdentityRepair.confirmedSibling(track, state.value.tracks, staleIds)
+
+    suspend fun reconcileStaleTracks(
+        staleIds: Set<String> = emptySet(),
+        includeTemporaryIds: Boolean = true,
+        scopeTrackIds: Set<String>? = null,
+    ): LibraryRepairResult = withContext(Dispatchers.IO) {
+        val snapshot = state.value
+        val byId = snapshot.byId
+        val verified = staleIds.filterTo(linkedSetOf()) { it in byId }
+        val temporary =
+            if (includeTemporaryIds)
+                snapshot.tracks
+                    .asSequence()
+                    .filter { track ->
+                        TrackIdentityRepair.isTemporaryCandidate(track) &&
+                            (scopeTrackIds == null || track.id in scopeTrackIds)
+                    }
+                    .map { it.id }
+                    .toSet()
+            else emptySet()
+        val targets = (verified + temporary).distinct()
+        if (targets.isEmpty()) return@withContext LibraryRepairResult()
+        val staleIdSet = targets.toSet()
+        val siblings = linkedMapOf<String, Track>()
+        for (id in targets) {
+            val stale = byId[id] ?: continue
+            TrackIdentityRepair.confirmedSibling(stale, snapshot.tracks, staleIdSet)?.let {
+                siblings[id] = it
+            }
+        }
+        if (siblings.isEmpty() && verified.isEmpty()) return@withContext LibraryRepairResult()
+        var relinked = 0
+        var removed = 0
+        var unavailableCount = 0
+        val errors = mutableListOf<String>()
+        writableDatabase.transaction {
+            val values = linkedMapOf<String, Any?>()
+            val playlistMutations = linkedMapOf<Long, MutableList<Pair<String, String?>>>()
+            val albumMutations = linkedMapOf<String, MutableList<Pair<String, String?>>>()
+            val referencedTracks = linkedSetOf<String>()
+            fun exists(sql: String, vararg args: String): Boolean =
+                rawQuery(sql, arrayOf(*args)).use { it.moveToFirst() }
+            fun count(sql: String, vararg args: String): Long =
+                rawQuery(sql, arrayOf(*args)).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+            for ((oldId, sibling) in siblings) {
+                val stale = byId[oldId] ?: continue
+                val stalePathValid = validAudioCopy(stale.path, stale.size)
+                val siblingPathValid = validAudioCopy(sibling.path, sibling.size)
+                val pathCompatible =
+                    stale.fileKey.isEmpty() ||
+                        sibling.fileKey.isEmpty() ||
+                        stale.fileKey == sibling.fileKey
+                val transferredPath =
+                    stalePathValid &&
+                        !siblingPathValid &&
+                        stale.size == sibling.size &&
+                        pathCompatible
+                if (transferredPath) {
+                    execSQL(
+                        "UPDATE tracks SET path=? WHERE id=? AND (path IS NULL OR path='' OR path=?)",
+                        arrayOf<Any>(stale.path, sibling.id, sibling.path),
+                    )
+                    referencedTracks += sibling.id
+                }
+                if (stale.liked) {
+                    execSQL(
+                        "UPDATE tracks SET liked=1 WHERE id=? AND liked=0",
+                        arrayOf<Any>(sibling.id),
+                    )
+                    values["favorite/$oldId"] = false
+                    values["favorite/${sibling.id}"] = true
+                }
+                execSQL(
+                    "INSERT OR IGNORE INTO downloads(track,position) SELECT ?,position FROM downloads WHERE track=?",
+                    arrayOf<Any>(sibling.id, oldId),
+                )
+                delete("downloads", "track=?", arrayOf(oldId))
+                execSQL(
+                    "INSERT OR IGNORE INTO playback_progress(track,position,duration,file_key,size) SELECT ?,position,duration,file_key,size FROM playback_progress WHERE track=?",
+                    arrayOf<Any>(sibling.id, oldId),
+                )
+                delete("playback_progress", "track=?", arrayOf(oldId))
+                execSQL(
+                    "UPDATE tracks SET saved=MAX(saved,(SELECT saved FROM tracks WHERE id=?)) WHERE id=?",
+                    arrayOf<Any>(oldId, sibling.id),
+                )
+                var membershipChanged = false
+                for (playlist in snapshot.playlists) {
+                    if (
+                        !exists(
+                            "SELECT 1 FROM playlist_tracks WHERE playlist=? AND track=?",
+                            playlist.id.toString(),
+                            oldId,
+                        )
+                    )
+                        continue
+                    if (
+                        exists(
+                            "SELECT 1 FROM playlist_tracks WHERE playlist=? AND track=?",
+                            playlist.id.toString(),
+                            sibling.id,
+                        )
+                    ) {
+                        delete(
+                            "playlist_tracks",
+                            "playlist=? AND track=?",
+                            arrayOf(playlist.id.toString(), oldId),
+                        )
+                        playlistMutations
+                            .getOrPut(playlist.id) { mutableListOf() }
+                            .add(oldId to null)
+                    } else {
+                        execSQL(
+                            "UPDATE playlist_tracks SET track=? WHERE playlist=? AND track=?",
+                            arrayOf<Any>(sibling.id, playlist.id, oldId),
+                        )
+                        playlistMutations
+                            .getOrPut(playlist.id) { mutableListOf() }
+                            .add(oldId to sibling.id)
+                    }
+                    membershipChanged = true
+                }
+                for (album in snapshot.albums) {
+                    if (
+                        !exists(
+                            "SELECT 1 FROM album_tracks WHERE album_id=? AND track=?",
+                            album.id,
+                            oldId,
+                        )
+                    )
+                        continue
+                    if (
+                        exists(
+                            "SELECT 1 FROM album_tracks WHERE album_id=? AND track=?",
+                            album.id,
+                            sibling.id,
+                        )
+                    ) {
+                        delete(
+                            "album_tracks",
+                            "album_id=? AND track=?",
+                            arrayOf(album.id, oldId),
+                        )
+                        albumMutations
+                            .getOrPut(album.id) { mutableListOf() }
+                            .add(oldId to null)
+                    } else {
+                        execSQL(
+                            "UPDATE album_tracks SET track=? WHERE album_id=? AND track=?",
+                            arrayOf<Any>(sibling.id, album.id, oldId),
+                        )
+                        albumMutations
+                            .getOrPut(album.id) { mutableListOf() }
+                            .add(oldId to sibling.id)
+                    }
+                    membershipChanged = true
+                }
+                if (membershipChanged) relinked++
+                val remainingRefs =
+                    count("SELECT COUNT(*) FROM playlist_tracks WHERE track=?", oldId) +
+                        count("SELECT COUNT(*) FROM album_tracks WHERE track=?", oldId) +
+                        count("SELECT COUNT(*) FROM downloads WHERE track=?", oldId) +
+                        count("SELECT COUNT(*) FROM playback_progress WHERE track=?", oldId)
+                val keepPath =
+                    stalePathValid && !transferredPath
+                if (remainingRefs == 0L && !keepPath) {
+                    sync.descriptor(this, oldId)?.let { descriptor ->
+                        values["track/$oldId"] = descriptor.put("deleted", true)
+                    }
+                    delete("tracks", "id=?", arrayOf(oldId))
+                    removed++
+                } else if (stale.available) {
+                    execSQL("UPDATE tracks SET available=0 WHERE id=?", arrayOf<Any>(oldId))
+                    unavailableCount++
+                }
+                referencedTracks += sibling.id
+            }
+            for (id in verified) {
+                if (id in siblings) continue
+                val stale = byId[id] ?: continue
+                if (!stale.available) continue
+                execSQL("UPDATE tracks SET available=0 WHERE id=?", arrayOf<Any>(id))
+                unavailableCount++
+            }
+            for ((playlistId, mutations) in playlistMutations) {
+                val uid = runCatching { sync.playlistId(this, playlistId) }.getOrNull()
+                val ids = sync.playlistTracks(this, playlistId)
+                if (uid != null) {
+                    values["playlist/$uid/order"] = JSONArray(ids)
+                    for ((oldId, newId) in mutations) {
+                        values["playlist/$uid/member/$oldId"] = false
+                        if (newId != null) values["playlist/$uid/member/$newId"] = true
+                    }
+                }
+                execSQL(
+                    "UPDATE playlists SET updated_at=? WHERE id=?",
+                    arrayOf<Any>(System.currentTimeMillis(), playlistId),
+                )
+            }
+            for ((albumId, mutations) in albumMutations) {
+                val ids =
+                    rawQuery(
+                            "SELECT track FROM album_tracks WHERE album_id=? ORDER BY position",
+                            arrayOf(albumId),
+                        )
+                        .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+                values["album/$albumId/order"] = JSONArray(ids)
+                for ((oldId, newId) in mutations) {
+                    values["album/$albumId/member/$oldId"] = false
+                    if (newId != null) values["album/$albumId/member/$newId"] = true
+                }
+                execSQL(
+                    "UPDATE albums SET updated_at=? WHERE id=?",
+                    arrayOf<Any>(System.currentTimeMillis(), albumId),
+                )
+            }
+            if (referencedTracks.isNotEmpty()) sync.references(this, referencedTracks, values)
+            sync.edit(this, values)
+        }
+        if (relinked > 0 || removed > 0 || unavailableCount > 0) reload()
+        LibraryRepairResult(relinked, removed, unavailableCount, errors)
+    }
+
+    /**
      * Re-point unavailable playlist entries to an existing, playable copy of the same
      * recording. Used after revalidating deleted messages: if Telegram really removed a
      * message but the library still has the recording elsewhere, the playlist keeps working
      * instead of showing "message deleted".
      */
     suspend fun repairPlaylistTracks(playlistId: Long): Int = withContext(Dispatchers.IO) {
-        var repaired = 0
+        val membersBefore = state.value.playlists.firstOrNull { it.id == playlistId }?.tracks.orEmpty()
+        val memberSet = membersBefore.toSet()
+        val tracksById = state.value.byId
+        val temporaryIds =
+            membersBefore.mapNotNull { tracksById[it]?.takeIf(TrackIdentityRepair::isTemporaryCandidate)?.id }.toSet()
+        val siblingIds =
+            membersBefore
+                .mapNotNull { tracksById[it] }
+                .filter { track ->
+                    track.available &&
+                        !track.local &&
+                        !track.imported &&
+                        track.profileUserId == 0L &&
+                        track.chatId > 0L &&
+                        confirmedSiblingFor(track)?.let { sibling -> sibling.id !in memberSet } == true
+                }
+                .map { it.id }
+                .toSet()
+        var repaired =
+            (if (temporaryIds.isNotEmpty())
+                reconcileStaleTracks(includeTemporaryIds = true, scopeTrackIds = temporaryIds)
+                    .relinked
+            else 0) +
+                (if (siblingIds.isNotEmpty()) reconcileStaleTracks(siblingIds).relinked else 0)
         writableDatabase.transaction {
             val uid = sync.playlistId(this, playlistId)
             val members =
@@ -1811,7 +2214,30 @@ class Library(private val platform: Platform) : AutoCloseable {
     }
 
     suspend fun repairAlbumTracks(albumId: String): Int = withContext(Dispatchers.IO) {
-        var repaired = 0
+        val membersBefore = state.value.albums.firstOrNull { it.id == albumId }?.tracks.orEmpty()
+        val memberSet = membersBefore.toSet()
+        val tracksById = state.value.byId
+        val temporaryIds =
+            membersBefore.mapNotNull { tracksById[it]?.takeIf(TrackIdentityRepair::isTemporaryCandidate)?.id }.toSet()
+        val siblingIds =
+            membersBefore
+                .mapNotNull { tracksById[it] }
+                .filter { track ->
+                    track.available &&
+                        !track.local &&
+                        !track.imported &&
+                        track.profileUserId == 0L &&
+                        track.chatId > 0L &&
+                        confirmedSiblingFor(track)?.let { sibling -> sibling.id !in memberSet } == true
+                }
+                .map { it.id }
+                .toSet()
+        var repaired =
+            (if (temporaryIds.isNotEmpty())
+                reconcileStaleTracks(includeTemporaryIds = true, scopeTrackIds = temporaryIds)
+                    .relinked
+            else 0) +
+                (if (siblingIds.isNotEmpty()) reconcileStaleTracks(siblingIds).relinked else 0)
         writableDatabase.transaction {
             val members =
                 rawQuery(
@@ -2099,6 +2525,8 @@ class Library(private val platform: Platform) : AutoCloseable {
                                     if (includeDiagnostics) {
                                         put("chat", track.chatId)
                                         put("message", track.messageId)
+                                        put("origin_chat", track.originChatId)
+                                        put("origin_message", track.originMessageId)
                                         put("file_key", track.fileKey)
                                         put("path", track.path)
                                     }
@@ -2403,46 +2831,21 @@ class Library(private val platform: Platform) : AutoCloseable {
                 unique.putIfAbsent(track.id, track)
             }
             val successful = mutableListOf<Track>()
-            val importsDir = platform.importsDir
             for (track in unique.values) {
-                val path = track.path
-                if (path.isNotBlank() && File(path).exists()) {
-                    val owned = TrackDeletion.ownedImportFile(path, importsDir)
-                    if (owned == null) {
-                        failures += TrackDeletion.failure(
+                val outcome = deleteImportedAudioFile(track)
+                if (!outcome.removed) {
+                    failures +=
+                        TrackDeletion.failure(
                             listOf(track),
-                            LocalRemovalReason.PATH_OUTSIDE_IMPORTS,
-                            "Imported audio path is outside the app imports directory",
+                            outcome.reason.ifBlank { LocalRemovalReason.AUDIO_DELETE_FAILED },
+                            outcome.message,
                         )
-                        continue
-                    }
-                    if (!File(path).delete()) {
-                        failures += TrackDeletion.failure(
-                            listOf(track),
-                            LocalRemovalReason.AUDIO_DELETE_FAILED,
-                            tr(R.string.file_unavailable),
-                        )
-                        continue
-                    }
-                }
-                if (track.art.isNotBlank()) {
-                    val ownedArt = TrackDeletion.ownedImportFile(track.art, importsDir)
-                    if (ownedArt != null) runCatching { File(track.art).delete() }
+                    continue
                 }
                 successful += track
             }
             if (successful.isNotEmpty()) {
-                val ids = successful.map { it.id }.distinct()
-                writableDatabase.transaction {
-                    val values = linkedMapOf<String, Any?>()
-                    sync.references(this, ids, values)
-                    for (id in ids) {
-                        (values["track/$id"] as? JSONObject)?.put("deleted", true)
-                        values["favorite/$id"] = false
-                    }
-                    cleanupRemovedImportedRows(this, successful, ids, values)
-                    sync.edit(this, values)
-                }
+                writableDatabase.transaction { removeLibraryRowsTransaction(this, successful) }
             }
             if (reloadAfter && successful.isNotEmpty()) reload()
             LocalRemovalSummary(
@@ -2453,7 +2856,126 @@ class Library(private val platform: Platform) : AutoCloseable {
             )
         }
 
-    private fun cleanupRemovedImportedRows(
+    /**
+     * Deletes the local audio copy of an imported track using the same containment and
+     * best-effort artwork semantics as [removeImportedBatch]. Missing/empty paths are ghosts
+     * and succeed; paths outside the app imports directory or audio deletion failures report
+     * a stable failure so callers keep the row and do not write a tombstone.
+     */
+    internal fun deleteImportedAudioFile(track: Track): CopyRemovalOutcome {
+        val path = track.path
+        if (path.isNotBlank() && File(path).exists()) {
+            val owned = TrackDeletion.ownedImportFile(path, platform.importsDir)
+            if (owned == null) {
+                return CopyRemovalOutcome(
+                    removed = false,
+                    reason = LocalRemovalReason.PATH_OUTSIDE_IMPORTS,
+                    message = "Imported audio path is outside the app imports directory",
+                )
+            }
+            if (!File(path).delete()) {
+                return CopyRemovalOutcome(
+                    removed = false,
+                    reason = LocalRemovalReason.AUDIO_DELETE_FAILED,
+                    message = tr(R.string.file_unavailable),
+                )
+            }
+        }
+        if (track.art.isNotBlank()) {
+            val ownedArt = TrackDeletion.ownedImportFile(track.art, platform.importsDir)
+            if (ownedArt != null) runCatching { File(track.art).delete() }
+        }
+        return CopyRemovalOutcome(removed = true)
+    }
+
+    /**
+     * Hard-removes any library tracks (imported, local copy, stream-only or profile) and
+     * writes their permanent sync tombstones plus membership/order cleanup in one transaction.
+     * File deletion is the caller's responsibility before invoking this method. Chunked SQL
+     * keeps large selections within SQLite variable limits and reload can be deferred so a
+     * batch performs a single reload.
+     */
+    suspend fun removeLibraryBatch(
+        tracks: List<Track>,
+        reloadAfter: Boolean = true,
+    ): LibraryRemovalSummary =
+        withContext(Dispatchers.IO) {
+            val skipped = mutableListOf<LibraryRemovalSkip>()
+            val unique = LinkedHashMap<String, Track>()
+            for (track in tracks) {
+                if (track.id.isBlank()) {
+                    skipped += LibraryRemoval.skip(track, LocalRemovalReason.INVALID_TRACK)
+                    continue
+                }
+                if (unique.containsKey(track.id)) {
+                    skipped += LibraryRemoval.skip(track, LocalRemovalReason.DUPLICATE)
+                    continue
+                }
+                unique[track.id] = track
+            }
+            if (unique.isEmpty()) return@withContext LibraryRemovalSummary(skipped = skipped)
+            val list = unique.values.toList()
+            val ids = list.map { it.id }
+            writableDatabase.transaction { removeLibraryRowsTransaction(this, list) }
+            if (reloadAfter) reload()
+            LibraryRemovalSummary(
+                libraryRemoved = ids.size,
+                importedDeleted = list.count { it.imported },
+                copiesRemoved =
+                    list.count { !it.imported && it.profileUserId == 0L && it.path.isNotBlank() },
+                streamOnlyRemoved =
+                    list.count { !it.imported && it.profileUserId == 0L && it.path.isBlank() },
+                skipped = skipped,
+                removedTrackIds = ids,
+            )
+        }
+
+    private fun removeLibraryRowsTransaction(db: SqlDatabase, tracks: List<Track>) {
+        val distinct = tracks.distinctBy { it.id }.filter { it.id.isNotBlank() }
+        if (distinct.isEmpty()) return
+        val ids = distinct.map { it.id }
+        val values = linkedMapOf<String, Any?>()
+        sync.references(db, ids, values)
+        for (track in distinct) {
+            val id = track.id
+            val descriptor =
+                (values["track/$id"] as? JSONObject) ?: fallbackTrackDescriptor(track).also {
+                    values["track/$id"] = it
+                }
+            descriptor.put("deleted", true)
+            values["favorite/$id"] = false
+        }
+        cleanupRemovedRows(db, distinct, ids, values)
+        sync.edit(db, values)
+    }
+
+    private fun fallbackTrackDescriptor(track: Track): JSONObject =
+        JSONObject()
+            .put("id", track.id)
+            .put("chat", track.chatId)
+            .put("message", track.messageId)
+            .put("title", track.title.take(8192))
+            .put("artist", track.artist.take(8192))
+            .put("duration", track.duration)
+            .put("size", track.size)
+            .put("source", track.source.take(8192))
+            .put("date", track.date)
+            .put("document", track.document)
+            .put("key", track.fileKey.take(8192))
+            .put("remote", track.remoteId.take(8192))
+            .put("profile", track.profileUserId)
+            .put("username", "")
+            .put("art", "")
+            .put("year", track.year.coerceIn(0, 3000))
+            .put("genre", track.genre.take(128))
+            .put("year_source", track.yearSource.take(32))
+            .put("year_locked", track.yearLocked)
+            .put("genre_source", track.genreSource.take(32))
+            .put("genre_locked", track.genreLocked)
+            .put("origin_chat", track.originChatId)
+            .put("origin_message", track.originMessageId.coerceAtLeast(0L))
+
+    private fun cleanupRemovedRows(
         db: SqlDatabase,
         tracks: List<Track>,
         ids: List<String>,
@@ -2550,18 +3072,46 @@ class Library(private val platform: Platform) : AutoCloseable {
         }
         val tempKeys = tracks.map { it.fileKey }.filter { it.isNotBlank() }.distinct()
         val tempPaths = tracks.map { it.path }.filter { it.isNotBlank() }.distinct()
-        for (chunk in tempKeys.chunked(400))
-            db.delete(
-                "temporary_audio",
-                "file_key IN(${chunk.joinToString(",") { "?" }})",
-                chunk.toTypedArray(),
-            )
-        for (chunk in tempPaths.chunked(400))
-            db.delete(
-                "temporary_audio",
-                "path IN(${chunk.joinToString(",") { "?" }})",
-                chunk.toTypedArray(),
-            )
+        val tempKeySet = tempKeys.toSet()
+        val tempPathSet = tempPaths.toSet()
+        if (tempKeySet.isNotEmpty() || tempPathSet.isNotEmpty()) {
+            val retainedKeys = mutableSetOf<String>()
+            for (chunk in tempKeys.chunked(400)) {
+                db.rawQuery(
+                        "SELECT DISTINCT file_key FROM tracks WHERE file_key IN(${chunk.joinToString(",") { "?" }})",
+                        chunk.toTypedArray(),
+                    )
+                    .use { c ->
+                        while (c.moveToNext()) c.getString(0).takeIf { it.isNotEmpty() }?.let { retainedKeys += it }
+                    }
+            }
+            val retainedPaths = mutableSetOf<String>()
+            for (chunk in tempPaths.chunked(400)) {
+                db.rawQuery(
+                        "SELECT DISTINCT path FROM tracks WHERE path IN(${chunk.joinToString(",") { "?" }})",
+                        chunk.toTypedArray(),
+                    )
+                    .use { c ->
+                        while (c.moveToNext()) c.getString(0).takeIf { it.isNotEmpty() }?.let { retainedPaths += it }
+                    }
+            }
+            val removeTemporaryKeys = mutableListOf<String>()
+            db.rawQuery("SELECT file_key,path FROM temporary_audio", null).use { c ->
+                while (c.moveToNext()) {
+                    val key = c.getString(0)
+                    val path = c.getString(1)
+                    val matches = key in tempKeySet || path in tempPathSet
+                    if (matches && key !in retainedKeys && path !in retainedPaths)
+                        removeTemporaryKeys += key
+                }
+            }
+            for (chunk in removeTemporaryKeys.distinct().chunked(400))
+                db.delete(
+                    "temporary_audio",
+                    "file_key IN(${chunk.joinToString(",") { "?" }})",
+                    chunk.toTypedArray(),
+                )
+        }
     }
 
     /**

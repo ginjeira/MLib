@@ -185,6 +185,14 @@ class CrossfadePlayer(
 
     fun setNextTrackReplayGain(gainDb: Float?, peak: Float?) {
         val engine = if (active === engineA) "B" else "A"
+        if (gainDb == null && peak == null && transitionInProgress() && nextTargetGainDb != null) {
+            Log.d(
+                TAG,
+                "next replay gain clear ignored during transition engine=$engine " +
+                    "preserved=${nextTargetGainDb}",
+            )
+            return
+        }
         nextTargetGainDb = gainDb
         nextTargetPeak = peak
         if (active === engineA) effectsB.setTrackReplayGain(gainDb, peak)
@@ -203,6 +211,14 @@ class CrossfadePlayer(
     /** Applies the resolved final gain to the audible engine and refreshes its volume factor. */
     fun setTrackGain(gainDb: Float?) {
         val engine = if (active === engineA) "A" else "B"
+        if (gainDb == null && transitionInProgress() && currentTargetGainDb != null) {
+            Log.d(
+                TAG,
+                "measured track clear ignored during transition engine=$engine " +
+                    "preserved=$currentTargetGainDb",
+            )
+            return
+        }
         currentTargetGainDb = gainDb
         currentTargetPeak = null
         if (active === engineA) effectsA.setTrackGain(gainDb)
@@ -211,9 +227,28 @@ class CrossfadePlayer(
         Log.d(TAG, "measured track target engine=$engine gain=$gainDb")
     }
 
+    /** First automatic transition: start the new item at its target without an old-gain ramp. */
+    fun setTrackGainImmediate(gainDb: Float?) {
+        val engine = if (active === engineA) "A" else "B"
+        currentTargetGainDb = gainDb
+        currentTargetPeak = null
+        if (active === engineA) effectsA.setTrackGainImmediate(gainDb)
+        else effectsB.setTrackGainImmediate(gainDb)
+        applyVolumes()
+        Log.d(TAG, "measured track target immediate engine=$engine gain=$gainDb")
+    }
+
     /** Applies the resolved final gain to the preloaded engine; never re-applied at handoff. */
     fun setNextTrackGain(gainDb: Float?) {
         val engine = if (active === engineA) "B" else "A"
+        if (gainDb == null && transitionInProgress() && nextTargetGainDb != null) {
+            Log.d(
+                TAG,
+                "measured next clear ignored during transition engine=$engine " +
+                    "preserved=$nextTargetGainDb",
+            )
+            return
+        }
         nextTargetGainDb = gainDb
         nextTargetPeak = null
         if (active === engineA) effectsB.setTrackGain(gainDb)
@@ -221,6 +256,13 @@ class CrossfadePlayer(
         applyVolumes()
         Log.d(TAG, "measured next target engine=$engine gain=$gainDb")
     }
+
+    /** True while an overlap is active or a true-mix transition is prepared on the other engine. */
+    private fun transitionInProgress(): Boolean =
+        machine.phase == CrossfadePhase.CROSSFADING ||
+            machine.phase == CrossfadePhase.HANDOFF ||
+            activeMixPlan != null ||
+            preparedMixPlan != null
 
     fun prepareTrueMix(plan: MixTransitionPlan): Boolean {
         if (released || externalMode) return false

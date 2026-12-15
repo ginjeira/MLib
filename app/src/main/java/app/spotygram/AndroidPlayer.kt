@@ -15,7 +15,7 @@ class AndroidPlayer(
     val native: NativePlayer,
     private val allowedArtworkRoots: List<File> = emptyList(),
     private val contentAuthority: String? = null,
-) : Player {
+) : Player, ImmediateGainPlayer {
     private val listeners = mutableMapOf<Player.Listener, NativePlayer.Listener>()
     private val exoPlayer = native as? ExoPlayer
     private val crossfadePlayer = native as? CrossfadePlayer
@@ -211,6 +211,15 @@ class AndroidPlayer(
             composite.setTrackGain(gainDb)
         } else {
             effects?.setTrackGain(gainDb)
+            applyVolume()
+        }
+    }
+    override fun setTrackGainImmediate(gainDb: Float?) {
+        val composite = crossfadePlayer
+        if (composite != null) {
+            composite.setTrackGainImmediate(gainDb)
+        } else {
+            effects?.setTrackGainImmediate(gainDb)
             applyVolume()
         }
     }

@@ -15,6 +15,12 @@ object LocalRemovalReason {
     const val FILE_IN_USE = "file_in_use"
     const val UNSUPPORTED = "unsupported"
     const val DELETE_FAILED = "delete_failed"
+    const val LIBRARY_DELETE_FAILED = "library_delete_failed"
+    const val TELEGRAM_PERMISSION = "telegram_permission"
+    const val TELEGRAM_FLOOD = "telegram_flood"
+    const val TELEGRAM_OFFLINE = "telegram_offline"
+    const val TELEGRAM_OTHER = "telegram_other"
+    const val PROFILE_NOT_OWNER = "profile_not_owner"
 }
 
 data class LocalRemovalFailure(

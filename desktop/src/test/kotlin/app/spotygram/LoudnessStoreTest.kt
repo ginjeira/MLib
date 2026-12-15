@@ -69,7 +69,7 @@ class LoudnessStoreTest {
                 )
                 val version =
                     db.rawQuery("PRAGMA user_version", null).use { it.moveToFirst(); it.getInt(0) }
-                assertEquals(23, version)
+                assertEquals(24, version)
             }
 
             val reopened = loudnessLibrary(root)

@@ -42,6 +42,7 @@ enum class SmartMixFallback {
     NONE,
     RELAXED_KEYWORDS,
     NO_MATCH,
+    RELAXED_FILTERS,
 }
 
 data class SmartMixOptions(
@@ -155,6 +156,8 @@ private val smartGenreAliases: Map<String, String> =
         "rnb" to "rnb",
         "funk" to "funk",
         "disco" to "disco",
+        "discoteca" to "disco",
+        "discotecas" to "disco",
         "italodisco" to "disco",
         "dance" to "dance",
         "danca" to "dance",
@@ -1029,6 +1032,80 @@ private fun smartMatchesAnyField(fields: SmartTrackFields, keyword: String): Boo
         smartFieldMatches(fields.genre, fields.genreTokens, keyword) ||
         smartFieldMatches(fields.source, fields.sourceTokens, keyword)
 
+private fun smartFieldTokenLists(fields: SmartTrackFields): List<List<String>> =
+    listOf(
+        fields.titleTokens,
+        fields.artistTokens,
+        fields.albumTokens,
+        fields.genreTokens,
+        fields.sourceTokens,
+    )
+
+private fun smartContainsTokenSequence(tokens: List<String>, phrase: List<String>): Boolean {
+    if (phrase.isEmpty() || phrase.size > tokens.size) return false
+    for (start in 0..tokens.size - phrase.size) {
+        var matched = true
+        for (offset in phrase.indices) {
+            if (tokens[start + offset] != phrase[offset]) {
+                matched = false
+                break
+            }
+        }
+        if (matched) return true
+    }
+    return false
+}
+
+private fun smartFieldMatchesGenre(fields: SmartTrackFields, canonical: String): Boolean {
+    if (canonical.isEmpty()) return false
+    val normalized = normalizeSmartText(canonical)
+    if (normalized.isNotEmpty() && smartMatchesAnyField(fields, normalized)) return true
+    for (tokens in smartFieldTokenLists(fields)) {
+        if (tokens.any { normalizeSmartGenre(it) == canonical }) return true
+        for ((phrase, mapped) in smartGenrePhrases) {
+            if (mapped == canonical && smartContainsTokenSequence(tokens, phrase)) return true
+        }
+    }
+    return false
+}
+
+private fun smartFieldIntents(fields: SmartTrackFields): Set<SmartIntent> {
+    val result = linkedSetOf<SmartIntent>()
+    for (tokens in smartFieldTokenLists(fields)) {
+        for (token in tokens) {
+            smartIntentAliases[token]?.let { result += it }
+            smartEnergyAliases[token]?.let { result += it }
+        }
+        for ((phrase, intent) in smartIntentPhrases) {
+            if (intent != null && smartContainsTokenSequence(tokens, phrase)) result += intent
+        }
+    }
+    return result
+}
+
+private fun smartExcludedGenreMatches(
+    fields: SmartTrackFields,
+    trackGenres: List<String>,
+    excludedGenres: Collection<String>,
+): Boolean {
+    val canonical = excludedGenres.map { normalizeSmartGenre(it) }.filter { it.isNotEmpty() }.toSet()
+    if (canonical.isEmpty()) return false
+    return trackGenres.any { it in canonical } ||
+        canonical.any { smartFieldMatchesGenre(fields, it) }
+}
+
+private fun smartExcludedIntentMatches(
+    fields: SmartTrackFields,
+    genre: String,
+    excludedIntents: Set<SmartIntent>,
+): Boolean {
+    if (excludedIntents.isEmpty()) return false
+    val profileIntents = smartGenreProfile(genre).intents
+    if (excludedIntents.any { it in profileIntents }) return true
+    val fieldIntents = smartFieldIntents(fields)
+    return excludedIntents.any { it in fieldIntents }
+}
+
 private fun smartKeywordScore(fields: SmartTrackFields, keywords: List<String>): Double {
     var score = 0.0
     for (keyword in keywords) {
@@ -1076,6 +1153,51 @@ private fun smartIsEmptyQuery(query: SmartQuery): Boolean =
         !query.offlineOnly &&
         !query.likedOnly
 
+private fun smartHasContradictoryFilters(query: SmartQuery): Boolean {
+    val requestedGenres =
+        query.genres.map { normalizeSmartGenre(it) }.filter { it.isNotEmpty() }.toSet()
+    if (requestedGenres.isNotEmpty()) {
+        val excludedGenres =
+            query.excludedGenres
+                .map { normalizeSmartGenre(it) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        if (requestedGenres.any { it in excludedGenres }) return true
+    }
+    if (query.years.isNotEmpty()) {
+        val excludedYears = query.excludedYears
+        val excludedDecades = query.excludedDecades
+        val allExcluded =
+            query.years.all { year ->
+                year in excludedYears || decadeStart(year)?.let { it in excludedDecades } == true
+            }
+        if (allExcluded) return true
+    }
+    if (query.decades.isNotEmpty() && query.decades.all { it in query.excludedDecades }) {
+        return true
+    }
+    return false
+}
+
+private fun smartHasPositiveFilters(query: SmartQuery): Boolean =
+    query.genres.isNotEmpty() || query.years.isNotEmpty() || query.decades.isNotEmpty()
+
+private val smartRelatedGenres: Map<String, List<String>> =
+    mapOf(
+        "disco" to listOf("dance", "funk", "electronic", "pop"),
+        "dance" to listOf("electronic", "disco", "house", "pop"),
+        "electronic" to listOf("dance", "house", "techno", "trance"),
+        "rock" to listOf("alternative", "punk", "metal", "indie"),
+        "metal" to listOf("rock", "punk"),
+        "pop" to listOf("dance", "indie", "rock"),
+        "jazz" to listOf("blues", "soul", "bossa nova"),
+        "funk" to listOf("disco", "soul", "rnb"),
+        "soul" to listOf("funk", "rnb", "disco"),
+        "hip-hop" to listOf("rnb", "trap", "urban"),
+        "house" to listOf("electronic", "dance", "techno"),
+        "techno" to listOf("electronic", "house", "trance"),
+    )
+
 private fun smartDuplicateRank(track: Track): Int =
     when {
         track.local && !track.temporary -> 3
@@ -1096,17 +1218,76 @@ private fun smartCollapseDuplicates(state: LibraryState, candidates: List<Track>
     return representatives.values.map(state.duplicates::display)
 }
 
-private fun smartTrackScore(state: LibraryState, track: Track, query: SmartQuery): Double {
+private fun smartTrackScore(
+    state: LibraryState,
+    track: Track,
+    query: SmartQuery,
+    relaxed: Boolean = false,
+): Double {
     val facets = state.facets(track)
     val fields = smartTrackFields(state, track, facets)
     var score = smartKeywordScore(fields, query.keywords)
     val requestedGenres =
         query.genres.map { normalizeSmartGenre(it) }.filter { it.isNotEmpty() }.distinct()
+    val trackGenres = smartGenreTokens(facets.genre).toSet()
     if (requestedGenres.isNotEmpty()) {
-        val trackGenres = smartGenreTokens(facets.genre).toSet()
         val matched = requestedGenres.count { it in trackGenres }
-        score += matched * 25.0
-        if (matched == requestedGenres.size && trackGenres == requestedGenres.toSet()) score += 6.0
+        if (relaxed) {
+            score += matched * 45.0
+            if (matched == requestedGenres.size && trackGenres == requestedGenres.toSet()) {
+                score += 10.0
+            }
+            var relatedScore = 0.0
+            for (requested in requestedGenres) {
+                val related = smartRelatedGenres[requested].orEmpty()
+                for ((index, relatedGenre) in related.withIndex()) {
+                    if (relatedGenre in trackGenres) {
+                        val boost = (30.0 - index * 4.0).coerceAtLeast(12.0)
+                        if (boost > relatedScore) relatedScore = boost
+                    }
+                }
+                val term = normalizeSmartText(requested)
+                if (term.isNotEmpty()) {
+                    if (fields.title == term) {
+                        score += 20.0
+                    } else if (fields.titleTokens.any { it == term } || fields.title.contains(term)) {
+                        score += 14.0
+                    }
+                    if (fields.album == term) {
+                        score += 14.0
+                    } else if (fields.albumTokens.any { it == term } || fields.album.contains(term)) {
+                        score += 9.0
+                    }
+                }
+            }
+            score += relatedScore
+            val requestedProfiles =
+                requestedGenres.mapNotNull { smartGenreProfiles[it] }
+            if (requestedProfiles.isNotEmpty() && facets.genre.isNotBlank()) {
+                val targetIntents = requestedProfiles.flatMap { it.intents }.toSet()
+                val targetEnergy = requestedProfiles.sumOf { it.energy } / requestedProfiles.size
+                val profile = smartGenreProfile(facets.genre)
+                if (targetIntents.isNotEmpty() && profile.intents.isNotEmpty()) {
+                    val overlap = profile.intents.count { it in targetIntents }
+                    score += overlap.toDouble() / targetIntents.size * 12.0
+                }
+                score += (1.0 - abs(profile.energy - targetEnergy)).coerceIn(0.0, 1.0) * 6.0
+            }
+        } else {
+            score += matched * 25.0
+            if (matched == requestedGenres.size && trackGenres == requestedGenres.toSet()) {
+                score += 6.0
+            }
+        }
+    }
+    if (relaxed) {
+        if (query.years.isNotEmpty() && facets.year in query.years) {
+            score += 30.0
+        }
+        if (query.decades.isNotEmpty()) {
+            val decade = decadeStart(facets.year)
+            if (decade != null && decade in query.decades) score += 28.0
+        }
     }
     val profile = smartGenreProfile(facets.genre)
     if (query.intents.isNotEmpty()) {
@@ -1209,9 +1390,16 @@ object SmartMix {
         return result
     }
 
-    fun parseQuery(raw: String): SmartQuery {
+    private data class ParsedQuery(
+        val query: SmartQuery,
+        val identityTokens: List<String>,
+    )
+
+    fun parseQuery(raw: String): SmartQuery = parseQueryInternal(raw).query
+
+    private fun parseQueryInternal(raw: String): ParsedQuery {
         val tokens = smartTokens(raw)
-        if (tokens.isEmpty()) return SmartQuery()
+        if (tokens.isEmpty()) return ParsedQuery(SmartQuery(), emptyList())
 
         val years = linkedSetOf<Int>()
         val decades = linkedSetOf<Int>()
@@ -1227,6 +1415,15 @@ object SmartMix {
         var durationMaxSec: Int? = null
         var offlineOnly = false
         var likedOnly = false
+        val identityTokens = ArrayList<String>()
+
+        fun addPositiveTokens(start: Int, length: Int) {
+            val end = minOf(start + length, tokens.size)
+            for (index in start until end) {
+                val token = tokens[index]
+                if (token !in smartStopwords && token !in smartNegations) identityTokens += token
+            }
+        }
 
         var negating = false
         var negatedSemantic = false
@@ -1274,6 +1471,7 @@ object SmartMix {
                     negating = true
                     negatedSemantic = false
                 } else {
+                    if (!negating) addPositiveTokens(index, 1)
                     addKeyword(token)
                 }
                 index += 1
@@ -1287,6 +1485,7 @@ object SmartMix {
                     }
                 }
                 SmartMatchType.GENRE -> {
+                    if (!negating) addPositiveTokens(index, match.length)
                     val genre = match.text
                     if (genre.isNotEmpty()) {
                         if (negating) {
@@ -1298,6 +1497,7 @@ object SmartMix {
                     }
                 }
                 SmartMatchType.INTENT -> {
+                    if (!negating) addPositiveTokens(index, match.length)
                     val intent = match.intent
                     if (intent != null) {
                         if (negating) {
@@ -1311,10 +1511,12 @@ object SmartMix {
                     }
                 }
                 SmartMatchType.DECADE -> {
+                    if (!negated) addPositiveTokens(index, match.length)
                     if (negated) excludedDecades.add(match.value) else decades.add(match.value)
                     resetNegation()
                 }
                 SmartMatchType.YEAR -> {
+                    if (!negated) addPositiveTokens(index, match.length)
                     if (negated) excludedYears.add(match.value) else years.add(match.value)
                     resetNegation()
                 }
@@ -1322,6 +1524,7 @@ object SmartMix {
                     // A directly negated duration is ignored rather than becoming a positive
                     // upper bound; duration negation has no reliable complementary hard filter.
                     if (!negated) {
+                        addPositiveTokens(index, match.length)
                         durationMaxSec =
                             durationMaxSec?.let { minOf(it, match.value) } ?: match.value
                     }
@@ -1329,6 +1532,7 @@ object SmartMix {
                 }
                 SmartMatchType.DURATION_MIN -> {
                     if (!negated) {
+                        addPositiveTokens(index, match.length)
                         durationMinSec =
                             durationMinSec?.let { maxOf(it, match.value) } ?: match.value
                     }
@@ -1336,33 +1540,43 @@ object SmartMix {
                 }
                 SmartMatchType.OFFLINE -> {
                     // "sem offline" is ignored instead of accidentally requiring offline tracks.
-                    if (!negated) offlineOnly = true
+                    if (!negated) {
+                        addPositiveTokens(index, match.length)
+                        offlineOnly = true
+                    }
                     resetNegation()
                 }
                 SmartMatchType.LIKED -> {
                     // "sem favoritas" is ignored instead of accidentally requiring liked tracks.
-                    if (!negated) likedOnly = true
+                    if (!negated) {
+                        addPositiveTokens(index, match.length)
+                        likedOnly = true
+                    }
                     resetNegation()
                 }
             }
             index += match.length
         }
 
-        return SmartQuery(
-            years = years,
-            decades = decades,
-            genres = genres,
-            excludedGenres = excludedGenres,
-            keywords = keywords,
-            excludedKeywords = excludedKeywords,
-            intents = intents,
-            excludedIntents = excludedIntents,
-            durationMinSec = durationMinSec,
-            durationMaxSec = durationMaxSec,
-            offlineOnly = offlineOnly,
-            likedOnly = likedOnly,
-            excludedYears = excludedYears,
-            excludedDecades = excludedDecades,
+        return ParsedQuery(
+            query =
+                SmartQuery(
+                    years = years,
+                    decades = decades,
+                    genres = genres,
+                    excludedGenres = excludedGenres,
+                    keywords = keywords,
+                    excludedKeywords = excludedKeywords,
+                    intents = intents,
+                    excludedIntents = excludedIntents,
+                    durationMinSec = durationMinSec,
+                    durationMaxSec = durationMaxSec,
+                    offlineOnly = offlineOnly,
+                    likedOnly = likedOnly,
+                    excludedYears = excludedYears,
+                    excludedDecades = excludedDecades,
+                ),
+            identityTokens = identityTokens.distinct(),
         )
     }
 
@@ -1371,7 +1585,8 @@ object SmartMix {
         rawQuery: String,
         options: SmartMixOptions = SmartMixOptions(),
     ): SmartMixResult {
-        val parsed = parseQuery(rawQuery)
+        val parsedResult = parseQueryInternal(rawQuery)
+        val parsed = parsedResult.query
         fun noMatch() =
             SmartMixResult(
                 tracks = emptyList(),
@@ -1381,6 +1596,7 @@ object SmartMix {
                 relaxed = false,
             )
         if (smartIsEmptyQuery(parsed)) return noMatch()
+        if (smartHasContradictoryFilters(parsed)) return noMatch()
 
         val base = ArrayList<Track>()
         val seenIds = HashSet<String>()
@@ -1390,53 +1606,58 @@ object SmartMix {
             if (seenIds.add(track.id)) base.add(track)
         }
 
-        fun matchesQuery(track: Track): Boolean {
+        fun matchesQuery(track: Track, relaxedFilters: Boolean): Boolean {
             if (parsed.offlineOnly && !(track.local && !track.temporary)) return false
             if (parsed.likedOnly && !track.liked) return false
             val facets = state.facets(track)
-            if (parsed.years.isNotEmpty() && facets.year !in parsed.years) return false
+            val fields by lazy { smartTrackFields(state, track, facets) }
+            if (!relaxedFilters) {
+                if (parsed.years.isNotEmpty() && facets.year !in parsed.years) return false
+                if (parsed.decades.isNotEmpty()) {
+                    val decade = decadeStart(facets.year)
+                    if (decade == null || decade !in parsed.decades) return false
+                }
+            }
             if (parsed.excludedYears.isNotEmpty() && facets.year in parsed.excludedYears) {
                 return false
-            }
-            if (parsed.decades.isNotEmpty()) {
-                val decade = decadeStart(facets.year)
-                if (decade == null || decade !in parsed.decades) return false
             }
             if (parsed.excludedDecades.isNotEmpty()) {
                 val decade = decadeStart(facets.year)
                 if (decade != null && decade in parsed.excludedDecades) return false
             }
             val trackGenres = smartGenreTokens(facets.genre)
-            if (parsed.genres.isNotEmpty()) {
+            if (!relaxedFilters && parsed.genres.isNotEmpty()) {
                 val requested =
                     parsed.genres.map { normalizeSmartGenre(it) }.filter { it.isNotEmpty() }.distinct()
                 val genreSet = trackGenres.toSet()
                 if (!requested.all { it in genreSet }) return false
             }
-            if (parsed.excludedGenres.isNotEmpty()) {
-                val excluded =
-                    parsed.excludedGenres.map { normalizeSmartGenre(it) }.filter { it.isNotEmpty() }.toSet()
-                if (trackGenres.any { it in excluded }) return false
+            if (
+                parsed.excludedGenres.isNotEmpty() &&
+                    smartExcludedGenreMatches(fields, trackGenres, parsed.excludedGenres)
+            ) {
+                return false
             }
             if (parsed.durationMinSec != null || parsed.durationMaxSec != null) {
                 if (track.duration <= 0) return false
                 parsed.durationMinSec?.let { if (track.duration < it) return false }
                 parsed.durationMaxSec?.let { if (track.duration > it) return false }
             }
-            val fields by lazy { smartTrackFields(state, track, facets) }
             if (parsed.excludedKeywords.isNotEmpty()) {
                 if (parsed.excludedKeywords.any { smartMatchesAnyField(fields, it) }) return false
             }
-            if (parsed.excludedIntents.isNotEmpty()) {
-                val intents = smartGenreProfile(facets.genre).intents
-                if (parsed.excludedIntents.any { it in intents }) return false
+            if (
+                parsed.excludedIntents.isNotEmpty() &&
+                    smartExcludedIntentMatches(fields, facets.genre, parsed.excludedIntents)
+            ) {
+                return false
             }
             return true
         }
 
-        fun rankTracks(tracks: List<Track>): List<Track> =
+        fun rankTracks(tracks: List<Track>, relaxedFilters: Boolean = false): List<Track> =
             tracks
-                .map { track -> track to smartTrackScore(state, track, parsed) }
+                .map { track -> track to smartTrackScore(state, track, parsed, relaxedFilters) }
                 .sortedWith(
                     compareByDescending<Pair<Track, Double>> { it.second }
                         .thenBy { ArtistCatalog.normalize(it.first.artist) }
@@ -1445,37 +1666,52 @@ object SmartMix {
                 )
                 .map { it.first }
 
-        val rawTokens =
-            smartTokens(rawQuery)
-                .filter { it !in smartStopwords && it !in smartNegations }
-                .distinct()
+        val rawTokens = parsedResult.identityTokens
         if (rawTokens.isNotEmpty()) {
             val identityTracks = ArrayList<Track>()
-            val excludedGenres =
-                parsed.excludedGenres.map { normalizeSmartGenre(it) }.filter { it.isNotEmpty() }.toSet()
             for (track in base) {
                 if (parsed.offlineOnly && !(track.local && !track.temporary)) continue
                 if (parsed.likedOnly && !track.liked) continue
                 val facets = state.facets(track)
+                if (parsed.years.isNotEmpty() && facets.year !in parsed.years) continue
+                if (parsed.decades.isNotEmpty()) {
+                    val decade = decadeStart(facets.year)
+                    if (decade == null || decade !in parsed.decades) continue
+                }
                 if (parsed.excludedYears.isNotEmpty() && facets.year in parsed.excludedYears) continue
                 if (parsed.excludedDecades.isNotEmpty()) {
                     val decade = decadeStart(facets.year)
                     if (decade != null && decade in parsed.excludedDecades) continue
                 }
-                if (excludedGenres.isNotEmpty()) {
-                    val trackGenres = smartGenreTokens(facets.genre)
-                    if (trackGenres.any { it in excludedGenres }) continue
-                }
                 val fields = smartTrackFields(state, track, facets)
+                if (
+                    parsed.excludedGenres.isNotEmpty() &&
+                        smartExcludedGenreMatches(
+                            fields,
+                            smartGenreTokens(facets.genre),
+                            parsed.excludedGenres,
+                        )
+                ) {
+                    continue
+                }
+                val durationMin = parsed.durationMinSec
+                val durationMax = parsed.durationMaxSec
+                if (durationMin != null || durationMax != null) {
+                    if (track.duration <= 0) continue
+                    if (durationMin != null && track.duration < durationMin) continue
+                    if (durationMax != null && track.duration > durationMax) continue
+                }
                 if (
                     parsed.excludedKeywords.isNotEmpty() &&
                     parsed.excludedKeywords.any { smartMatchesAnyField(fields, it) }
                 ) {
                     continue
                 }
-                if (parsed.excludedIntents.isNotEmpty()) {
-                    val intents = smartGenreProfile(facets.genre).intents
-                    if (parsed.excludedIntents.any { it in intents }) continue
+                if (
+                    parsed.excludedIntents.isNotEmpty() &&
+                        smartExcludedIntentMatches(fields, facets.genre, parsed.excludedIntents)
+                ) {
+                    continue
                 }
                 if (
                     rawTokens.all { token ->
@@ -1506,10 +1742,29 @@ object SmartMix {
             }
         }
 
-        val filtered = base.filter(::matchesQuery)
+        val filtered = base.filter { matchesQuery(it, relaxedFilters = false) }
         val collapsed =
             if (options.hideDuplicates) smartCollapseDuplicates(state, filtered) else filtered
-        if (collapsed.isEmpty()) return noMatch()
+        if (collapsed.isEmpty()) {
+            if (!smartHasPositiveFilters(parsed)) return noMatch()
+            val relaxedFiltered = base.filter { matchesQuery(it, relaxedFilters = true) }
+            val relaxedCollapsed =
+                if (options.hideDuplicates) {
+                    smartCollapseDuplicates(state, relaxedFiltered)
+                } else {
+                    relaxedFiltered
+                }
+            if (relaxedCollapsed.isEmpty()) return noMatch()
+            val ranked = rankTracks(relaxedCollapsed, relaxedFilters = true)
+            val limit = options.limit.coerceAtLeast(0)
+            return SmartMixResult(
+                tracks = if (limit == 0) emptyList() else ranked.take(limit),
+                mixTracks = smartMixTracks(ranked, options),
+                parsed = parsed,
+                fallback = SmartMixFallback.RELAXED_FILTERS,
+                relaxed = true,
+            )
+        }
 
         val candidates: List<Track>
         var fallback = SmartMixFallback.NONE

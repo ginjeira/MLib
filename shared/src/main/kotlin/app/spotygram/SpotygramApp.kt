@@ -28,6 +28,30 @@ private const val CROSSFADE_ENVELOPE_RETRY_ATTEMPTS = 120
 private const val MIX_ANALYSIS_CACHE_LIMIT = 64
 private const val MIX_ANALYSIS_REVALIDATE_MS = 10 * 60 * 1000L
 
+data class LibraryRepairReport(
+    val restored: Int = 0,
+    val relinked: Int = 0,
+    val removed: Int = 0,
+    val unavailable: Int = 0,
+    val repaired: Int = 0,
+    val errors: List<String> = emptyList(),
+) {
+    val total: Int
+        get() = restored + relinked + removed + unavailable + repaired
+}
+
+internal fun isPermanentMessageNotFound(error: Throwable): Boolean {
+    val failure = error as? TelegramException ?: return false
+    if (failure.code != 400) return false
+    val message = failure.message.orEmpty().lowercase()
+    return message.contains("message not found") ||
+        message.contains("message_id_invalid") ||
+        message.contains("message can't be found") ||
+        message.contains("message cannot be found") ||
+        message.contains("message doesn't exist") ||
+        message.contains("message is not found")
+}
+
 class SpotygramApp(val platform: Platform) {
     init {
         Knowledge.cache = KnowledgeCache(File(platform.filesDir, "knowledge-cache.json"))
@@ -252,6 +276,9 @@ class SpotygramApp(val platform: Platform) {
     private val artworkSlots = Semaphore(2)
     private val thumbnails = ConcurrentHashMap<String, Int>()
     private val resolvedFiles = ConcurrentHashMap<String, Int>()
+    private val pendingUnavailable = ConcurrentHashMap<Long, MutableSet<Long>>()
+    private val unavailableSchedule = Any()
+    private var unavailableFlush: Job? = null
     private val deletionMutex = Mutex()
     private val cancelledCompletions = ConcurrentHashMap<Int, String>()
     private val artworkFiles = ConcurrentHashMap<Int, MutableSet<String>>()
@@ -1199,7 +1226,11 @@ class SpotygramApp(val platform: Platform) {
             }
         }
 
-    private suspend fun refreshSources(sources: List<Source>, documents: Boolean = true) {
+    private suspend fun refreshSources(
+        sources: List<Source>,
+        documents: Boolean = true,
+        errors: MutableList<String>? = null,
+    ) {
         for (source in sources) {
             for (document in if (documents) listOf(false, true) else listOf(false)) {
                 val cursor = if (document) source.documentCursor else source.cursor
@@ -1226,7 +1257,9 @@ class SpotygramApp(val platform: Platform) {
                 } catch (e: Exception) {
                     if (e is CancellationException || (e as? TelegramException)?.code == 429)
                         throw e
-                    notices.emit("${source.title}: ${friendly(e)}")
+                    val detail = "${source.title}: ${friendly(e)}"
+                    errors?.add(detail)
+                    notices.emit(detail)
                 }
             }
         }
@@ -1317,7 +1350,11 @@ class SpotygramApp(val platform: Platform) {
         }
     }
 
-    internal fun parseTrack(message: JSONObject, title: String): Track? {
+    internal fun parseTrack(
+        message: JSONObject,
+        title: String,
+        origin: TelegramOriginLink? = null,
+    ): Track? {
         val content = message.optJSONObject("content") ?: return null
         val document = content.kind() == "messageDocument"
         val audio = content.optJSONObject(if (document) "document" else "audio") ?: return null
@@ -1369,6 +1406,8 @@ class SpotygramApp(val platform: Platform) {
             document = document,
             fileKey = file.optJSONObject("remote")?.optString("unique_id").orEmpty(),
             remoteId = file.optJSONObject("remote")?.optString("id").orEmpty(),
+            originChatId = origin?.chatId ?: 0L,
+            originMessageId = origin?.messageId ?: 0L,
         )
     }
 
@@ -1500,6 +1539,7 @@ class SpotygramApp(val platform: Platform) {
             "updateMessageContent" -> {
                 val existing =
                     track("${update.getLong("chat_id")}:${update.getLong("message_id")}") ?: return
+                resolvedFiles.remove(existing.id)
                 val message =
                     telegram.request(
                         json(
@@ -1515,11 +1555,11 @@ class SpotygramApp(val platform: Platform) {
             }
             "updateDeleteMessages" ->
                 if (update.optBoolean("is_permanent")) {
+                    val chatId = update.getLong("chat_id")
                     val ids = update.getJSONArray("message_ids")
-                    library.unavailable(
-                        update.getLong("chat_id"),
-                        (0 until ids.length()).map { ids.getLong(it) },
-                    )
+                    val messageIds = (0 until ids.length()).map { ids.getLong(it) }
+                    messageIds.forEach { resolvedFiles.remove("$chatId:$it") }
+                    library.unavailable(chatId, messageIds)
                 }
         }
     }
@@ -1530,13 +1570,84 @@ class SpotygramApp(val platform: Platform) {
      * appears in playlists as "message deleted" even though the message exists.
      *
      * Re-check unavailable records when a playlist/album is opened and restore them if the
-     * message can still be fetched. Nothing is marked unavailable by this method.
+     * message can still be fetched. Also reconcile stale temporary-message rows locally
+     * (and validate those with a possible confirmed sibling when online) without marking
+     * healthy rows unavailable.
      */
     suspend fun revalidateUnavailable(candidates: List<Track>): Int {
         var changed = 0
-        for (track in candidates.take(50)) {
-            if (track.available || track.local || track.imported || track.profileUserId != 0L)
-                continue
+        val temporaryIds =
+            candidates
+                .filter { TrackIdentityRepair.isTemporaryCandidate(it) }
+                .map { it.id }
+                .toSet()
+        if (temporaryIds.isNotEmpty()) {
+            val reconciled =
+                library.reconcileStaleTracks(
+                    includeTemporaryIds = true,
+                    scopeTrackIds = temporaryIds,
+                )
+            changed += reconciled.relinked
+            if (reconciled.relinked > 0 || reconciled.removed > 0) pruneResolvedFiles()
+        }
+        val online =
+            telegram.auth.value.type == "authorizationStateReady" &&
+                telegramOnline(telegram.connection.value)
+        if (!online) return changed
+        val current = library.state.value
+        val suspicious =
+            candidates
+                .asSequence()
+                .mapNotNull { current.byId[it.id] }
+                .filter { track ->
+                    track.available &&
+                        !track.imported &&
+                        track.profileUserId == 0L &&
+                        track.chatId > 0L &&
+                        !track.local &&
+                        library.confirmedSiblingFor(track) != null
+                }
+                .distinctBy { it.id }
+                .take(20)
+                .toList()
+        if (suspicious.isNotEmpty()) {
+            val staleIds = linkedSetOf<String>()
+            for (track in suspicious) {
+                val key = "available:${track.id}"
+                if (!revalidating.add(key)) continue
+                try {
+                    telegram.request(
+                        json(
+                            "getMessage",
+                            "chat_id" to track.chatId,
+                            "message_id" to track.messageId,
+                        ),
+                        15_000L,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: TelegramException) {
+                    if (isPermanentMessageNotFound(e)) staleIds += track.id
+                } catch (_: Exception) {
+                } finally {
+                    revalidating.remove(key)
+                }
+            }
+            if (staleIds.isNotEmpty()) {
+                val reconciled = library.reconcileStaleTracks(staleIds)
+                changed += reconciled.relinked + reconciled.removed + reconciled.unavailable
+                pruneResolvedFiles()
+            }
+        }
+        val unavailableCandidates =
+            library.state.value.byId.values.filter { track ->
+                !track.available &&
+                    !track.local &&
+                    !track.imported &&
+                    track.profileUserId == 0L &&
+                    candidates.any { it.id == track.id }
+            }
+        for (track in unavailableCandidates.take(50)) {
             if (!revalidating.add(track.id)) continue
             try {
                 val message =
@@ -1575,44 +1686,236 @@ class SpotygramApp(val platform: Platform) {
         return changed
     }
 
+    private fun pruneResolvedFiles() {
+        val present = library.state.value.byId
+        resolvedFiles.keys.forEach { id -> if (id !in present) resolvedFiles.remove(id) }
+    }
+
+    private fun enqueueUnavailable(chatId: Long, messageIds: Collection<Long>) {
+        if (chatId <= 0L) return
+        val ids = messageIds.filter { it != 0L }
+        if (ids.isEmpty()) return
+        val set = pendingUnavailable.computeIfAbsent(chatId) { ConcurrentHashMap.newKeySet() }
+        for (id in ids) {
+            set.add(id)
+            resolvedFiles.remove("$chatId:$id")
+        }
+        scheduleUnavailableFlush()
+    }
+
+    private fun scheduleUnavailableFlush() {
+        synchronized(unavailableSchedule) {
+            if (unavailableFlush?.isActive == true) return
+            unavailableFlush =
+                scope.launch {
+                    try {
+                        while (true) {
+                            delay(50)
+                            val batch = linkedMapOf<Long, Set<Long>>()
+                            for (chat in pendingUnavailable.keys.toList()) {
+                                val set = pendingUnavailable[chat] ?: continue
+                                val ids = set.filter { it != 0L }.toSet()
+                                if (ids.isNotEmpty()) batch[chat] = ids
+                            }
+                            if (batch.isEmpty()) break
+                            var failed = false
+                            for ((chat, ids) in batch) {
+                                try {
+                                    library.unavailable(chat, ids.toList())
+                                    val pending = pendingUnavailable[chat] ?: continue
+                                    ids.forEach { pending.remove(it) }
+                                    if (pending.isEmpty()) pendingUnavailable.remove(chat, pending)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    failed = true
+                                    platform.logPlaybackError(
+                                        "unavailable-mark:${e.message.orEmpty().take(120)}"
+                                    )
+                                }
+                            }
+                            if (failed || pendingUnavailable.isEmpty()) break
+                        }
+                    } finally {
+                        synchronized(unavailableSchedule) {
+                            unavailableFlush = null
+                            if (pendingUnavailable.isNotEmpty()) scheduleUnavailableFlush()
+                        }
+                    }
+                }
+        }
+    }
+
+    private suspend fun refreshSourcesForRepair(
+        chatIds: Set<Long>,
+        errors: MutableList<String>,
+    ) {
+        if (
+            chatIds.isEmpty() ||
+                telegram.auth.value.type != "authorizationStateReady" ||
+                !telegramOnline(telegram.connection.value)
+        )
+            return
+        scanning.withLock {
+            awaitLibrary()
+            val sources = library.state.value.sources.filter { it.id in chatIds }
+            if (sources.isEmpty()) return@withLock
+            scanJob = currentCoroutineContext().job
+            busy.value = true
+            try {
+                refreshSources(sources, documents = true, errors = errors)
+            } catch (e: Exception) {
+                if (e is CancellationException || (e as? TelegramException)?.code == 429) throw e
+                errors += friendly(e)
+            } finally {
+                busy.value = false
+                scanJob = null
+                withContext(NonCancellable) { library.reload() }
+            }
+        }
+    }
+
     /**
-     * User-triggered repair for old libraries: revalidate stale message references and
-     * re-point unavailable playlist/album entries to playable copies.
+     * User-triggered repair for old libraries: refresh involved sources when online,
+     * reconcile stale temporary message rows with confirmed siblings, validate remaining
+     * unavailable/stale references, and re-point unavailable playlist/album entries.
      */
-    suspend fun repairUnavailableLibrary(): Int {
+    suspend fun repairUnavailableLibraryReport(): LibraryRepairReport {
         awaitLibrary()
+        val errors = mutableListOf<String>()
+        var restored = 0
+        var relinked = 0
+        var removed = 0
+        var unavailable = 0
+        var repaired = 0
         val before = library.state.value
-        val restored =
+        val collectionIds =
+            (before.playlists.flatMap { it.tracks } + before.albums.flatMap { it.tracks }).toSet()
+        val involvedChats =
+            collectionIds
+                .mapNotNull { before.byId[it] }
+                .filter { it.chatId > 0L && it.profileUserId == 0L && !it.imported }
+                .map { it.chatId }
+                .toSet()
+        refreshSourcesForRepair(involvedChats, errors)
+        val local = library.reconcileStaleTracks()
+        relinked += local.relinked
+        removed += local.removed
+        unavailable += local.unavailable
+        errors += local.errors
+
+        val online =
+            telegram.auth.value.type == "authorizationStateReady" &&
+                telegramOnline(telegram.connection.value)
+        if (online) {
+            val current = library.state.value
+            val afterIds =
+                (current.playlists.flatMap { it.tracks } + current.albums.flatMap { it.tracks })
+                    .toSet()
+            val candidates =
+                afterIds
+                    .asSequence()
+                    .mapNotNull { current.byId[it] }
+                    .filter { track ->
+                        track.available &&
+                            track.chatId > 0L &&
+                            track.profileUserId == 0L &&
+                            !track.imported &&
+                            !(track.local && validAudioCopy(track.path, track.size))
+                    }
+                    .distinctBy { it.id }
+                    .take(200)
+                    .toList()
+            val missingIds = linkedSetOf<String>()
+            for (track in candidates) {
+                if (!revalidating.add(track.id)) continue
+                try {
+                    telegram.request(
+                        json(
+                            "getMessage",
+                            "chat_id" to track.chatId,
+                            "message_id" to track.messageId,
+                        ),
+                        15_000L,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: TelegramException) {
+                    if (isPermanentMessageNotFound(e)) missingIds += track.id
+                    else errors += "${track.title}: ${friendly(e)}"
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    errors += "${track.title}: ${friendly(e)}"
+                } finally {
+                    revalidating.remove(track.id)
+                }
+            }
+            if (missingIds.isNotEmpty()) {
+                val reconciled = library.reconcileStaleTracks(missingIds)
+                relinked += reconciled.relinked
+                removed += reconciled.removed
+                unavailable += reconciled.unavailable
+                errors += reconciled.errors
+            }
+        }
+        restored +=
             revalidateUnavailable(
-                before.tracks.filter {
+                library.state.value.tracks.filter {
                     !it.available && !it.local && !it.imported && it.profileUserId == 0L
                 }
             )
-        var repaired = 0
         for (playlist in library.state.value.playlists) {
             repaired += library.repairPlaylistTracks(playlist.id)
         }
         for (album in library.state.value.albums) {
             repaired += library.repairAlbumTracks(album.id)
         }
-        return restored + repaired
+        pruneResolvedFiles()
+        return LibraryRepairReport(
+            restored = restored,
+            relinked = relinked,
+            removed = removed,
+            unavailable = unavailable,
+            repaired = repaired,
+            errors = errors.filter { it.isNotBlank() }.distinct(),
+        )
     }
+
+    suspend fun repairUnavailableLibrary(): Int = repairUnavailableLibraryReport().total
 
     suspend fun resolve(track: Track, publish: Boolean = true): Int {
         if (track.imported) return 0
         resolvedFiles[track.id]?.let {
             return it
         }
-        if (track.profileUserId != 0L) return profiles.resolve(track)
-        val response =
-            telegram.request(
-                json("getMessage", "chat_id" to track.chatId, "message_id" to track.messageId)
-            )
-        val parsed = parseTrack(response, track.source) ?: error(tr(R.string.message_audio_missing))
-        cancelledCompletions.remove(parsed.fileId)
-        library.upsert(listOf(parsed))
-        if (publish) library.reload() else artworkChanges.trySend(Unit)
-        return parsed.fileId
+        return try {
+            if (track.profileUserId != 0L) {
+                profiles.resolve(track)
+            } else {
+                val response =
+                    telegram.request(
+                        json(
+                            "getMessage",
+                            "chat_id" to track.chatId,
+                            "message_id" to track.messageId,
+                        )
+                    )
+                val parsed =
+                    parseTrack(response, track.source)
+                        ?: error(tr(R.string.message_audio_missing))
+                cancelledCompletions.remove(parsed.fileId)
+                library.upsert(listOf(parsed))
+                if (publish) library.reload() else artworkChanges.trySend(Unit)
+                parsed.fileId
+            }
+        } catch (e: Throwable) {
+            if (e is CancellationException && e !is TimeoutCancellationException) throw e
+            resolvedFiles.remove(track.id)
+            platform.logPlaybackError("resolve ${trackFailureLog(track, e)}")
+            if (isPermanentMessageNotFound(e))
+                enqueueUnavailable(track.chatId, listOf(track.messageId))
+            throw e
+        }
     }
 
     suspend fun loadArtwork(track: Track) = artworkSlots.withPermit {
@@ -1845,6 +2148,291 @@ class SpotygramApp(val platform: Platform) {
                 skipped = skipped.toList(),
             )
         }
+
+    /**
+     * Full library removal optionally paired with Telegram deletion. Remote source/destination
+     * messages and own-profile audio are removed first; only tracks whose remote and local
+     * cleanup succeed are hard-deleted with permanent sync tombstones in one batch. A failed
+     * local cleanup keeps that row without a tombstone, so retrying treats already-deleted
+     * Telegram messages as success.
+     */
+    suspend fun removeLibraryTracks(
+        tracks: List<Track>,
+        deleteFromTelegram: Boolean = true,
+    ): LibraryRemovalSummary =
+        deletionMutex.withLock {
+            if (tracks.isEmpty()) return@withLock LibraryRemovalSummary.EMPTY
+            val storedBotChatId = prefs.getLong(MUSIC_BOT_CHAT_ID_KEY, 0L)
+            val botChatId =
+                if (storedBotChatId != 0L) storedBotChatId
+                else if (deleteFromTelegram) telegram.resolveMusicBotChatId()
+                else 0L
+            val storageChatIds =
+                buildSet {
+                    addAll(telegram.storageChats)
+                    telegram.chats.forEach { (id, chat) ->
+                        if (
+                            chat.title.startsWith("mlib-", ignoreCase = true) ||
+                                (botChatId == 0L &&
+                                    chat.title.equals("MusicsHuntersbot", ignoreCase = true))
+                        )
+                            add(id)
+                    }
+                }
+            val plan =
+                withContext(Dispatchers.IO) {
+                    LibraryRemoval.plan(
+                        tracks,
+                        botChatId = botChatId,
+                        storageChatIds = storageChatIds,
+                    )
+                }
+            val inputIds = tracks.map { it.id }.filter { it.isNotBlank() }.distinct()
+            val selectedIds = plan.items.map { it.track.id }.toSet()
+            if (tracks.isNotEmpty()) {
+                for (track in tracks) {
+                    if (track.id.isNotBlank()) forgetTrackBinding(track.id)
+                    if (track.fileId > 0) {
+                        cancelledCompletions[track.fileId] = track.path
+                        telegram.fileCompletions.take(track.fileId)
+                    }
+                }
+                withContext(Dispatchers.IO) { cancelPendingDownloadsFor(inputIds) }
+            }
+            val queue = playback
+            if (queue != null && selectedIds.isNotEmpty()) {
+                val queueIds = selectedIds.toList()
+                try {
+                    withContext(Dispatchers.Main.immediate) {
+                        queue.removeTracks(queueIds, suppressMoodContinuation = true)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    try {
+                        queue.removeTracks(queueIds, suppressMoodContinuation = true)
+                    } catch (e2: CancellationException) {
+                        throw e2
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            val failed = mutableListOf<LibraryRemovalFailure>()
+            var telegramMessagesDeleted = 0
+            var profileAudioRemoved = 0
+            val eligible = mutableListOf<LibraryRemovalItem>()
+            if (deleteFromTelegram) {
+                val outcomes =
+                    if (plan.targets.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            telegram.deleteMessagesConfirmed(plan.targets)
+                        }
+                    } else emptyMap()
+                telegramMessagesDeleted =
+                    outcomes.values.count { it == TelegramDeleteOutcome.DELETED }
+                for (item in plan.items) {
+                    if (item.kind == LibraryRemovalKind.PROFILE) continue
+                    if (item.targets.isEmpty()) {
+                        eligible += item
+                        continue
+                    }
+                    var failedOutcome: TelegramDeleteOutcome? = null
+                    for (target in item.targets) {
+                        val outcome =
+                            outcomes[target.chatId to target.messageId]
+                                ?: TelegramDeleteOutcome.FAILED_OTHER
+                        if (!TelegramDeletionRules.isSuccess(outcome) && failedOutcome == null)
+                            failedOutcome = outcome
+                    }
+                    if (failedOutcome != null) {
+                        val reason = LibraryRemoval.outcomeReason(failedOutcome)
+                        failed +=
+                            LibraryRemoval.failure(item.track, reason, failedOutcome.name)
+                    } else {
+                        eligible += item
+                    }
+                }
+                val profileItems = plan.profiles
+                if (profileItems.isNotEmpty()) {
+                    val ownId =
+                        withContext(Dispatchers.IO) { profiles.resolveCurrentUserId() }
+                    for (item in profileItems) {
+                        val track = item.track
+                        if (ownId != 0L && track.profileUserId != ownId) {
+                            failed +=
+                                LibraryRemoval.failure(
+                                    track,
+                                    LocalRemovalReason.PROFILE_NOT_OWNER,
+                                    "Profile track belongs to another user",
+                                )
+                            continue
+                        }
+                        val outcome =
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    profiles.removeOwnProfileAudioFromLibrary(track)
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                failed +=
+                                    LibraryRemoval.failure(
+                                        track,
+                                        LocalRemovalReason.TELEGRAM_OTHER,
+                                        "Profile removal failed",
+                                    )
+                                continue
+                            }
+                        if (TelegramDeletionRules.isSuccess(outcome)) {
+                            if (outcome == TelegramDeleteOutcome.DELETED) profileAudioRemoved++
+                            eligible += item
+                        } else {
+                            val reason =
+                                if (outcome == TelegramDeleteOutcome.FAILED_PERMISSION) {
+                                    if (ownId != 0L && ownId == track.profileUserId)
+                                        LocalRemovalReason.TELEGRAM_PERMISSION
+                                    else LocalRemovalReason.PROFILE_NOT_OWNER
+                                } else {
+                                    LibraryRemoval.outcomeReason(outcome)
+                                }
+                            failed += LibraryRemoval.failure(track, reason, outcome.name)
+                        }
+                    }
+                }
+            } else {
+                eligible += plan.items
+            }
+            val cleaned = mutableListOf<LibraryRemovalItem>()
+            val stateTracks = library.state.value.tracks
+            withContext(Dispatchers.IO) {
+                for (item in eligible) {
+                    val track = item.track
+                    when (item.kind) {
+                        LibraryRemovalKind.IMPORTED,
+                        LibraryRemovalKind.GHOST_IMPORTED -> {
+                            val outcome = library.deleteImportedAudioFile(track)
+                            if (outcome.removed) {
+                                cleaned += item
+                            } else {
+                                val reason =
+                                    outcome.reason.ifBlank {
+                                        LocalRemovalReason.AUDIO_DELETE_FAILED
+                                    }
+                                failed +=
+                                    LibraryRemoval.failure(
+                                        track,
+                                        reason,
+                                        LibraryRemoval.detail(reason),
+                                    )
+                            }
+                        }
+                        LibraryRemovalKind.LOCAL_COPY,
+                        LibraryRemovalKind.PROFILE -> {
+                            if (track.path.isBlank()) {
+                                cleaned += item
+                            } else {
+                                val removedIds =
+                                    cleaned.map { it.track.id }.toSet() + track.id
+                                val shared =
+                                    library.hasRetainedLocalAlias(track, removedIds) ||
+                                        sharesCanonicalCopyWithRetained(
+                                            track,
+                                            removedIds,
+                                            stateTracks,
+                                        )
+                                if (shared) {
+                                    cleaned += item
+                                } else {
+                                    val outcome =
+                                        listeningCache.removeLibraryCopyOutcome(
+                                            track,
+                                            excludeIds = removedIds,
+                                        )
+                                    if (outcome.removed) {
+                                        cleaned += item
+                                    } else {
+                                        val reason =
+                                            outcome.reason.ifBlank {
+                                                LocalRemovalReason.DELETE_FAILED
+                                            }
+                                        failed +=
+                                            LibraryRemoval.failure(
+                                                track,
+                                                reason,
+                                                LibraryRemoval.detail(reason),
+                                            )
+                                    }
+                                }
+                            }
+                        }
+                        LibraryRemovalKind.STREAM_ONLY -> cleaned += item
+                        LibraryRemovalKind.INVALID -> Unit
+                    }
+                }
+            }
+            var removed = emptyList<LibraryRemovalItem>()
+            if (cleaned.isNotEmpty()) {
+                try {
+                    library.removeLibraryBatch(cleaned.map { it.track }, reloadAfter = false)
+                    removed = cleaned
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    for (item in cleaned) {
+                        failed +=
+                            LibraryRemoval.failure(
+                                item.track,
+                                LocalRemovalReason.LIBRARY_DELETE_FAILED,
+                                "Library row could not be deleted",
+                            )
+                    }
+                }
+            }
+            if (removed.isNotEmpty()) {
+                removed.forEach { forgetTrackBinding(it.track.id) }
+                library.reload()
+            }
+            var importedDeleted = 0
+            var copiesRemoved = 0
+            var streamOnlyRemoved = 0
+            for (item in removed) {
+                when (item.kind) {
+                    LibraryRemovalKind.IMPORTED,
+                    LibraryRemovalKind.GHOST_IMPORTED -> importedDeleted++
+                    LibraryRemovalKind.LOCAL_COPY -> copiesRemoved++
+                    LibraryRemovalKind.STREAM_ONLY -> streamOnlyRemoved++
+                    LibraryRemovalKind.PROFILE,
+                    LibraryRemovalKind.INVALID -> Unit
+                }
+            }
+            LibraryRemovalSummary(
+                libraryRemoved = removed.size,
+                importedDeleted = importedDeleted,
+                copiesRemoved = copiesRemoved,
+                streamOnlyRemoved = streamOnlyRemoved,
+                telegramMessagesDeleted = telegramMessagesDeleted,
+                profileAudioRemoved = profileAudioRemoved,
+                failed = failed.toList(),
+                skipped = plan.skipped,
+                removedTrackIds = removed.map { it.track.id },
+            )
+        }
+
+    private fun sharesCanonicalCopyWithRetained(
+        track: Track,
+        excludeIds: Set<String>,
+        stateTracks: List<Track>,
+    ): Boolean {
+        if (track.path.isBlank()) return false
+        val canonical = TrackDeletion.canonicalPath(track.path) ?: track.path
+        return stateTracks.any { other ->
+            other.id !in excludeIds &&
+                other.id != track.id &&
+                other.path.isNotBlank() &&
+                (other.path == track.path ||
+                    (TrackDeletion.canonicalPath(other.path) ?: other.path) == canonical)
+        }
+    }
 
     suspend fun messageLink(track: Track): String {
         if (track.chatId > 0) {
@@ -2128,6 +2716,7 @@ class SpotygramApp(val platform: Platform) {
         loudnessJobJob = job
         var analyzed = 0
         var failed = 0
+        val analyzedTrackIds = ArrayList<String>()
         val analyzedAlbumIds = LinkedHashSet<String>()
         try {
             val (candidates, store) =
@@ -2185,6 +2774,7 @@ class SpotygramApp(val platform: Platform) {
                     ) {
                         LoudnessStatus.READY -> {
                             analyzed++
+                            analyzedTrackIds.add(track.id)
                             library.state.value.albumIdByTrack[track.id]?.let {
                                 analyzedAlbumIds.add(it)
                             }
@@ -2213,7 +2803,11 @@ class SpotygramApp(val platform: Platform) {
             // memoized target and refreshes the audible/next gain exactly once (the queue
             // defers while a crossfade is active).
             if (analyzed > 0 || albumChanged) {
-                withContext(Dispatchers.Main.immediate) { playback?.onGainDataChanged() }
+                val changedTrackId =
+                    analyzedTrackIds.singleOrNull().takeIf { it != null && !albumChanged }
+                withContext(Dispatchers.Main.immediate) {
+                    playback?.onGainDataChanged(changedTrackId)
+                }
             }
         } catch (e: CancellationException) {
             loudnessJob.value = LoudnessJobState.Idle
@@ -2408,7 +3002,10 @@ class SpotygramApp(val platform: Platform) {
                     false
                 }
             if (measured || albumChanged) {
-                withContext(Dispatchers.Main.immediate) { playback?.onGainDataChanged() }
+                val changedTrackId = if (measured && !albumChanged) trackId else null
+                withContext(Dispatchers.Main.immediate) {
+                    playback?.onGainDataChanged(changedTrackId)
+                }
             }
         }
         return measured

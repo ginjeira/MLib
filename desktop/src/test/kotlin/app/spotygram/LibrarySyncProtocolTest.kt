@@ -71,6 +71,8 @@ class LibrarySyncProtocolTest {
         id: String = "123:456",
         chat: Long = 123L,
         message: Long = 456L,
+        originChat: Long? = null,
+        originMessage: Long? = null,
     ) =
         JSONObject()
             .put("id", id)
@@ -91,6 +93,8 @@ class LibrarySyncProtocolTest {
                 if (art != null) it.put("art", art)
                 if (year != null) it.put("year", year)
                 if (genre != null) it.put("genre", genre)
+                if (originChat != null) it.put("origin_chat", originChat)
+                if (originMessage != null) it.put("origin_message", originMessage)
             }
 
     @Test
@@ -657,6 +661,175 @@ class LibrarySyncProtocolTest {
             assertEquals("Rock", kept.genre)
             assertEquals("USER", kept.yearSource)
             assertEquals("USER", kept.genreSource)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun descriptorRoundTripsTelegramOriginAndPeerMaterializesIt() = runBlocking {
+        val rootA = Files.createTempDirectory("mlib-origin-sync-a").toFile()
+        val rootB = Files.createTempDirectory("mlib-origin-sync-b").toFile()
+        val a = library(rootA)
+        val b = library(rootB)
+        try {
+            a.reload()
+            b.reload()
+            a.sync.bind(1L)
+            b.sync.bind(1L)
+            a.source(ChatChoice(1, "Destination"), true)
+            b.source(ChatChoice(1, "Destination"), true)
+            val originChat = -1_000_000_123_456L
+            val track =
+                Track(
+                    "1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Destination", 1,
+                    originChatId = originChat,
+                    originMessageId = 88L,
+                )
+            a.upsert(listOf(track))
+            a.reload()
+            val stored = a.state.value.tracks.single()
+            assertEquals(originChat, stored.originChatId)
+            assertEquals(88L, stored.originMessageId)
+            DesktopDatabase(File(rootA, "library.db")).use { db ->
+                val descriptor = checkNotNull(a.sync.descriptor(db, track.id))
+                assertEquals(originChat, descriptor.getLong("origin_chat"))
+                assertEquals(88L, descriptor.getLong("origin_message"))
+                a.sync.edit(db, mapOf("track/${track.id}" to descriptor))
+            }
+
+            b.sync.merge(a.sync.records())
+            b.reload()
+            val received = b.state.value.tracks.single()
+            assertEquals(originChat, received.originChatId)
+            assertEquals(88L, received.originMessageId)
+        } finally {
+            a.close()
+            b.close()
+            rootA.deleteRecursively()
+            rootB.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun oldPeerPacketsWithoutOriginDefaultToZeroAndDoNotEraseExistingOrigin() = runBlocking {
+        val root = Files.createTempDirectory("mlib-origin-sync-old").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            library.source(ChatChoice(123, "GinjMusic"), true)
+            val decoded =
+                LibrarySync.decode(
+                    JSONArray().put(row("track/123:456", 1, writerA, trackDescriptor()))
+                )
+            library.sync.merge(decoded)
+            library.reload()
+            val oldTrack = library.state.value.tracks.single { it.id == "123:456" }
+            assertEquals(0L, oldTrack.originChatId)
+            assertEquals(0L, oldTrack.originMessageId)
+
+            val originChat = -1_000_000_999_999L
+            val local = oldTrack.copy(originChatId = originChat, originMessageId = 321L)
+            library.upsert(listOf(local))
+            library.reload()
+            val clock = library.sync.records().maxOfOrNull { it.clock } ?: 0L
+            val oldPacket =
+                trackDescriptor(id = "123:456", chat = 123L, message = 456L)
+                    .put("origin_chat", 0L)
+                    .put("origin_message", 0L)
+            library.sync.merge(
+                listOf(
+                    LibrarySync.Record(
+                        "track/123:456",
+                        clock + 1,
+                        writerB,
+                        JSONObject().put("v", oldPacket).toString(),
+                    )
+                )
+            )
+            library.reload()
+            val kept = library.state.value.tracks.single { it.id == "123:456" }
+            assertEquals(originChat, kept.originChatId)
+            assertEquals(321L, kept.originMessageId)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun trackOriginValidationAcceptsOptionalDefaultsAndRejectsInvalidRange() {
+        val withOrigin =
+            JSONArray().put(
+                row(
+                    "track/123:456",
+                    1,
+                    writerA,
+                    trackDescriptor(originChat = -1_000_000_123L, originMessage = 9L),
+                )
+            )
+        assertEquals(1, LibrarySync.decode(withOrigin).size)
+        val zeroOrigin =
+            JSONArray().put(
+                row(
+                    "track/123:456",
+                    1,
+                    writerA,
+                    trackDescriptor(originChat = 0L, originMessage = 0L),
+                )
+            )
+        assertEquals(1, LibrarySync.decode(zeroOrigin).size)
+        val negativeMessage =
+            JSONArray().put(
+                row(
+                    "track/123:456",
+                    1,
+                    writerA,
+                    trackDescriptor(originChat = -1_000_000_123L, originMessage = -1L),
+                )
+            )
+        assertTrue(runCatching { LibrarySync.decode(negativeMessage) }.isFailure)
+        val badType =
+            JSONArray().put(
+                row(
+                    "track/123:456",
+                    1,
+                    writerA,
+                    trackDescriptor().put("origin_chat", "not-a-number"),
+                )
+            )
+        assertTrue(runCatching { LibrarySync.decode(badType) }.isFailure)
+    }
+
+    @Test
+    fun trackOriginSurvivesDatabaseRoundTripAndAdditiveUpsert() = runBlocking {
+        val root = Files.createTempDirectory("mlib-origin-db").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            library.source(ChatChoice(1, "Source"), true)
+            val original =
+                Track(
+                    "1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1,
+                    originChatId = -1_000_000_123_456L,
+                    originMessageId = 55L,
+                )
+            library.upsert(listOf(original))
+            library.reload()
+            assertEquals(original.originChatId, library.state.value.tracks.single().originChatId)
+            assertEquals(original.originMessageId, library.state.value.tracks.single().originMessageId)
+
+            // A legacy caller with default zero must not clear recorded provenance.
+            library.upsert(
+                listOf(
+                    Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1),
+                )
+            )
+            library.reload()
+            val kept = library.state.value.tracks.single()
+            assertEquals(original.originChatId, kept.originChatId)
+            assertEquals(original.originMessageId, kept.originMessageId)
         } finally {
             library.close()
             root.deleteRecursively()

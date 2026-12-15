@@ -272,7 +272,9 @@ fun SpotygramUI(
     var playlistCoverUrl by remember { mutableStateOf("") }
     var delete by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf(false) }
-    var deletingImportId by remember { mutableStateOf<String?>(null) }
+    var libraryRemovalTrack by remember { mutableStateOf<Track?>(null) }
+    var libraryRemovalTelegram by remember { mutableStateOf(true) }
+    var libraryRemoving by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val modalState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -310,6 +312,26 @@ fun SpotygramUI(
                     return@launch
                 }
             app.notices.tryEmit(localRemovalNotice(summary, single = true))
+        }
+    }
+    fun confirmLibraryRemoval() {
+        if (libraryRemoving) return
+        val track = libraryRemovalTrack ?: return
+        val deleteFromTelegram = libraryRemovalTelegram
+        libraryRemoving = true
+        app.scope.launch {
+            val summary =
+                try {
+                    app.removeLibraryTracks(listOf(track), deleteFromTelegram)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    app.notices.tryEmit(tr(R.string.action_failed))
+                    libraryRemoving = false
+                    return@launch
+                }
+            app.notices.tryEmit(libraryRemovalNotice(summary))
+            libraryRemoving = false
+            libraryRemovalTrack = null
         }
     }
     val pages = rememberSaveableStateHolder()
@@ -717,10 +739,14 @@ fun SpotygramUI(
                 onPlayAndContinueMood =
                     if (track.local || track.available) ({ playAndContinueMood(track) }) else null,
                 onDownload = { onDownload(listOf(track.id)) },
+                onRemoveFromLibrary = {
+                    sheet = ""
+                    libraryRemovalTelegram = true
+                    libraryRemovalTrack = track
+                },
                 onRemoveLocal = {
                     sheet = ""
-                    if (track.imported) deletingImportId = track.id
-                    else removeLocalTrack(track)
+                    removeLocalTrack(track)
                 },
                 onShare = { sheet = "share" },
                 onOpenTelegram = {
@@ -1683,8 +1709,11 @@ fun SpotygramUI(
                                                             }
                                                         }
                                                     },
-                                                    onRemoveLocalTracks = { tracks ->
-                                                        app.removeLocalTracks(tracks)
+                                                    onRemoveLibraryTracks = { tracks, deleteFromTelegram ->
+                                                        app.removeLibraryTracks(
+                                                            tracks,
+                                                            deleteFromTelegram,
+                                                        )
                                                     },
                                                     profile = profile,
                                                     profileFavorites = groupedFavorites,
@@ -2269,40 +2298,20 @@ fun SpotygramUI(
                         }
                     }
                 }
-                if (deletingImportId != null) {
-                    val pendingImport = library.byId[deletingImportId]
-                    if (pendingImport == null) {
-                        LaunchedEffect(deletingImportId) { deletingImportId = null }
-                    } else {
-                        GlassDialog(
-                            onDismissRequest = { deletingImportId = null },
-                            title = { Text(tr(R.string.delete_imported_track)) },
-                            text = {
-                                Text(
-                                    tr(R.string.delete_imported_track_help, pendingImport.title)
-                                )
-                            },
-                            confirmButton = {
-                                TextButton(
-                                    onClick = {
-                                        deletingImportId = null
-                                        removeLocalTrack(pendingImport)
-                                    },
-                                    colors =
-                                        ButtonDefaults.textButtonColors(
-                                            contentColor = MaterialTheme.colorScheme.error
-                                        ),
-                                ) {
-                                    Text(tr(R.string.delete))
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { deletingImportId = null }) {
-                                    Text(tr(R.string.cancel))
-                                }
-                            },
-                        )
-                    }
+                libraryRemovalTrack?.let { pending ->
+                    LibraryRemovalConfirmDialog(
+                        title = tr(R.string.library_removal_single_title),
+                        track = pending,
+                        deleteFromTelegram = libraryRemovalTelegram,
+                        onDeleteFromTelegramChange = {
+                            if (!libraryRemoving) libraryRemovalTelegram = it
+                        },
+                        loading = libraryRemoving,
+                        onDismiss = {
+                            if (!libraryRemoving) libraryRemovalTrack = null
+                        },
+                        onConfirm = { confirmLibraryRemoval() },
+                    )
                 }
                 if (rename)
                     GlassDialog(

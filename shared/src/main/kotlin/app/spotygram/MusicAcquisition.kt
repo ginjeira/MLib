@@ -153,7 +153,7 @@ internal data class AcquiredItem(
     val botMessageCursor: Long = 0,
 )
 
-private data class AudioCollection(
+internal data class AudioCollection(
     val messages: List<JSONObject>,
     val completionReason: AcquisitionCompletionReason,
     val botFinished: Boolean,
@@ -161,6 +161,13 @@ private data class AudioCollection(
 ) {
     val partial: Boolean
         get() = completionReason == AcquisitionCompletionReason.DEADLINE_PARTIAL
+}
+
+internal fun reusableAcquisitionTrack(track: Track): Boolean {
+    if (track.chatId <= 0L || track.profileUserId != 0L) return false
+    if (track.id != "${track.chatId}:${track.messageId}") return false
+    if (track.local && validAudioCopy(track.path, track.size)) return true
+    return track.available && track.messageId > 0L
 }
 
 /**
@@ -524,6 +531,30 @@ class MusicAcquisition(private val app: SpotygramApp) {
                         option, emptyList(), error = friendly(error), botFinished = false,
                         botChatId = session.botChatId, botMessageCursor = cursor,
                     )
+                }
+                if (item.tracks.isNotEmpty()) {
+                    fun enrichedCopy(existing: Track): Track {
+                        if (
+                            existing.originChatId != 0L ||
+                                existing.originMessageId != 0L
+                        )
+                            return existing
+                        return item.tracks.firstOrNull { candidate ->
+                            candidate.id == existing.id &&
+                                (candidate.originChatId != 0L ||
+                                    candidate.originMessageId != 0L)
+                        } ?: existing
+                    }
+                    for (i in batchTracks.indices) {
+                        batchTracks[i] = enrichedCopy(batchTracks[i])
+                    }
+                    for (i in completed.indices) {
+                        val previous = completed[i]
+                        val updated = previous.tracks.map(::enrichedCopy)
+                        if (updated != previous.tracks) {
+                            completed[i] = previous.copy(tracks = updated)
+                        }
+                    }
                 }
                 completed += item
                 batchTracks += item.tracks
@@ -1423,15 +1454,6 @@ class MusicAcquisition(private val app: SpotygramApp) {
         val botChatId = session.botChatId
         // Do not skip an entire collection because its first track already exists.
         // Partial retries must still fetch missing tracks and release the bot turn.
-        // ACQ-02: destination-only is the default. A duplicate that exists only
-        // in another source is therefore not reused; it is forwarded into the
-        // destination as a copy. Cross-source reuse remains an explicit opt-out.
-        val allowedDedupChats =
-            MusicAcquisitionRules.dedupChats(
-                destinationOnly = dedupDestinationOnly,
-                destinationChatId = destinationChatId,
-                sourceIds = app.library.state.value.sources.map { it.id },
-            )
         val latestBeforeSelection = latestMessageId(botChatId)
         val searchMessage = request(
             json("getMessage", "chat_id" to botChatId, "message_id" to session.resultMessageId)
@@ -1455,6 +1477,27 @@ class MusicAcquisition(private val app: SpotygramApp) {
             expectedCount = expectedCount,
             contentType = session.search.contentType,
         )
+        return deliverCollectedAudio(
+            session = session,
+            option = option,
+            collection = collection,
+            destinationChatId = destinationChatId,
+            destinationTitle = destinationTitle,
+            batchTracks = batchTracks,
+            dedupDestinationOnly = dedupDestinationOnly,
+        )
+    }
+
+    internal suspend fun deliverCollectedAudio(
+        session: SearchSession,
+        option: AcquisitionOption,
+        collection: AudioCollection,
+        destinationChatId: Long,
+        destinationTitle: String,
+        batchTracks: List<Track>,
+        dedupDestinationOnly: Boolean,
+    ): AcquiredItem {
+        val botChatId = session.botChatId
         val audioMessages = collection.messages
         if (audioMessages.isEmpty()) {
             return AcquiredItem(
@@ -1471,7 +1514,16 @@ class MusicAcquisition(private val app: SpotygramApp) {
                 botMessageCursor = collection.lastObservedMessageId,
             )
         }
+        val allowedDedupChats =
+            MusicAcquisitionRules.dedupChats(
+                destinationOnly = dedupDestinationOnly,
+                destinationChatId = destinationChatId,
+                sourceIds = app.library.state.value.sources.map { it.id },
+            )
         val partialWarning = if (collection.partial || !collection.botFinished) {
+            val expectedCount = AcquisitionCompletionRules.expectedTrackCount(
+                option.title, session.search.contentType,
+            )
             if (expectedCount > 0) {
                 if (collection.botFinished) {
                     tr(R.string.acq_partial_result, audioMessages.size, expectedCount)
@@ -1483,65 +1535,120 @@ class MusicAcquisition(private val app: SpotygramApp) {
             }
         } else ""
         val deliveryErrors = mutableListOf<String>()
-
-        val importedTracks = mutableListOf<Track>()
-        val reusedTracks = mutableListOf<Track>()
+        val orderedTracks = mutableListOf<Track>()
         val importedIds = mutableSetOf<String>()
 
         // Deduplicate each received recording independently. This is essential
         // when a partial collection is resumed: existing tracks stay reused,
         // while newly arrived tracks are still forwarded to the target.
-        // Never reuse a track whose Telegram message is known to be gone: doing so
-        // would put an already-deleted record back into a new playlist.
+        // Never reuse a track whose Telegram message is known to be gone, or a
+        // stale/pending temporary row: doing so would put an unresolvable record
+        // back into a new playlist. A single ordered accumulator preserves the
+        // bot's track order even when newly forwarded and reused tracks mix.
         for ((position, sourceMessage) in audioMessages.withIndex()) {
             checkAcquisitionNotCancelled()
             state.value = state.value.copy(
                 progress = tr(R.string.acq_forwarding, position + 1, audioMessages.size),
             )
             try {
+                // Resolve origin before forwarding so the destination copy records where the
+                // music originally lived, separate from the destination chat:message.
+                val sourceOrigin = resolveSourceOrigin(sourceMessage, botChatId)
                 val candidate = parseAcquiredTrack(sourceMessage, destinationTitle)
                 if (candidate == null) {
                     deliveryErrors += tr(R.string.acq_message_parse)
                     continue
                 }
-                val existingTrack = app.library.state.value.tracks.firstOrNull { track ->
-                    track.chatId in allowedDedupChats &&
-                        (track.available || track.local) &&
-                        MusicAcquisitionRules.areTracksDuplicate(
-                            candidate.title, candidate.artist, track.title, track.artist,
+                val libraryState = app.library.state.value
+                val collectionMembers =
+                    (libraryState.playlists.flatMap { it.tracks } +
+                            libraryState.albums.flatMap { it.tracks })
+                        .toSet()
+                val existingTrack =
+                    libraryState.tracks
+                        .asSequence()
+                        .filter { track ->
+                            track.chatId in allowedDedupChats &&
+                                reusableAcquisitionTrack(track) &&
+                                MusicAcquisitionRules.areTracksDuplicate(
+                                    candidate.title, candidate.artist, track.title, track.artist,
+                                )
+                        }
+                        .sortedWith(
+                            compareByDescending<Track> {
+                                it.local && validAudioCopy(it.path, it.size)
+                            }
+                                .thenByDescending { it.id !in collectionMembers }
+                                .thenByDescending { it.available && it.messageId > 0L }
+                                .thenByDescending { it.date }
+                                .thenByDescending { it.messageId }
+                                .thenBy { it.id }
                         )
-                }
-                val batchDuplicate = (batchTracks + importedTracks + reusedTracks).firstOrNull { track ->
-                    MusicAcquisitionRules.areTracksDuplicate(
-                        candidate.title, candidate.artist, track.title, track.artist,
-                    )
-                }
+                        .firstOrNull()
+                val batchDuplicates =
+                    (batchTracks + orderedTracks).filter { track ->
+                        reusableAcquisitionTrack(track) &&
+                            MusicAcquisitionRules.areTracksDuplicate(
+                                candidate.title, candidate.artist, track.title, track.artist,
+                            )
+                    }
+                val batchDuplicate =
+                    batchDuplicates.firstOrNull {
+                        it.originChatId != 0L || it.originMessageId != 0L
+                    } ?: batchDuplicates.firstOrNull()
                 val duplicate = existingTrack ?: batchDuplicate
                 if (duplicate != null) {
-                    reusedTracks += duplicate
+                    // Preserve an existing origin; only fill an unset (legacy) origin.
+                    val enriched = duplicate.withOrigin(sourceOrigin)
+                    if (enriched != duplicate) {
+                        if (existingTrack != null) app.library.upsert(listOf(enriched))
+                        val batchIndex = batchTracks.indexOfFirst { it.id == enriched.id }
+                        if (batchIndex >= 0) {
+                            (batchTracks as? MutableList<Track>)?.set(batchIndex, enriched)
+                        }
+                    }
+                    val index = orderedTracks.indexOfFirst { it.id == enriched.id }
+                    if (index >= 0) {
+                        val current = orderedTracks[index]
+                        if (
+                            enriched.originChatId != 0L ||
+                                enriched.originMessageId != 0L ||
+                                (current.originChatId == 0L && current.originMessageId == 0L)
+                        ) {
+                            orderedTracks[index] = enriched
+                        }
+                    } else {
+                        orderedTracks += enriched
+                    }
                     continue
                 }
-                val forwarded = request(
-                    json(
-                        "forwardMessages",
-                        "chat_id" to destinationChatId,
-                        "topic_id" to JSONObject.NULL,
-                        "from_chat_id" to botChatId,
-                        "message_ids" to JSONArray().put(sourceMessage.getLong("id")),
-                        "options" to JSONObject.NULL,
-                        "send_copy" to false,
-                        "remove_caption" to false,
-                    ),
-                    timeout = 120_000,
-                )
-                val messages = forwarded.optJSONArray("messages") ?: JSONArray()
-                val destinationMessage = messages.optJSONObject(0)
-                val track = destinationMessage?.let { parseAcquiredTrack(it, destinationTitle) }
-                if (track == null) {
+                val confirmed =
+                    withFloodWaitRetry {
+                        app.telegram.forwardMessagesConfirmed(
+                            chatId = destinationChatId,
+                            fromChatId = botChatId,
+                            messageIds = listOf(sourceMessage.getLong("id")),
+                            timeoutMs = 120_000,
+                        )
+                    }
+                val destinationMessage = confirmed.firstOrNull()
+                val parsedDestination =
+                    destinationMessage?.let { parseAcquiredTrack(it, destinationTitle) }
+                if (
+                    parsedDestination == null ||
+                        parsedDestination.chatId != destinationChatId ||
+                        parsedDestination.messageId <= 0L
+                ) {
                     deliveryErrors += tr(R.string.acq_delivery_unconfirmed)
                     continue
                 }
-                importedTracks += track
+                // Source origin wins; only when the bot source had none inspect the confirmed
+                // destination message. Bot/protected origins are filtered by resolveSourceOrigin.
+                val destinationOrigin =
+                    sourceOrigin
+                        ?: destinationMessage?.let { resolveSourceOrigin(it, botChatId) }
+                val track = parsedDestination.withOrigin(destinationOrigin)
+                orderedTracks += track
                 importedIds += track.id
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
@@ -1549,7 +1656,7 @@ class MusicAcquisition(private val app: SpotygramApp) {
             }
         }
 
-        val tracks = (importedTracks + reusedTracks).distinctBy { it.id }
+        val tracks = orderedTracks.distinctBy { it.id }
         if (tracks.isEmpty()) {
             error(tr(R.string.acq_new_delivery_unconfirmed))
         }
@@ -1562,13 +1669,41 @@ class MusicAcquisition(private val app: SpotygramApp) {
             tracks = tracks,
             importedIds = importedIds,
             error = resultWarnings,
-            skippedDuplicate = importedTracks.isEmpty() && reusedTracks.isNotEmpty(),
+            skippedDuplicate = importedIds.isEmpty(),
             partial = collection.partial || !collection.botFinished ||
                 (tracks.isNotEmpty() && deliveryErrors.isNotEmpty()),
             botFinished = collection.botFinished,
             botChatId = botChatId,
             botMessageCursor = collection.lastObservedMessageId,
         )
+    }
+
+    private suspend fun resolveSourceOrigin(
+        message: JSONObject,
+        botChatId: Long,
+    ): TelegramOriginLink? {
+        val link = extractTelegramOrigin(message, botChatId) ?: return null
+        val resolved =
+            try {
+                app.telegram.resolveOriginLink(
+                    link,
+                    botChatId = botChatId,
+                    timeoutMs = 4_000,
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                null
+            }
+        return resolved?.takeIf {
+            it.chatId != 0L && it.chatId != botChatId && it.messageId > 0L
+        }
+    }
+
+    private fun Track.withOrigin(origin: TelegramOriginLink?): Track {
+        if (origin == null || origin.chatId == 0L || origin.messageId <= 0L) return this
+        if (originChatId != 0L || originMessageId != 0L) return this
+        return copy(originChatId = origin.chatId, originMessageId = origin.messageId)
     }
 
     /**
@@ -1708,6 +1843,7 @@ class MusicAcquisition(private val app: SpotygramApp) {
     }
     private suspend fun resolveBot(): JSONObject {
         val bot = request(json("searchPublicChat", "username" to "MusicsHuntersbot"))
+        app.prefs.edit().putLong(MUSIC_BOT_CHAT_ID_KEY, bot.getLong("id")).apply()
         val account = request(json("getMe"))
         val startedKey = "music_bot_started_${account.getLong("id")}"
         if (!app.prefs.getBoolean(startedKey, false)) {
@@ -1724,6 +1860,7 @@ class MusicAcquisition(private val app: SpotygramApp) {
      */
     suspend fun activateBot(): Boolean = botLane.withLock {
         val bot = request(json("searchPublicChat", "username" to "MusicsHuntersbot"))
+        app.prefs.edit().putLong(MUSIC_BOT_CHAT_ID_KEY, bot.getLong("id")).apply()
         val account = request(json("getMe"))
         val startedKey = "music_bot_started_${account.getLong("id")}"
         if (app.prefs.getBoolean(startedKey, false)) return@withLock false

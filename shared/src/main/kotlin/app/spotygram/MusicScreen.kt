@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -99,8 +100,10 @@ fun MusicScreen(
     onProfileSelected: (Boolean) -> Unit = {},
     onProfileTelegram: () -> Unit = {},
     onChooseSource: () -> Unit = {},
-    onRemoveLocalTracks: suspend (List<Track>) -> LocalRemovalSummary = {
-        LocalRemovalSummary.EMPTY
+    onRemoveLibraryTracks: suspend (List<Track>, Boolean) -> LibraryRemovalSummary = {
+        _,
+        _ ->
+        LibraryRemovalSummary.EMPTY
     },
 ) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -175,9 +178,10 @@ fun MusicScreen(
     val compactPlaylist =
         playlist != null && (configuration.screenWidthDp < 400 || configuration.fontScale > 1.2f)
     var removeSelected by remember { mutableStateOf(false) }
-    var removeLocalSelected by remember { mutableStateOf(false) }
-    var removeLocalTargets by remember { mutableStateOf<List<Track>>(emptyList()) }
-    var removingLocal by remember { mutableStateOf(false) }
+    var removeLibrarySelected by remember { mutableStateOf(false) }
+    var removeLibraryTargets by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var removeLibraryTelegram by remember { mutableStateOf(true) }
+    var removingLibrary by remember { mutableStateOf(false) }
     var removeProfile by remember { mutableStateOf(false) }
     var sourceTitleOverflow by remember(source?.key) { mutableStateOf(false) }
     var showSourceTitle by remember(source?.key) { mutableStateOf(false) }
@@ -224,58 +228,65 @@ fun MusicScreen(
         remember(selected, library.tracks) {
             selected.mapNotNull { library.byId[it] }.distinctBy { it.id }
         }
-    val removeLocalImportedCount = selectedTracks.count { it.imported }
-    val removeLocalCopyCount = selectedTracks.count { !it.imported && it.local }
-    val canRemoveLocal = removeLocalImportedCount + removeLocalCopyCount > 0
-    fun openRemoveLocalDialog() {
-        if (selectedTracks.isEmpty() || !canRemoveLocal) return
-        removeLocalTargets = selectedTracks
-        removeLocalSelected = true
+    fun openRemoveLibraryDialog() {
+        if (selectedTracks.isEmpty() || removingLibrary) return
+        removeLibraryTargets = selectedTracks
+        removeLibraryTelegram = true
+        removeLibrarySelected = true
     }
-    fun dismissRemoveLocalDialog() {
-        if (removingLocal) return
-        removeLocalSelected = false
-        removeLocalTargets = emptyList()
+    fun dismissRemoveLibraryDialog() {
+        if (removingLibrary) return
+        removeLibrarySelected = false
+        removeLibraryTargets = emptyList()
     }
-    fun confirmRemoveLocal() {
-        if (removingLocal) return
-        val request = removeLocalTargets.ifEmpty { selectedTracks }
+    fun confirmRemoveLibrary() {
+        if (removingLibrary) return
+        val request = removeLibraryTargets.ifEmpty { selectedTracks }
         if (request.isEmpty()) {
-            removeLocalSelected = false
+            removeLibrarySelected = false
+            removeLibraryTargets = emptyList()
             return
         }
-        removingLocal = true
+        val deleteFromTelegram = removeLibraryTelegram
+        val selectionAtStart = ArrayList(selected)
+        removingLibrary = true
         scope.launch {
             val summary =
                 try {
-                    withContext(Dispatchers.IO) { onRemoveLocalTracks(request) }
+                    withContext(Dispatchers.IO) {
+                        onRemoveLibraryTracks(request, deleteFromTelegram)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    removingLocal = false
+                    removingLibrary = false
                     app.notices.tryEmit(tr(R.string.action_failed))
                     return@launch
                 }
-            val failedIds = summary.failed.flatMap { it.trackIds }.toSet()
-            val skippedIds = summary.skipped.flatMap { it.trackIds }.toSet()
-            val succeededIds =
-                request
-                    .mapNotNull { track ->
-                        track.id.takeIf { it !in failedIds && it !in skippedIds }
-                    }
-                    .toSet()
-            val remaining = selected.filterNot { it in succeededIds }
+            val successIds = summary.successIds.toSet()
+            val successKeys =
+                buildSet {
+                    request.filter { it.id in successIds }.forEach { add(selectionKey(it.id)) }
+                    selectionAtStart.filter { it in successIds }.forEach { add(selectionKey(it)) }
+                }
+            val remaining =
+                selected.filterNot { id -> id in successIds || selectionKey(id) in successKeys }
             if (remaining.isEmpty()) clearSelection() else selected = ArrayList(remaining)
-            removingLocal = false
-            removeLocalSelected = false
-            removeLocalTargets = emptyList()
-            app.notices.tryEmit(localRemovalNotice(summary))
+            removingLibrary = false
+            removeLibrarySelected = false
+            removeLibraryTargets = emptyList()
+            app.notices.tryEmit(libraryRemovalNotice(summary))
         }
     }
-    LaunchedEffect(removeLocalSelected, selected.isEmpty(), removingLocal) {
-        if (removeLocalSelected && selected.isEmpty() && !removingLocal) {
-            removeLocalSelected = false
-            removeLocalTargets = emptyList()
+    LaunchedEffect(removeLibrarySelected, selected.isEmpty(), removingLibrary) {
+        if (
+            removeLibrarySelected &&
+                removeLibraryTargets.isEmpty() &&
+                selected.isEmpty() &&
+                !removingLibrary
+        ) {
+            removeLibrarySelected = false
+            removeLibraryTargets = emptyList()
         }
     }
     val view by
@@ -525,20 +536,26 @@ fun MusicScreen(
                     if (playlist != null)
                         IconButton(
                             onClick = { removeSelected = true },
-                            enabled = selected.isNotEmpty(),
+                            enabled = selected.isNotEmpty() && !removingLibrary,
                         ) {
                             Icon(
                                 Icons.Rounded.PlaylistRemove,
                                 tr(R.string.remove_selected_playlist),
                             )
                         }
-                    else
-                        IconButton(
-                            onClick = { openRemoveLocalDialog() },
-                            enabled = canRemoveLocal,
-                        ) {
-                            Icon(Icons.Rounded.DeleteOutline, tr(R.string.delete_selected))
-                        }
+                    IconButton(
+                        onClick = { openRemoveLibraryDialog() },
+                        enabled = selectedTracks.isNotEmpty() && !removingLibrary,
+                        modifier =
+                            Modifier.size(48.dp).semantics {
+                                contentDescription =
+                                    tr(R.string.library_removal_selected_action)
+                            },
+                    ) {
+                        if (removingLibrary)
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Rounded.DeleteForever, null)
+                    }
                 }
             } else {
                 if (!favorites && playlist == null && profile == null)
@@ -789,58 +806,20 @@ fun MusicScreen(
                 TextButton(onClick = { removeSelected = false }) { Text(tr(R.string.cancel)) }
             },
         )
-    if (removeLocalSelected) {
-        val importedCount = removeLocalTargets.count { it.imported }
-        val copyCount = removeLocalTargets.count { !it.imported && it.local }
-        val skippedCount = removeLocalTargets.count { !it.imported && !it.local }
-        GlassDialog(
-            onDismissRequest = { dismissRemoveLocalDialog() },
-            title = { Text(tr(R.string.delete_selected_title)) },
-            text = {
-                Column(
-                    Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(tr(R.string.delete_selected_help))
-                    if (importedCount > 0)
-                        Text(tr(R.string.delete_selected_imported, importedCount))
-                    if (copyCount > 0)
-                        Text(tr(R.string.delete_selected_copies, copyCount))
-                    if (skippedCount > 0)
-                        Text(tr(R.string.delete_selected_skipped, skippedCount))
-                    if (removingLocal)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text(tr(R.string.delete_selected_progress))
-                        }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { confirmRemoveLocal() },
-                    enabled = !removingLocal,
-                    colors =
-                        ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error
-                        ),
-                ) {
-                    if (removingLocal) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(tr(R.string.delete))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { dismissRemoveLocalDialog() },
-                    enabled = !removingLocal,
-                ) {
-                    Text(tr(R.string.cancel))
-                }
-            },
-        )
+    if (removeLibrarySelected) {
+        val targets = removeLibraryTargets.ifEmpty { selectedTracks }
+        if (targets.isNotEmpty() || removingLibrary)
+            LibraryRemovalConfirmDialog(
+                title = tr(R.string.library_removal_multi_title),
+                tracks = targets,
+                deleteFromTelegram = removeLibraryTelegram,
+                onDeleteFromTelegramChange = {
+                    if (!removingLibrary) removeLibraryTelegram = it
+                },
+                loading = removingLibrary,
+                onDismiss = { dismissRemoveLibraryDialog() },
+                onConfirm = { confirmRemoveLibrary() },
+            )
     }
 }
 

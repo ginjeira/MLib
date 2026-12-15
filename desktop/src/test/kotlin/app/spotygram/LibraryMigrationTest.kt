@@ -764,7 +764,7 @@ class LibraryMigrationTest {
                     it.moveToFirst()
                     it.getInt(0)
                 }
-            assertEquals(23, version)
+            assertEquals(24, version)
             val tables =
                 db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
                     buildList {
@@ -841,7 +841,7 @@ class LibraryMigrationTest {
                     it.moveToFirst()
                     it.getInt(0)
                 }
-            assertEquals(23, version)
+            assertEquals(24, version)
         }
 
         val repaired = library(root)
@@ -960,7 +960,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(23, version)
+                assertEquals(24, version)
                 val columns =
                     db.rawQuery("PRAGMA table_info(crossfade_envelopes)", null).use { c ->
                         buildList { while (c.moveToNext()) add(c.getString(1)) }
@@ -1050,7 +1050,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(23, version)
+                assertEquals(24, version)
                 db.execSQL("DROP INDEX IF EXISTS crossfade_envelopes_version")
                 db.execSQL("DROP INDEX IF EXISTS crossfade_envelopes_file_key")
                 db.execSQL("ALTER TABLE crossfade_envelopes DROP COLUMN tail_fade_ms")
@@ -1199,7 +1199,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(23, version)
+                assertEquals(24, version)
                 val tables =
                     db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
                         buildList { while (c.moveToNext()) add(c.getString(0)) }
@@ -1293,7 +1293,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(23, version)
+                assertEquals(24, version)
                 db.execSQL("DROP INDEX IF EXISTS automation_rules_position")
                 db.execSQL("ALTER TABLE automation_rules DROP COLUMN preset")
                 db.execSQL("ALTER TABLE automation_rules DROP COLUMN updated_at")
@@ -1459,7 +1459,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(23, version)
+                assertEquals(24, version)
                 val tables =
                     db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
                         buildList { while (c.moveToNext()) add(c.getString(0)) }
@@ -1557,7 +1557,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(23, version)
+                assertEquals(24, version)
                 db.execSQL("DROP INDEX IF EXISTS mix_analyses_version")
                 db.execSQL("DROP INDEX IF EXISTS mix_analyses_file_key")
                 db.execSQL("ALTER TABLE mix_analyses DROP COLUMN energy")
@@ -1761,7 +1761,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(23, version)
+                assertEquals(24, version)
                 val columns =
                     db.rawQuery("PRAGMA table_info(playlists)", null).use { c ->
                         buildMap {
@@ -1843,7 +1843,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(23, version)
+                assertEquals(24, version)
             }
             // Opening again is idempotent and preserves the repaired value.
             val reopened = library(root)
@@ -2079,6 +2079,98 @@ class LibraryMigrationTest {
         )
         val state = LibraryState(tracks = listOf(loaded), albums = listOf(present, missing))
         assertEquals(listOf("present"), state.visibleAlbums.map { it.id })
+    }
+
+    @Test
+    fun upgradingSchemaTwentyThreeAddsTrackOriginColumnsAndRepairsOnOpen() = runBlocking {
+        val root = Files.createTempDirectory("mlib-origin-schema-twenty-three").toFile()
+        val trackId = "1:10"
+        try {
+            val initial = library(root)
+            try {
+                initial.reload()
+                initial.source(ChatChoice(1, "Source"), true)
+                initial.upsert(
+                    listOf(
+                        Track(trackId, 1, 10, 100, "Kept", "Artist", 180, 1_000, "Source", 1),
+                    ),
+                )
+            } finally {
+                initial.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL("ALTER TABLE tracks DROP COLUMN origin_chat")
+                db.execSQL("ALTER TABLE tracks DROP COLUMN origin_message")
+                db.execSQL("PRAGMA user_version=23")
+            }
+
+            val upgraded = library(root)
+            try {
+                upgraded.reload()
+                val existing = upgraded.state.value.tracks.single()
+                assertEquals(0L, existing.originChatId)
+                assertEquals(0L, existing.originMessageId)
+                upgraded.upsert(
+                    listOf(
+                        existing.copy(
+                            originChatId = -1_000_000_123_456L,
+                            originMessageId = 77L,
+                        ),
+                    ),
+                )
+                upgraded.reload()
+                val stored = upgraded.state.value.tracks.single()
+                assertEquals(-1_000_000_123_456L, stored.originChatId)
+                assertEquals(77L, stored.originMessageId)
+            } finally {
+                upgraded.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val version =
+                    db.rawQuery("PRAGMA user_version", null).use {
+                        it.moveToFirst()
+                        it.getInt(0)
+                    }
+                assertEquals(24, version)
+                val columns =
+                    db.rawQuery("PRAGMA table_info(tracks)", null).use { c ->
+                        buildMap {
+                            while (c.moveToNext()) {
+                                put(
+                                    c.getString(1),
+                                    Triple(c.getInt(3) == 1, c.getString(4), c.getString(2)),
+                                )
+                            }
+                        }
+                    }
+                val originChat = columns.getValue("origin_chat")
+                val originMessage = columns.getValue("origin_message")
+                assertFalse(originChat.first)
+                assertFalse(originMessage.first)
+                assertEquals("0", originChat.second)
+                assertEquals("0", originMessage.second)
+                assertEquals("INTEGER", originChat.third.uppercase())
+                assertEquals("INTEGER", originMessage.third.uppercase())
+            }
+
+            // A database stamped 24 but missing the columns is repaired on open.
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL("ALTER TABLE tracks DROP COLUMN origin_chat")
+                db.execSQL("ALTER TABLE tracks DROP COLUMN origin_message")
+                db.execSQL("PRAGMA user_version=24")
+            }
+            val repaired = library(root)
+            try {
+                repaired.reload()
+                assertEquals(trackId, repaired.state.value.tracks.single().id)
+                assertEquals(0L, repaired.state.value.tracks.single().originChatId)
+                assertEquals(0L, repaired.state.value.tracks.single().originMessageId)
+            } finally {
+                repaired.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }
 

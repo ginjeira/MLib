@@ -129,6 +129,35 @@ class Profiles(private val app: SpotygramApp) {
         cached(profile.id) ?: profile
     }
 
+    /**
+     * Resolves the signed-in user id at execution time for own-vs-foreign profile removal.
+     * Falls back to the cached/persisted id only when the live request is unavailable.
+     */
+    suspend fun resolveCurrentUserId(): Long {
+        val cachedId =
+            selfId.value.takeIf { it != 0L }
+                ?: app.prefs.getLong("profile_self", 0L)
+        if (cachedId != 0L) return cachedId
+        if (
+            telegram.auth.value.type != "authorizationStateReady" ||
+                !telegramOnline(telegram.connection.value)
+        )
+            return 0L
+        val live =
+            try {
+                telegram.request(json("getMe")).optLong("id", 0L)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                0L
+            }
+        if (live != 0L) {
+            selfId.value = live
+            app.prefs.edit().putLong("profile_self", live).apply()
+        }
+        return live
+    }
+
     suspend fun open(profile: UserProfile) = active {
         app.awaitLibrary()
         library.profileIdentity(profile, opened = true)
@@ -204,6 +233,13 @@ class Profiles(private val app: SpotygramApp) {
                         offset += audios.length()
                     } while (offset < total)
                     check(tracks.size == expectedCount) { tr(R.string.profile_incomplete) }
+                    val tombstoned = library.tombstonedTrackIds(tracks.keys)
+                    if (tombstoned.isNotEmpty()) {
+                        tombstoned.forEach { removed ->
+                            tracks.remove(removed)
+                            app.forgetTrackBinding(removed)
+                        }
+                    }
                     library.profileAudios(id, tracks.values.toList())
                     val savedQueue =
                         runCatching {
@@ -378,6 +414,90 @@ class Profiles(private val app: SpotygramApp) {
                 uploadingAudio.value = false
             }
         }
+    }
+
+    private fun isProfileAudioAbsent(error: Throwable): Boolean {
+        if (TelegramDeletionRules.classifyError(error) == TelegramDeleteOutcome.ALREADY_GONE)
+            return true
+        val message = error.message.orEmpty()
+        if (message == tr(R.string.profile_audio_unavailable)) return true
+        val text = message.lowercase()
+        return (text.contains("profile_audio") || text.contains("profile audio")) &&
+            (text.contains("not_found") || text.contains("not found") || text.contains("missing")) ||
+            text.contains("audio not found") ||
+            text.contains("audio_not_found")
+    }
+
+    /**
+     * Safe foundation for G2C: removes one audio from the signed-in user's own Telegram
+     * profile. Never touches chat messages (including the MCat bot chat) or library rows.
+     * Foreign/unowned profile tracks are rejected; already-absent audio is success.
+     */
+    suspend fun removeOwnProfileAudioFromLibrary(track: Track): TelegramDeleteOutcome =
+        active<TelegramDeleteOutcome> finish@{
+        app.awaitLibrary()
+        if (track.profileUserId == 0L) return@finish TelegramDeleteOutcome.FAILED_PERMISSION
+        if (telegram.auth.value.type != "authorizationStateReady") {
+            return@finish TelegramDeleteOutcome.FAILED_OFFLINE
+        }
+        if (!telegramOnline(telegram.connection.value)) {
+            return@finish TelegramDeleteOutcome.FAILED_OFFLINE
+        }
+        val currentId =
+            try {
+                telegram.request(json("getMe")).optLong("id", 0L)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                return@finish TelegramDeletionRules.classifyError(e)
+            }
+        if (currentId == 0L) return@finish TelegramDeleteOutcome.FAILED_OTHER
+        selfId.value = currentId
+        app.prefs.edit().putLong("profile_self", currentId).apply()
+        if (currentId != track.profileUserId) {
+            return@finish TelegramDeleteOutcome.FAILED_PERMISSION
+        }
+        val current = app.track(track.id) ?: track
+        if (current.profileUserId != currentId) {
+            return@finish TelegramDeleteOutcome.FAILED_PERMISSION
+        }
+        val fileId =
+            try {
+                audioFile(current)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (isProfileAudioAbsent(e)) return@finish TelegramDeleteOutcome.ALREADY_GONE
+                return@finish TelegramDeletionRules.classifyError(e)
+            }
+        if (fileId == 0) return@finish TelegramDeleteOutcome.ALREADY_GONE
+        try {
+            telegram.request(json("removeProfileAudio", "file_id" to fileId))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val outcome = TelegramDeletionRules.classifyError(e)
+            return@finish if (
+                isProfileAudioAbsent(e) || outcome == TelegramDeleteOutcome.ALREADY_GONE
+            ) {
+                TelegramDeleteOutcome.ALREADY_GONE
+            } else {
+                outcome
+            }
+        }
+        audioRevision.update { it + 1 }
+        editedProfileRefresh?.cancel()
+        editedProfileRefresh =
+            app.scope.launch {
+                try {
+                    val own = if (selfId.value == 0L) currentUser().id else selfId.value
+                    if (cached(own)?.let { it.loadedAt != 0L || it.selected } == true)
+                        load(own, force = true)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                }
+            }
+        TelegramDeleteOutcome.DELETED
     }
 
     suspend fun search(query: String, server: Boolean): List<UserProfile> {

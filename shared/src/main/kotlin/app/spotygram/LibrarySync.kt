@@ -127,6 +127,20 @@ class LibrarySync(
                 if (has("genre_source"))
                     put("genre_source", optString("genre_source").take(MAX_SOURCE))
                 if (has("genre_locked")) put("genre_locked", optBoolean("genre_locked"))
+                if (has("origin_chat"))
+                    put(
+                        "origin_chat",
+                        optLong("origin_chat")
+                            .coerceIn(
+                                -9_007_199_254_740_991L,
+                                9_007_199_254_740_991L,
+                            ),
+                    )
+                if (has("origin_message"))
+                    put(
+                        "origin_message",
+                        optLong("origin_message").coerceIn(0L, 9_007_199_254_740_991L),
+                    )
             }
 
         private fun sanitizeAlbumMetadata(value: JSONObject): JSONObject =
@@ -280,6 +294,17 @@ class LibrarySync(
                         require(value.optString("genre_source").length <= MAX_SOURCE)
                     if (value.has("year_locked")) require(value.opt("year_locked") is Boolean)
                     if (value.has("genre_locked")) require(value.opt("genre_locked") is Boolean)
+                    if (value.has("origin_chat")) {
+                        require(value.opt("origin_chat") is Number)
+                        require(
+                            value.optLong("origin_chat") in
+                                -9_007_199_254_740_991L..9_007_199_254_740_991L
+                        )
+                    }
+                    if (value.has("origin_message")) {
+                        require(value.opt("origin_message") is Number)
+                        require(value.optLong("origin_message") in 0..9_007_199_254_740_991L)
+                    }
                 }
                 "favorite" ->
                     require(parts.size == 2 && trackId.matches(parts[1]) && value is Boolean)
@@ -630,7 +655,7 @@ class LibrarySync(
 
     fun descriptor(db: SqlDatabase, id: String): JSONObject? =
         db.rawQuery(
-                "SELECT id,chat,message,title,artist,duration,size,source,date,document,file_key,remote_id,profile_user,COALESCE((SELECT username FROM profiles WHERE profiles.id=tracks.profile_user),''),art,year,genre,year_source,year_locked,genre_source,genre_locked FROM tracks WHERE id=?",
+                "SELECT id,chat,message,title,artist,duration,size,source,date,document,file_key,remote_id,profile_user,COALESCE((SELECT username FROM profiles WHERE profiles.id=tracks.profile_user),''),art,year,genre,year_source,year_locked,genre_source,genre_locked,origin_chat,origin_message FROM tracks WHERE id=?",
                 arrayOf(id),
             )
             .use { c ->
@@ -660,10 +685,12 @@ class LibrarySync(
             .put("year_locked", c.getInt(18) == 1)
             .put("genre_source", c.getString(19).take(MAX_SOURCE))
             .put("genre_locked", c.getInt(20) == 1)
+            .put("origin_chat", c.getLong(21))
+            .put("origin_message", c.getLong(22))
 
     fun references(db: SqlDatabase, ids: Collection<String>, values: MutableMap<String, Any?>) {
         for (chunk in ids.distinct().chunked(400)) db.rawQuery(
-                "SELECT id,chat,message,title,artist,duration,size,source,date,document,file_key,remote_id,profile_user,COALESCE((SELECT username FROM profiles WHERE profiles.id=tracks.profile_user),''),art,year,genre,year_source,year_locked,genre_source,genre_locked FROM tracks WHERE id IN(${chunk.joinToString(",") { "?" }})",
+                "SELECT id,chat,message,title,artist,duration,size,source,date,document,file_key,remote_id,profile_user,COALESCE((SELECT username FROM profiles WHERE profiles.id=tracks.profile_user),''),art,year,genre,year_source,year_locked,genre_source,genre_locked,origin_chat,origin_message FROM tracks WHERE id IN(${chunk.joinToString(",") { "?" }})",
                 chunk.toTypedArray(),
             )
             .use { c -> while (c.moveToNext()) values["track/${c.getString(0)}"] = descriptor(c) }
@@ -953,9 +980,15 @@ class LibrarySync(
                     "DELETE FROM playlist_tracks WHERE track=? AND playlist IN(SELECT id FROM playlists WHERE account=?)",
                     arrayOf<Any>(id, account),
                 )
-                db.execSQL("DELETE FROM tracks WHERE id=? AND path=''", arrayOf(id))
+                // Remote local copies remain retained by policy, but profile tombstones always
+                // remove the profile row so a later profile refresh cannot resurrect it.
+                db.execSQL(
+                    "DELETE FROM tracks WHERE id=? AND (path='' OR profile_user!=0)",
+                    arrayOf(id),
+                )
                 continue
             }
+            if (id in deletedTracks) continue
             if (t.optLong("profile") != 0L)
                 db.execSQL(
                     "INSERT OR IGNORE INTO profiles(id,title,username) VALUES(?,?,?)",
@@ -1015,6 +1048,18 @@ class LibrarySync(
             }
             if (t.has("genre_locked") && t.optBoolean("genre_locked"))
                 db.execSQL("UPDATE tracks SET genre_locked=1 WHERE id=?", arrayOf(id))
+            // Origin is additive provenance: absent/zero fields from old peers never erase
+            // a source chat/message already known locally.
+            if (t.has("origin_chat") && t.optLong("origin_chat") != 0L)
+                db.execSQL(
+                    "UPDATE tracks SET origin_chat=? WHERE id=?",
+                    arrayOf(t.optLong("origin_chat"), id),
+                )
+            if (t.has("origin_message") && t.optLong("origin_message") > 0L)
+                db.execSQL(
+                    "UPDATE tracks SET origin_message=? WHERE id=?",
+                    arrayOf(t.optLong("origin_message"), id),
+                )
         }
         for (key in changed.filter { it.startsWith("favorite/") }) db.execSQL(
             "UPDATE tracks SET liked=? WHERE id=?",

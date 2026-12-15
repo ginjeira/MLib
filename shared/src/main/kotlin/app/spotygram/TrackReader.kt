@@ -10,6 +10,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 
+internal fun trackFailureLog(track: Track, error: Throwable? = null): String {
+    val cause =
+        error?.let {
+            val message = it.message.orEmpty().replace('\n', ' ').take(160)
+            if (message.isBlank()) it::class.simpleName.orEmpty()
+            else "${it::class.simpleName}:$message"
+        }.orEmpty()
+    return buildString {
+        append("id=").append(track.id)
+        append(" chat=").append(track.chatId)
+        append(" message=").append(track.messageId)
+        append(" imported=").append(track.imported)
+        append(" local=").append(track.local)
+        append(" available=").append(track.available)
+        if (cause.isNotBlank()) append(" cause=").append(cause)
+    }
+}
+
 /** Reads TDLib's on-disk bytes directly; no localhost server or duplicate media cache. */
 class TrackReader(private val app: SpotygramApp) : AutoCloseable {
     // NIO allows TDLib to rename a completed download while it is open on Windows.
@@ -19,6 +37,7 @@ class TrackReader(private val app: SpotygramApp) : AutoCloseable {
     private var position = 0L
     private var remaining = -1L
     @Volatile private var closed = false
+    @Volatile private var currentTrack: Track? = null
     private val cancelled = MutableStateFlow(false)
     @Volatile private var opening: Job? = null
 
@@ -28,6 +47,7 @@ class TrackReader(private val app: SpotygramApp) : AutoCloseable {
         val track =
             app.track(trackId)
                 ?: throw IOException(tr(R.string.track_missing))
+        currentTrack = track
         this.position = position
         remaining =
             if (length >= 0) length
@@ -54,6 +74,7 @@ class TrackReader(private val app: SpotygramApp) : AutoCloseable {
             }
             return remaining
         } catch (e: Exception) {
+            app.platform.logPlaybackError("reader-open ${trackFailureLog(track, e)}")
             close()
             throw IOException(friendly(e), e)
         }
@@ -81,8 +102,12 @@ class TrackReader(private val app: SpotygramApp) : AutoCloseable {
                     break
                 }
             }
-            if ((System.nanoTime() - started) / 1_000_000 > 60_000)
+            if ((System.nanoTime() - started) / 1_000_000 > 60_000) {
+                currentTrack?.let {
+                    app.platform.logPlaybackError("reader-timeout ${trackFailureLog(it)}")
+                }
                 throw IOException(tr(R.string.track_download_failed))
+            }
             runBlocking {
                 withTimeoutOrNull(500) {
                     combine(app.telegram.fileRevision, cancelled) { value, stopped -> value != revision || stopped }
@@ -96,7 +121,14 @@ class TrackReader(private val app: SpotygramApp) : AutoCloseable {
         val count =
             minOf(length.toLong(), available, if (remaining >= 0) remaining else Long.MAX_VALUE)
                 .toInt()
-        val file = input ?: throw IOException(tr(R.string.audio_unavailable))
+        val file =
+            input
+                ?: run {
+                    currentTrack?.let {
+                        app.platform.logPlaybackError("reader-unavailable ${trackFailureLog(it)}")
+                    }
+                    throw IOException(tr(R.string.audio_unavailable))
+                }
         val read = file.read(ByteBuffer.wrap(buffer, offset, count), position)
         if (read < 0) return -1
         position += read

@@ -1,7 +1,7 @@
 # MLib — Normalização de loudness medida (P1)
 
-**Data:** 11-12-2026 (atualizado na 0.1.98: normalização medida por faixa, alvo -18 LUFS e lookahead)
-**Versão:** 0.1.98 (publicada em 14-12-2026); v2 publicada em 11-12-2026 (0.1.65) — normalização automática
+**Data:** 15-12-2026 (atualizado na 0.1.99: estabilidade do ganho no handoff Mix; 0.1.98: normalização medida por faixa, alvo -18 LUFS e lookahead)
+**Versão:** 0.1.99 (em preparação; 0.1.98 publicada em 14-12-2026); v2 publicada em 11-12-2026 (0.1.65) — normalização automática
 **Âmbito:** normalização de loudness medida por faixa no Android, para ficheiros locais e
 para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. A Fase 1a
 acrescenta tags de álbum (ID3v2/FLAC) e modo álbum automático; a Fase 1c acrescenta o **álbum
@@ -15,7 +15,7 @@ tags de álbum. O alvo por omissão é **-18 LUFS** (opções -14/-16/-18/-20/-2
 seguintes são pré-analisadas em lookahead (ver §18). Não cobre um limiter true-peak
 sample-accurate, ganho medido no desktop, análise remota no servidor nem validação em dispositivo.
 
-> **Natureza:** este documento descreve o comportamento atual (0.1.98 publicada em 14-12-2026),
+> **Natureza:** este documento descreve o comportamento atual (0.1.99 em preparação; 0.1.98 publicada em 14-12-2026),
 > mantendo o histórico da 0.1.65/0.1.64/0.1.60. O que não está implementado está listado
 > explicitamente em [Limitações](#9-limitações-e-follow-ups) e na secção
 > [10](#10-normalização-de-streams-e-cache-0164). O histórico da auditoria e os achados
@@ -868,3 +868,30 @@ Android e a validação em dispositivo/Android Auto/DHU continuam pendentes. Lim
 desempenho/qualidade: o lookahead é best-effort para ficheiros prontos; a primeira reprodução
 de uma faixa nunca analisada ou saltos rápidos podem mostrar brevemente o fallback até a
 medição/rampa atuar; a normalização por faixa não comprime faixas com grande crest/dinâmica.
+
+
+---
+
+## 19. 0.1.99 — estabilidade do ganho no handoff Mix (em preparação)
+
+A 0.1.99 corrige quedas de volume no handoff do Mix sem alterar o medidor, a fórmula de
+ganho, o limiter nem a curva Mix (o patamar de 0,85 mantém-se; testes notam que a energia
+somada na sobreposição pode continuar acima dos extremos, pelo que continua a ser necessária
+validação percetiva em dispositivo).
+
+- **Handoff ocupado até à troca:** o handoff mantém-se em estado de transição ocupado durante
+  a troca de motor e a transição de media, e só regressa a IDLE depois da troca; o
+  pré-carregamento espera pela atualização do cursor; o pré-carregamento/atualização de ganho
+  é adiado enquanto existe um mix preparado/ativo.
+- **Ganho do handoff:** `applyReplayGain` do handoff nunca aplica o fallback AUTO à faixa a
+  entrar; resolve o alvo uma única vez e só o aplica se diferir do ganho já instalado;
+  `onGainDataChanged(trackId?)` ignora análise futura de outra faixa. O `CrossfadePlayer`
+  protege limpezas de alvo durante mixes preparados/ativos e o `AndroidPlayer` aplica
+  imediatamente o primeiro ganho de avanço normal para evitar uma rampa desde a faixa de
+  saída.
+- **Rampas idempotentes:** `AudioEffects.setGainEnabled` é idempotente; uma rampa em curso
+  continua no mesmo alvo, interpola quando o alvo muda, não faz nada quando já está no alvo e
+  restaura o ganho aplicado ao reanexar o efeito. Isto evita reinícios/descidas audíveis sem
+  alterar a normalização por faixa nem o lookahead da 0.1.98.
+- **Testes:** a suite desktop tem **1456 testes, 0 falhas**; a análise/build Android e a
+  validação em dispositivo/Android Auto/DHU continuam pendentes.

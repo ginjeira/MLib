@@ -7,6 +7,77 @@ class GainRampTest {
     private val eps = 0.0001f
 
     @Test
+    fun rampPlanNoOpsAtTargetAndContinuesInFlightSameTarget() {
+        val target = planGainRamp(
+            appliedDb = -6f,
+            active = false,
+            activeStartDb = 0f,
+            activeTargetDb = 0f,
+            activeStartedAtMs = 0L,
+            targetDb = -6f,
+            nowMs = 1_000L,
+        )
+        assertEquals(GainRampAction.NO_OP, target.action)
+        assertEquals(-6f, target.currentDb, eps)
+
+        val continuePlan = planGainRamp(
+            appliedDb = 0f,
+            active = true,
+            activeStartDb = 0f,
+            activeTargetDb = -12f,
+            activeStartedAtMs = 1_000L,
+            targetDb = -12f,
+            nowMs = 1_125L,
+        )
+        assertEquals(GainRampAction.CONTINUE, continuePlan.action)
+        assertEquals(0f, continuePlan.startDb, eps)
+        assertEquals(1_000L, continuePlan.startedAtMs)
+        assertEquals(-6f, continuePlan.currentDb, eps)
+    }
+
+    @Test
+    fun rampPlanStartsFromInterpolatedCurrentAndSettlesWhenTargetMatches() {
+        val changed = planGainRamp(
+            appliedDb = 0f,
+            active = true,
+            activeStartDb = 0f,
+            activeTargetDb = -12f,
+            activeStartedAtMs = 1_000L,
+            targetDb = -3f,
+            nowMs = 1_125L,
+        )
+        assertEquals(GainRampAction.START, changed.action)
+        assertEquals(-6f, changed.startDb, eps)
+        assertEquals(-3f, changed.targetDb, eps)
+        assertEquals(1_125L, changed.startedAtMs)
+
+        val settle = planGainRamp(
+            appliedDb = 0f,
+            active = true,
+            activeStartDb = 0f,
+            activeTargetDb = -12f,
+            activeStartedAtMs = 1_000L,
+            targetDb = -6f,
+            nowMs = 1_125L,
+        )
+        assertEquals(GainRampAction.SETTLE, settle.action)
+        assertEquals(-6f, settle.targetDb, eps)
+
+        val start = planGainRamp(
+            appliedDb = 0f,
+            active = false,
+            activeStartDb = 0f,
+            activeTargetDb = 0f,
+            activeStartedAtMs = 0L,
+            targetDb = -12f,
+            nowMs = 500L,
+        )
+        assertEquals(GainRampAction.START, start.action)
+        assertEquals(0f, start.startDb, eps)
+        assertEquals(500L, start.startedAtMs)
+    }
+
+    @Test
     fun endpointsReturnTheExactBounds() {
         assertEquals(0f, rampGainDb(0f, -12f, 0L), eps)
         assertEquals(0f, rampGainDb(0f, -12f, -25L), eps)

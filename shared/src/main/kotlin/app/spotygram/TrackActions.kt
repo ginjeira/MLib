@@ -38,6 +38,7 @@ fun TrackActions(
     onOrder: () -> Unit,
     onPlayAndContinueMood: (() -> Unit)? = null,
     onDownload: () -> Unit,
+    onRemoveFromLibrary: () -> Unit,
     onRemoveLocal: () -> Unit,
     onOpenTelegram: () -> Unit,
     onShare: () -> Unit,
@@ -119,25 +120,24 @@ fun TrackActions(
                 onDownload()
                 onClose()
             }
-        if (track.imported)
-            ActionRow(
-                Icons.Rounded.DeleteOutline,
-                tr(R.string.delete_imported_track),
-                compact = compact,
-                onClick = onRemoveLocal,
-            )
-        else if (track.local)
+        if (!track.imported && track.local)
             ActionRow(
                 Icons.Rounded.DeleteOutline,
                 tr(R.string.remove_from_device),
                 compact = compact,
                 onClick = onRemoveLocal,
             )
-        else if (track.available)
+        if (!track.imported && track.profileUserId == 0L && !track.local && track.available)
             ActionRow(Icons.Rounded.Download, tr(R.string.download_to_device), compact = compact) {
                 onDownload()
                 onClose()
             }
+        ActionRow(
+            Icons.Rounded.DeleteForever,
+            tr(R.string.remove_from_library_and_telegram),
+            compact = compact,
+            onClick = onRemoveFromLibrary,
+        )
         if (playlistId != null)
             ActionRow(
                 Icons.Rounded.PlaylistRemove,

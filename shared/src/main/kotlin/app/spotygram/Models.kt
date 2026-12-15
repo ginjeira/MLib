@@ -31,6 +31,8 @@ data class Track(
     val yearLocked: Boolean = false,
     val genreSource: String = "",
     val genreLocked: Boolean = false,
+    val originChatId: Long = 0L,
+    val originMessageId: Long = 0L,
 ) {
     val local
         get() = path.isNotEmpty()

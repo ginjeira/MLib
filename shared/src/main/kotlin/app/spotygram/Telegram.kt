@@ -81,6 +81,9 @@ class Telegram(
     val channelChats: MutableSet<Long> = ConcurrentHashMap.newKeySet()
     // TDLib message IDs, including temporary outgoing IDs, are scoped to their chat.
     private val sendResults = ConcurrentHashMap<Pair<Long, Long>, JSONObject>()
+    private val sendResultAt = ConcurrentHashMap<Pair<Long, Long>, Long>()
+    // Identities a suspended sender is waiting for must survive result pruning.
+    private val retainedSendResults = ConcurrentHashMap<Pair<Long, Long>, Int>()
     private val sendRevision = MutableStateFlow(0L)
     private val requests = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val sequence = AtomicLong()
@@ -184,11 +187,12 @@ class Telegram(
                         }
                         "updateMessageSendSucceeded",
                         "updateMessageSendFailed" -> {
-                            if (sendResults.size > 64)
-                                sendResults.keys.take(32).forEach(sendResults::remove)
                             val message = obj.getJSONObject("message")
-                            sendResults[
-                                message.getLong("chat_id") to obj.getLong("old_message_id")] = obj
+                            val identity =
+                                message.getLong("chat_id") to obj.getLong("old_message_id")
+                            sendResults[identity] = obj
+                            sendResultAt[identity] = System.currentTimeMillis()
+                            pruneSendResults()
                             sendRevision.update { it + 1 }
                             if (obj.kind() == "updateMessageSendSucceeded") {
                                 val content = message.optJSONObject("content")?.kind()
@@ -284,6 +288,25 @@ class Telegram(
         }
     }
 
+    private fun pruneSendResults() {
+        if (sendResults.size <= 64) return
+        val now = System.currentTimeMillis()
+        val removable =
+            sendResults.keys
+                .asSequence()
+                .filter { !retainedSendResults.containsKey(it) }
+                .sortedBy { sendResultAt[it] ?: 0L }
+                .toList()
+        for (identity in removable) {
+            if (sendResults.size <= 64) break
+            val at = sendResultAt[identity] ?: 0L
+            if (now - at >= 300_000L || sendResults.size > 1024) {
+                sendResults.remove(identity)
+                sendResultAt.remove(identity)
+            }
+        }
+    }
+
     fun rememberChat(chat: JSONObject): ChatChoice {
         val type = chat.optJSONObject("type")
         val kind = type?.optString("@type").orEmpty()
@@ -329,6 +352,7 @@ class Telegram(
         }
         val temporary = message.getLong("id")
         val identity = message.getLong("chat_id") to temporary
+        retainSendIdentity(identity)
         try {
             val result =
                 withTimeout(timeout) {
@@ -371,9 +395,342 @@ class Telegram(
                 }
             throw e
         } finally {
-            sendResults.remove(identity)
+            releaseSendIdentity(identity)
         }
     }
+
+    private fun retainSendIdentity(identity: Pair<Long, Long>) {
+        retainedSendResults.merge(identity, 1, Int::plus)
+    }
+
+    private fun releaseSendIdentity(identity: Pair<Long, Long>) {
+        retainedSendResults.computeIfPresent(identity) { _, count ->
+            if (count <= 1) null else count - 1
+        }
+        sendResults.remove(identity)
+        sendResultAt.remove(identity)
+    }
+
+    /**
+     * Forward messages and wait until TDLib confirms each one with its final server message.
+     * A pending forward must never be handed to callers with its temporary message id.
+     */
+    suspend fun forwardMessagesConfirmed(
+        chatId: Long,
+        fromChatId: Long,
+        messageIds: List<Long>,
+        timeoutMs: Long = 120_000,
+        cancelPending: Boolean = true,
+    ): List<JSONObject> {
+        if (messageIds.isEmpty()) return emptyList()
+        val response =
+            request(
+                json(
+                    "forwardMessages",
+                    "chat_id" to chatId,
+                    "topic_id" to JSONObject.NULL,
+                    "from_chat_id" to fromChatId,
+                    "message_ids" to org.json.JSONArray(messageIds),
+                    "options" to JSONObject.NULL,
+                    "send_copy" to false,
+                    "remove_caption" to false,
+                ),
+                timeout = timeoutMs,
+            )
+        val array = response.optJSONArray("messages") ?: org.json.JSONArray()
+        val initial =
+            (0 until array.length()).mapNotNull { index -> array.optJSONObject(index) }
+        if (initial.isEmpty()) return emptyList()
+
+        val confirmed = arrayOfNulls<JSONObject>(initial.size)
+        val pending = LinkedHashMap<Pair<Long, Long>, Int>()
+        var immediateFailure: TelegramException? = null
+        initial.forEachIndexed { index, message ->
+            val sending = message.optJSONObject("sending_state")
+            when {
+                sending == null || sending == JSONObject.NULL -> confirmed[index] = message
+                sending.kind() == "messageSendingStateFailed" -> {
+                    if (immediateFailure == null)
+                        immediateFailure = sendingFailure(sending, message, "Forwarding message failed")
+                    val temporary = message.optLong("id")
+                    if (temporary != 0L)
+                        pending[message.getLong("chat_id") to temporary] = index
+                }
+                else -> {
+                    val temporary = message.getLong("id")
+                    pending[message.getLong("chat_id") to temporary] = index
+                }
+            }
+        }
+        val failedNow = immediateFailure
+        if (failedNow != null) {
+            if (cancelPending)
+                cancelTemporaryMessages(chatId, pending.keys.map { it.second })
+            throw failedNow
+        }
+        if (pending.isEmpty()) return confirmed.mapNotNull { it }
+
+        pending.keys.forEach(::retainSendIdentity)
+        try {
+            val outcomes =
+                try {
+                    withTimeout(timeoutMs) {
+                        sendRevision.first { revision ->
+                            pending.keys.all { sendResults.containsKey(it) }
+                        }
+                        pending.keys.associateWith { sendResults.getValue(it) }
+                    }
+                } catch (timeout: TimeoutCancellationException) {
+                    if (cancelPending)
+                        cancelTemporaryMessages(chatId, pending.keys.map { it.second })
+                    throw TelegramException(
+                        408,
+                        "Forward confirmation timed out after ${timeoutMs}ms",
+                    )
+                }
+            val failedTemporary = mutableListOf<Long>()
+            var failure: TelegramException? = null
+            for ((identity, index) in pending) {
+                val result = outcomes.getValue(identity)
+                if (result.kind() == "updateMessageSendFailed") {
+                    failedTemporary += identity.second
+                    if (failure == null) failure = updateFailure(result)
+                } else {
+                    confirmed[index] = result.getJSONObject("message")
+                }
+            }
+            if (failure != null) {
+                if (cancelPending) cancelTemporaryMessages(chatId, failedTemporary)
+                throw failure
+            }
+            return confirmed.mapNotNull { it }
+        } catch (error: CancellationException) {
+            if (cancelPending)
+                cancelTemporaryMessages(chatId, pending.keys.map { it.second })
+            throw error
+        } finally {
+            pending.keys.forEach(::releaseSendIdentity)
+        }
+    }
+
+    private fun sendingFailure(
+        sending: JSONObject,
+        message: JSONObject?,
+        fallback: String,
+    ): TelegramException {
+        val error =
+            sending.optJSONObject("error") ?: message?.optJSONObject("error")
+        val code = error?.optInt("code")?.takeIf { it != 0 } ?: 400
+        val detail =
+            error?.optString("message")?.takeIf { it.isNotBlank() }
+                ?: sending.optString("error_message").takeIf { it.isNotBlank() }
+                ?: fallback
+        return TelegramException(code, detail)
+    }
+
+    private fun updateFailure(update: JSONObject): TelegramException {
+        val message = update.optJSONObject("message")
+        val sending = message?.optJSONObject("sending_state")
+        if (sending != null && sending.kind() == "messageSendingStateFailed")
+            return sendingFailure(sending, message, "Forwarding message failed")
+        val error = update.optJSONObject("error")
+        val code = error?.optInt("code")?.takeIf { it != 0 } ?: 400
+        val detail =
+            error?.optString("message")?.takeIf { it.isNotBlank() }
+                ?: "Forwarding message failed"
+        return TelegramException(code, detail)
+    }
+
+    private fun cancelTemporaryMessages(chatId: Long, temporaryIds: List<Long>) {
+        val ids = temporaryIds.filter { it != 0L }.distinct()
+        val activeClient = client
+        if (ids.isEmpty() || activeClient == 0) return
+        val extra = sequence.incrementAndGet().toString()
+        val query =
+            json(
+                "deleteMessages",
+                "chat_id" to chatId,
+                "message_ids" to org.json.JSONArray(ids),
+                "revoke" to true,
+            )
+        // Fire-and-forget: cancellation must never delay the caller's timeout/failure path.
+        runCatching { native.send(activeClient, query.put("@extra", extra).toString()) }
+    }
+
+    /**
+     * Best-effort resolution of the MCat bot chat for deletion protection. Uses the stored
+     * preference when present, otherwise queries the bot username with a bounded timeout and
+     * persists the result. Failures are non-fatal and yield 0.
+     */
+    suspend fun resolveMusicBotChatId(timeoutMs: Long = 3_000L): Long {
+        val stored = prefs.getLong(MUSIC_BOT_CHAT_ID_KEY, 0L)
+        if (stored != 0L) return stored
+        val chat =
+            try {
+                request(json("searchPublicChat", "username" to "MusicsHuntersbot"), timeout = timeoutMs)
+            } catch (error: CancellationException) {
+                if (error is TimeoutCancellationException) return 0L
+                throw error
+            } catch (_: Throwable) {
+                return 0L
+            }
+        val id = chat.optLong("id", 0L)
+        if (id != 0L) prefs.edit().putLong(MUSIC_BOT_CHAT_ID_KEY, id).apply()
+        return id
+    }
+
+    /**
+     * Audited message deletion grouped per chat and chunked to TDLib's 100-id limit.
+     * CloudSync storage channels and the MCat bot chat are never touched; profile audio
+     * uses its own server API instead of deleteMessages. Outcomes are returned per
+     * (chatId, messageId) and include already-gone messages as success.
+     */
+    suspend fun deleteMessagesConfirmed(
+        targets: Map<Long, List<Long>>,
+    ): Map<Pair<Long, Long>, TelegramDeleteOutcome> {
+        val outcomes = linkedMapOf<Pair<Long, Long>, TelegramDeleteOutcome>()
+        val storedBotChatId = prefs.getLong(MUSIC_BOT_CHAT_ID_KEY, 0L)
+        val botChatId =
+            if (storedBotChatId != 0L) storedBotChatId else resolveMusicBotChatId()
+        val protectedChats =
+            buildSet {
+                addAll(storageChats)
+                for ((id, chat) in chats) {
+                    if (
+                        chat.title.startsWith("mlib-", ignoreCase = true) ||
+                            chat.title.equals("MusicsHuntersbot", ignoreCase = true)
+                    )
+                        add(id)
+                }
+            }
+        val pending = linkedMapOf<Long, MutableList<Long>>()
+        for ((chatId, ids) in targets) {
+            val unique = ids.distinct()
+            if (unique.isEmpty()) continue
+            if (TelegramDeletionRules.isProtectedChat(chatId, protectedChats, botChatId)) {
+                val outcome =
+                    if (chatId == 0L) TelegramDeleteOutcome.FAILED_OTHER
+                    else TelegramDeleteOutcome.FAILED_PERMISSION
+                unique.forEach { outcomes[chatId to it] = outcome }
+                continue
+            }
+            val positive = mutableListOf<Long>()
+            for (id in unique) {
+                if (id > 0L) positive += id
+                else outcomes[chatId to id] = TelegramDeleteOutcome.FAILED_OTHER
+            }
+            if (positive.isNotEmpty()) pending[chatId] = positive
+        }
+        if (pending.isEmpty()) return outcomes
+
+        val pendingCount = pending.values.sumOf { it.size.toLong() }
+        var preflightBudget =
+            if (pendingCount <= TelegramDeletionRules.MAX_PREFLIGHT_MESSAGES) pendingCount else 0L
+        for ((chatId, ids) in pending) {
+            val remaining = mutableListOf<Long>()
+            for (id in ids) {
+                if (preflightBudget > 0L) {
+                    preflightBudget--
+                    val preflight = preflightDelete(chatId, id)
+                    if (preflight != null) {
+                        outcomes[chatId to id] = preflight
+                        continue
+                    }
+                }
+                remaining += id
+            }
+            for (chunk in TelegramDeletionRules.chunkMessageIds(remaining)) {
+                if (chunk.size == 1) {
+                    outcomes[chatId to chunk.single()] = deleteSingleMessage(chatId, chunk.single())
+                    continue
+                }
+                try {
+                    deleteMessageChunk(chatId, chunk)
+                    chunk.forEach { outcomes[chatId to it] = TelegramDeleteOutcome.DELETED }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    val batchOutcome = TelegramDeletionRules.classifyError(error)
+                    if (
+                        batchOutcome == TelegramDeleteOutcome.FAILED_FLOOD ||
+                            batchOutcome == TelegramDeleteOutcome.FAILED_OFFLINE
+                    ) {
+                        chunk.forEach { outcomes[chatId to it] = batchOutcome }
+                    } else {
+                        // A batch error may be caused by one missing or protected message.
+                        // Resolve/retry individually for accurate per-message outcomes.
+                        for (id in chunk) {
+                            val preflight = preflightDelete(chatId, id)
+                            outcomes[chatId to id] =
+                                preflight ?: deleteSingleMessage(chatId, id)
+                        }
+                    }
+                }
+            }
+        }
+        return outcomes
+    }
+
+    /** Per-chat convenience overload returning messageId -> outcome for that chat. */
+    suspend fun deleteMessagesConfirmed(
+        chatId: Long,
+        messageIds: List<Long>,
+    ): Map<Long, TelegramDeleteOutcome> {
+        val results = deleteMessagesConfirmed(mapOf(chatId to messageIds))
+        return messageIds.distinct().associateWith { id ->
+            results[chatId to id] ?: TelegramDeleteOutcome.FAILED_OTHER
+        }
+    }
+
+    private suspend fun deleteMessageChunk(chatId: Long, messageIds: List<Long>) {
+        request(
+            json(
+                "deleteMessages",
+                "chat_id" to chatId,
+                "message_ids" to org.json.JSONArray(messageIds),
+                "revoke" to true,
+            ),
+            timeout = 30_000,
+        )
+    }
+
+    private suspend fun deleteSingleMessage(chatId: Long, messageId: Long): TelegramDeleteOutcome =
+        try {
+            deleteMessageChunk(chatId, listOf(messageId))
+            TelegramDeleteOutcome.DELETED
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            TelegramDeletionRules.classifyError(error)
+        }
+
+    /**
+     * Returns an explicit outcome when preflight already resolves a message, or null when
+     * deletion should proceed. Unsupported/inconclusive preflight never blocks deletion.
+     */
+    private suspend fun preflightDelete(chatId: Long, messageId: Long): TelegramDeleteOutcome? =
+        try {
+            val properties =
+                request(
+                    json(
+                        "getMessageProperties",
+                        "chat_id" to chatId,
+                        "message_id" to messageId,
+                    ),
+                    timeout = 2_000,
+                )
+            if (!properties.optBoolean("can_be_deleted", true))
+                TelegramDeleteOutcome.FAILED_PERMISSION
+            else null
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            if (TelegramDeletionRules.isUnsupportedMethod(error)) null
+            else
+                TelegramDeletionRules.classifyError(error).let { outcome ->
+                    if (outcome == TelegramDeleteOutcome.FAILED_OTHER) null else outcome
+                }
+        }
 
     private suspend fun authorization(state: JSONObject) {
         val type = state.kind()

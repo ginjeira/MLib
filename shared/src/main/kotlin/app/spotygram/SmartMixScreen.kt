@@ -71,6 +71,13 @@ import kotlinx.coroutines.withContext
 
 private data class SmartFilterChip(val label: String, val negative: Boolean = false)
 
+internal fun smartMixFallbackHintRes(fallback: SmartMixFallback): Int? =
+    when (fallback) {
+        SmartMixFallback.RELAXED_KEYWORDS -> R.string.smart_mix_relaxed_hint
+        SmartMixFallback.RELAXED_FILTERS -> R.string.smart_mix_relaxed_filters_hint
+        SmartMixFallback.NONE, SmartMixFallback.NO_MATCH -> null
+    }
+
 private data class SmartMixUiState(
     val query: String = "",
     val hideDuplicates: Boolean = true,
@@ -500,7 +507,8 @@ fun SmartMixScreen(
                     }
                 }
             } else {
-                if (currentResult.fallback == SmartMixFallback.RELAXED_KEYWORDS) {
+                val fallbackHintRes = smartMixFallbackHintRes(currentResult.fallback)
+                if (fallbackHintRes != null) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -513,7 +521,7 @@ fun SmartMixScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            tr(R.string.smart_mix_relaxed_hint),
+                            tr(fallbackHintRes),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.tertiary,
                         )

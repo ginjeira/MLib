@@ -146,15 +146,31 @@ class ListeningCache(private val app: SpotygramApp) {
             // A legacy local copy has no trustworthy file identity: never delete it automatically.
             return lease(0, track.path, "legacy:${track.id}")
         }
-        check(track.available) { tr(R.string.message_deleted_no_copy) }
-        val id = app.resolve(track)
+        if (!track.available) {
+            app.platform.logPlaybackError("cache-unavailable ${trackFailureLog(track)}")
+            check(track.available) { tr(R.string.message_deleted_no_copy) }
+        }
+        val id =
+            try {
+                app.resolve(track)
+            } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                app.platform.logPlaybackError("cache-resolve ${trackFailureLog(track, e)}")
+                throw e
+            }
         val snapshot =
-            app.telegram.files[id]
-                ?: run {
-                    val result = app.telegram.request(json("getFile", "file_id" to id))
-                    app.telegram.updateFile(result)
-                    checkNotNull(app.telegram.files[id])
-                }
+            try {
+                app.telegram.files[id]
+                    ?: run {
+                        val result = app.telegram.request(json("getFile", "file_id" to id))
+                        app.telegram.updateFile(result)
+                        checkNotNull(app.telegram.files[id])
+                    }
+            } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                app.platform.logPlaybackError("cache-file ${trackFailureLog(track, e)}")
+                throw e
+            }
         if (snapshot.key.isEmpty() || snapshot.remote.isEmpty()) {
             app.library.retainTracks(listOf(track.id))
             return lease(id, "", "unidentified:${track.id}")
@@ -264,9 +280,21 @@ class ListeningCache(private val app: SpotygramApp) {
         }
     }
 
+    internal suspend fun removeLibraryCopyOutcome(
+        track: Track,
+        excludeIds: Set<String> = setOf(track.id),
+    ): CopyRemovalOutcome {
+        if (app.library.hasRetainedLocalAlias(track, excludeIds)) {
+            return CopyRemovalOutcome(true)
+        }
+        return removeCopyOutcome(track, reload = false, clearBindings = false, notifyRemoved = true)
+    }
+
     internal suspend fun removeCopyOutcome(
         track: Track,
         reload: Boolean,
+        clearBindings: Boolean = true,
+        notifyRemoved: Boolean = true,
     ): CopyRemovalOutcome {
         if (track.imported)
             return CopyRemovalOutcome(false, LocalRemovalReason.UNSUPPORTED, tr(R.string.file_unavailable))
@@ -317,7 +345,7 @@ class ListeningCache(private val app: SpotygramApp) {
                             safeTelegramRequest(json("deleteFile", "file_id" to candidateId))
                         }
                     }
-                    app.noteLocalCopyRemoved(track, candidateId, paths)
+                    if (notifyRemoved) app.noteLocalCopyRemoved(track, candidateId, paths)
                     for (path in paths) {
                         val file = File(path)
                         if (!file.exists()) continue
@@ -331,12 +359,13 @@ class ListeningCache(private val app: SpotygramApp) {
                     }
                     val cleanupResult =
                         runCatching {
-                            app.library.clearLocalCopy(
-                                track.copy(
-                                    fileKey = effectiveKey,
-                                    path = effectivePath,
+                            if (clearBindings)
+                                app.library.clearLocalCopy(
+                                    track.copy(
+                                        fileKey = effectiveKey,
+                                        path = effectivePath,
+                                    )
                                 )
-                            )
                             if (reload) app.library.reload()
                         }
                     cleanupResult.exceptionOrNull()?.let { error ->

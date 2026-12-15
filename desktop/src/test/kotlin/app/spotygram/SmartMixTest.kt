@@ -605,6 +605,66 @@ class SmartMixTest {
     }
 
     @Test
+    fun searchNeverReturnsExcludedGenreNamedTrackViaIdentityOrRelaxed() {
+        val metalDisco =
+            track("metalDisco", title = "Metal Disco", artist = "Alpha", genre = "Pop")
+        val cleanDisco =
+            track("cleanDisco", title = "Night Fever", artist = "Beta", genre = "Disco")
+        val state = LibraryState(tracks = listOf(metalDisco, cleanDisco))
+
+        val result = SmartMix.search(state, "disco sem metal")
+        assertEquals(listOf("cleanDisco"), ids(result))
+        assertFalse("metalDisco" in ids(result))
+
+        val relaxedOnly = LibraryState(tracks = listOf(metalDisco))
+        val relaxed = SmartMix.search(relaxedOnly, "disco sem metal")
+        assertTrue(relaxed.tracks.isEmpty())
+        assertEquals(SmartMixFallback.NO_MATCH, relaxed.fallback)
+        assertFalse(relaxed.relaxed)
+        assertTrue(relaxed.parsed.excludedGenres.contains("metal"))
+    }
+
+    @Test
+    fun searchExcludedGenresMatchAllTrackFieldsAndMetadata() {
+        val byTitle = track("byTitle", title = "Metal Disco", genre = "Disco")
+        val byArtist = track("byArtist", title = "Night Fever", artist = "Metal Band", genre = "Disco")
+        val byAlbum = track("byAlbum", title = "Dancing", artist = "Beta", genre = "Disco")
+        val byGenre = track("byGenre", title = "Dancing Too", artist = "Gamma", genre = "Metal")
+        val bySource =
+            track(
+                "bySource",
+                title = "Dancing Free",
+                artist = "Delta",
+                genre = "Disco",
+                source = "Metal Radio",
+            )
+        val allowed = track("allowed", title = "Night Fever", artist = "Epsilon", genre = "Disco")
+        val state =
+            LibraryState(
+                tracks = listOf(byTitle, byArtist, byAlbum, byGenre, bySource, allowed),
+                albums = listOf(album("metalAlbum", title = "Metal Album", tracks = listOf("byAlbum"))),
+            )
+
+        val result = SmartMix.search(state, "disco sem metal")
+        assertEquals(listOf("allowed"), ids(result))
+        assertFalse(result.tracks.any { it.id in setOf("byTitle", "byArtist", "byAlbum", "byGenre", "bySource") })
+    }
+
+    @Test
+    fun searchExcludedIntentsMatchTextFieldsAndRelaxedFilters() {
+        val byTitle = track("byTitle", title = "Sad Disco", genre = "Disco")
+        val byArtist = track("byArtist", title = "Night Fever", artist = "Sad Band", genre = "Disco")
+        val byGenre = track("byGenre", title = "Party", artist = "Gamma", genre = "Pop")
+        val allowed = track("allowed", title = "Night Fever", artist = "Delta", genre = "Disco")
+        val state = LibraryState(tracks = listOf(byTitle, byArtist, byGenre, allowed))
+
+        val result = SmartMix.search(state, "disco sem triste")
+        assertEquals(listOf("allowed"), ids(result))
+        assertFalse("byTitle" in ids(result))
+        assertFalse("byArtist" in ids(result))
+    }
+
+    @Test
     fun searchExcludesGenresIntentsAndKeywords() {
         val rock = track("rock", genre = "Rock")
         val mixed = track("mixed", genre = "Rock; Pop")
@@ -1139,13 +1199,12 @@ class SmartMixTest {
     }
 
     @Test
-    fun searchReturnsNoMatchWhenHardGenreFailsWithoutKeywords() {
+    fun searchRelaxesHardGenreFallbackWhenNoExactMatch() {
         val state = LibraryState(listOf(track("rock", genre = "Rock")))
         val result = SmartMix.search(state, "jazz")
-        assertTrue(result.tracks.isEmpty())
-        assertTrue(result.mixTracks.isEmpty())
-        assertEquals(SmartMixFallback.NO_MATCH, result.fallback)
-        assertFalse(result.relaxed)
+        assertEquals(listOf("rock"), ids(result))
+        assertEquals(SmartMixFallback.RELAXED_FILTERS, result.fallback)
+        assertTrue(result.relaxed)
         assertFalse(result.parsed.genres.isEmpty())
     }
 
@@ -1216,5 +1275,386 @@ class SmartMixTest {
         val negativeLimitNoMix =
             SmartMix.search(state, "rock", SmartMixOptions(limit = -1, mixLimit = 2, maxPerArtist = 1))
         assertTrue(negativeLimitNoMix.tracks.isEmpty())
+    }
+
+    @Test
+    fun parserAliasesDiscotecaToDisco() {
+        val discoteca = SmartMix.parseQuery("discoteca")
+        assertEquals(listOf("disco"), discoteca.genres)
+        assertTrue(discoteca.keywords.isEmpty())
+        assertTrue(discoteca.excludedKeywords.isEmpty())
+        assertEquals("disco", normalizeSmartGenre("discoteca"))
+
+        val combined = SmartMix.parseQuery("discoteca anos 80")
+        assertEquals(listOf("disco"), combined.genres)
+        assertEquals(setOf(1980), combined.decades)
+        assertTrue(combined.keywords.isEmpty())
+    }
+
+    @Test
+    fun searchDiscotecaUsesDiscoHandlingAndRelaxesNonExactMetadata() {
+        val dance = track("dance", title = "Dance Floor", artist = "Alpha", genre = "Dance")
+        val funk = track("funk", title = "Funk Machine", artist = "Beta", genre = "Funk")
+        val electronic = track("electronic", title = "Synth Wave", artist = "Gamma", genre = "Electronic")
+        val pop = track("pop", title = "Sunshine", artist = "Delta", genre = "Pop")
+        val noGenre = track("noGenre", title = "Mystery", artist = "Epsilon", genre = "")
+        val state = LibraryState(tracks = listOf(noGenre, pop, dance, electronic, funk))
+
+        val discoResult = SmartMix.search(state, "disco")
+        assertEquals(setOf("dance", "funk", "electronic", "pop", "noGenre"), ids(discoResult).toSet())
+        assertEquals(SmartMixFallback.RELAXED_FILTERS, discoResult.fallback)
+        assertTrue(discoResult.relaxed)
+        assertTrue(ids(discoResult).indexOf("dance") < ids(discoResult).indexOf("noGenre"))
+        assertTrue(ids(discoResult).indexOf("funk") < ids(discoResult).indexOf("noGenre"))
+
+        val discotecaResult = SmartMix.search(state, "discoteca")
+        assertEquals(ids(discoResult), ids(discotecaResult))
+        assertEquals(SmartMixFallback.RELAXED_FILTERS, discotecaResult.fallback)
+        assertTrue(discotecaResult.relaxed)
+    }
+
+    @Test
+    fun searchDiscoAndDiscotecaWithDecadeMetadataGapsRanksBestMatches() {
+        val both =
+            track("both", title = "Dance Floor", artist = "Alpha", genre = "Dance", year = 1986)
+        val genreOnly =
+            track("genreOnly", title = "Night Fever", artist = "Beta", genre = "Disco", year = 0)
+        val yearOnly =
+            track("yearOnly", title = "Retro Night", artist = "Gamma", genre = "", year = 1985)
+        val wrongYear =
+            track("wrongYear", title = "Modern Pop", artist = "Delta", genre = "Pop", year = 1995)
+        val titleDisco =
+            track("titleDisco", title = "Disco Night", artist = "Epsilon", genre = "", year = 1990)
+        val state = LibraryState(tracks = listOf(wrongYear, yearOnly, titleDisco, genreOnly, both))
+
+        for (query in listOf("disco anos 80", "discoteca anos 80")) {
+            val result = SmartMix.search(state, query)
+            assertEquals(SmartMixFallback.RELAXED_FILTERS, result.fallback)
+            assertTrue(result.relaxed)
+            assertTrue(ids(result).containsAll(listOf("both", "genreOnly", "yearOnly", "titleDisco")))
+            assertEquals("both", ids(result).first())
+        }
+    }
+
+    @Test
+    fun searchStrictExactGenreAndDecadeStillReturnsNoneFallback() {
+        val exact =
+            track("exact", title = "Night Fever", artist = "Alpha", genre = "Disco", year = 1985)
+        val other =
+            track("other", title = "Dance Floor", artist = "Beta", genre = "Dance", year = 1985)
+        val state = LibraryState(tracks = listOf(other, exact))
+
+        val result = SmartMix.search(state, "disco anos 80")
+        assertEquals(listOf("exact"), ids(result))
+        assertEquals(SmartMixFallback.NONE, result.fallback)
+        assertFalse(result.relaxed)
+
+        val discotecaResult = SmartMix.search(state, "discoteca")
+        assertEquals(listOf("exact"), ids(discotecaResult))
+        assertEquals(SmartMixFallback.NONE, discotecaResult.fallback)
+        assertFalse(discotecaResult.relaxed)
+    }
+
+    @Test
+    fun searchRelaxedFiltersPreserveExclusionsDurationOfflineAndLiked() {
+        val allowed =
+            track(
+                "allowed",
+                title = "Night",
+                artist = "Alpha",
+                genre = "Dance",
+                year = 1995,
+                duration = 200,
+                localPath = "/music/a.mp3",
+                liked = true,
+            )
+        val excludedGenre =
+            track(
+                "excludedGenre",
+                title = "Loud",
+                artist = "Beta",
+                genre = "Metal",
+                year = 1995,
+                duration = 200,
+                localPath = "/music/b.mp3",
+                liked = true,
+            )
+        val excludedDecade =
+            track(
+                "excludedDecade",
+                title = "Retro",
+                artist = "Gamma",
+                genre = "Dance",
+                year = 1985,
+                duration = 200,
+                localPath = "/music/c.mp3",
+                liked = true,
+            )
+        val excludedKeyword =
+            track(
+                "excludedKeyword",
+                title = "Live Night",
+                artist = "Delta",
+                genre = "Dance",
+                year = 1995,
+                duration = 200,
+                localPath = "/music/d.mp3",
+                liked = true,
+            )
+        val remote =
+            track(
+                "remote",
+                title = "Remote",
+                artist = "Epsilon",
+                genre = "Dance",
+                year = 1995,
+                duration = 200,
+                liked = true,
+            )
+        val unliked =
+            track(
+                "unliked",
+                title = "Unliked",
+                artist = "Zeta",
+                genre = "Dance",
+                year = 1995,
+                duration = 200,
+                localPath = "/music/e.mp3",
+            )
+        val tooLong =
+            track(
+                "tooLong",
+                title = "Long",
+                artist = "Eta",
+                genre = "Dance",
+                year = 1995,
+                duration = 400,
+                localPath = "/music/f.mp3",
+                liked = true,
+            )
+        val temporary =
+            track(
+                "temporary",
+                title = "Temp",
+                artist = "Theta",
+                genre = "Dance",
+                year = 1995,
+                duration = 200,
+                localPath = "/music/g.mp3",
+                temporary = true,
+                liked = true,
+            )
+        val state =
+            LibraryState(
+                tracks =
+                    listOf(
+                        excludedGenre,
+                        excludedDecade,
+                        excludedKeyword,
+                        remote,
+                        unliked,
+                        tooLong,
+                        temporary,
+                        allowed,
+                    )
+            )
+
+        val result =
+            SmartMix.search(
+                state,
+                "disco sem metal sem anos 80 sem live offline favoritas menos de 4 minutos",
+            )
+        assertEquals(listOf("allowed"), ids(result))
+        assertEquals(SmartMixFallback.RELAXED_FILTERS, result.fallback)
+        assertTrue(result.relaxed)
+    }
+
+    @Test
+    fun searchReturnsNoMatchWhenRelaxedPoolIsEmptyOrFiltersContradict() {
+        val metal = track("metal", genre = "Metal", title = "Loud")
+        val metalOnly = LibraryState(tracks = listOf(metal))
+
+        val noRelaxedCandidate = SmartMix.search(metalOnly, "disco sem metal")
+        assertTrue(noRelaxedCandidate.tracks.isEmpty())
+        assertEquals(SmartMixFallback.NO_MATCH, noRelaxedCandidate.fallback)
+        assertFalse(noRelaxedCandidate.relaxed)
+
+        val remote = track("remote", genre = "Dance", title = "Remote")
+        val remoteOnly = SmartMix.search(LibraryState(tracks = listOf(remote)), "disco offline")
+        assertTrue(remoteOnly.tracks.isEmpty())
+        assertEquals(SmartMixFallback.NO_MATCH, remoteOnly.fallback)
+        assertFalse(remoteOnly.relaxed)
+
+        val contradiction = SmartMix.search(metalOnly, "disco sem disco")
+        assertTrue(contradiction.tracks.isEmpty())
+        assertEquals(SmartMixFallback.NO_MATCH, contradiction.fallback)
+        assertFalse(contradiction.relaxed)
+    }
+
+    @Test
+    fun searchRelaxedFiltersBoostKeywordsAsSoftPreference() {
+        val zebra =
+            track("zebra", title = "Zebra Night", artist = "Alpha", genre = "Dance", year = 1985)
+        val other =
+            track("other", title = "Other Song", artist = "Beta", genre = "Pop", year = 1995)
+        val state = LibraryState(tracks = listOf(other, zebra))
+
+        val result = SmartMix.search(state, "disco zebra")
+        assertEquals(setOf("zebra", "other"), ids(result).toSet())
+        assertEquals("zebra", ids(result).first())
+        assertEquals(SmartMixFallback.RELAXED_FILTERS, result.fallback)
+        assertTrue(result.relaxed)
+
+        val unmatchedKeyword = SmartMix.search(state, "disco zzz")
+        assertEquals(setOf("zebra", "other"), ids(unmatchedKeyword).toSet())
+        assertEquals(SmartMixFallback.RELAXED_FILTERS, unmatchedKeyword.fallback)
+        assertTrue(unmatchedKeyword.relaxed)
+    }
+
+    @Test
+    fun searchIdentityRespectsPositiveFiltersAndFallsThrough() {
+        val wrongTitle =
+            track("wrongTitle", title = "Disco anos 80", artist = "Alpha", genre = "Pop", year = 1995)
+        val rightTitle =
+            track("rightTitle", title = "Disco anos 80", artist = "Beta", genre = "Pop", year = 1985)
+        val strictGenre =
+            track("strictGenre", title = "Night Fever", artist = "Gamma", genre = "Disco", year = 1985)
+
+        val bothTitles = LibraryState(tracks = listOf(wrongTitle, rightTitle, strictGenre))
+        val identityResult = SmartMix.search(bothTitles, "disco anos 80")
+        assertEquals(listOf("rightTitle"), ids(identityResult))
+        assertEquals(SmartMixFallback.NONE, identityResult.fallback)
+        assertFalse(identityResult.relaxed)
+
+        val wrongTitleOnly = LibraryState(tracks = listOf(wrongTitle, strictGenre))
+        val fallThroughResult = SmartMix.search(wrongTitleOnly, "disco anos 80")
+        assertEquals(listOf("strictGenre"), ids(fallThroughResult))
+        assertEquals(SmartMixFallback.NONE, fallThroughResult.fallback)
+        assertFalse(fallThroughResult.relaxed)
+    }
+
+    @Test
+    fun searchSingleTokenDiscoTitleMatchWorksWithoutGenreMetadata() {
+        val titleOnly = track("titleOnly", title = "Disco", artist = "Alpha", genre = "")
+        val state = LibraryState(tracks = listOf(titleOnly))
+
+        val result = SmartMix.search(state, "disco")
+        assertEquals(listOf("titleOnly"), ids(result))
+        assertEquals(SmartMixFallback.NONE, result.fallback)
+        assertFalse(result.relaxed)
+    }
+
+    @Test
+    fun searchIdentityHonorsDurationOfflineAndLikedFilters() {
+        val short =
+            track(
+                "short",
+                title = "Disco Short",
+                artist = "Alpha",
+                genre = "",
+                duration = 120,
+                localPath = "/music/a.mp3",
+                liked = true,
+            )
+        val long =
+            track(
+                "long",
+                title = "Disco Short",
+                artist = "Beta",
+                genre = "",
+                duration = 400,
+                localPath = "/music/b.mp3",
+                liked = true,
+            )
+        val remote =
+            track(
+                "remote",
+                title = "Disco Offline",
+                artist = "Gamma",
+                genre = "",
+                duration = 200,
+                liked = true,
+            )
+        val local =
+            track(
+                "local",
+                title = "Disco Offline",
+                artist = "Delta",
+                genre = "",
+                duration = 200,
+                localPath = "/music/c.mp3",
+                liked = true,
+            )
+        val liked =
+            track(
+                "liked",
+                title = "Disco Favoritas",
+                artist = "Epsilon",
+                genre = "",
+                duration = 200,
+                liked = true,
+            )
+        val unliked =
+            track(
+                "unliked",
+                title = "Disco Favoritas",
+                artist = "Zeta",
+                genre = "",
+                duration = 200,
+                liked = false,
+            )
+        val state = LibraryState(tracks = listOf(long, short, remote, local, unliked, liked))
+
+        val shortResult = SmartMix.search(state, "disco short")
+        assertEquals(listOf("short"), ids(shortResult))
+        assertEquals(SmartMixFallback.NONE, shortResult.fallback)
+
+        val offlineResult = SmartMix.search(state, "disco offline")
+        assertEquals(listOf("local"), ids(offlineResult))
+        assertEquals(SmartMixFallback.NONE, offlineResult.fallback)
+
+        val likedResult = SmartMix.search(state, "disco favoritas")
+        assertEquals(listOf("liked"), ids(likedResult))
+        assertEquals(SmartMixFallback.NONE, likedResult.fallback)
+    }
+
+    @Test
+    fun searchRelaxedFiltersAreDeterministicAndHonorLimitAndDiversity() {
+        val tracks =
+            listOf(
+                track("a1", title = "Song A1", artist = "Alpha", genre = "Dance"),
+                track("a2", title = "Song A2", artist = "Alpha", genre = "Dance"),
+                track("a3", title = "Song A3", artist = "Alpha", genre = "Dance"),
+                track("b1", title = "Song B1", artist = "Beta", genre = "Dance"),
+                track("c1", title = "Song C1", artist = "Gamma", genre = "Dance"),
+                track("d1", title = "Song D1", artist = "Delta", genre = "Pop"),
+            )
+        val options = SmartMixOptions(limit = 4, mixLimit = 3, maxPerArtist = 1)
+        val forward = SmartMix.search(LibraryState(tracks = tracks), "disco", options)
+        val reverse = SmartMix.search(LibraryState(tracks = tracks.reversed()), "disco", options)
+
+        assertEquals(SmartMixFallback.RELAXED_FILTERS, forward.fallback)
+        assertTrue(forward.relaxed)
+        assertEquals(ids(forward), ids(reverse))
+        assertEquals(4, forward.tracks.size)
+        assertEquals(3, forward.mixTracks.size)
+        assertEquals(3, forward.mixTracks.map { ArtistCatalog.normalize(it.artist) }.distinct().size)
+        assertEquals(SmartMixFallback.RELAXED_FILTERS, reverse.fallback)
+        assertTrue(reverse.relaxed)
+    }
+
+    @Test
+    fun fallbackEnumAndUiHintMappingCoversRelaxedFilters() {
+        assertEquals("RELAXED_FILTERS", SmartMixFallback.RELAXED_FILTERS.name)
+        assertEquals(
+            R.string.smart_mix_relaxed_hint,
+            smartMixFallbackHintRes(SmartMixFallback.RELAXED_KEYWORDS),
+        )
+        assertEquals(
+            R.string.smart_mix_relaxed_filters_hint,
+            smartMixFallbackHintRes(SmartMixFallback.RELAXED_FILTERS),
+        )
+        assertNull(smartMixFallbackHintRes(SmartMixFallback.NONE))
+        assertNull(smartMixFallbackHintRes(SmartMixFallback.NO_MATCH))
     }
 }
