@@ -1,7 +1,7 @@
 # MLib — Normalização de loudness medida (P1)
 
 **Data:** 15-12-2026 (atualizado na 0.1.99: estabilidade do ganho no handoff Mix; 0.1.98: normalização medida por faixa, alvo -18 LUFS e lookahead)
-**Versão:** 0.1.99 (em preparação; 0.1.98 publicada em 14-12-2026); v2 publicada em 11-12-2026 (0.1.65) — normalização automática
+**Versão:** 0.1.99 (publicada em 14-12-2026; 0.1.98 publicada em 14-12-2026); v2 publicada em 11-12-2026 (0.1.65) — normalização automática
 **Âmbito:** normalização de loudness medida por faixa no Android, para ficheiros locais e
 para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. A Fase 1a
 acrescenta tags de álbum (ID3v2/FLAC) e modo álbum automático; a Fase 1c acrescenta o **álbum
@@ -15,7 +15,7 @@ tags de álbum. O alvo por omissão é **-18 LUFS** (opções -14/-16/-18/-20/-2
 seguintes são pré-analisadas em lookahead (ver §18). Não cobre um limiter true-peak
 sample-accurate, ganho medido no desktop, análise remota no servidor nem validação em dispositivo.
 
-> **Natureza:** este documento descreve o comportamento atual (0.1.99 em preparação; 0.1.98 publicada em 14-12-2026),
+> **Natureza:** este documento descreve o comportamento atual (0.1.99 publicada em 14-12-2026; 0.1.98 publicada em 14-12-2026),
 > mantendo o histórico da 0.1.65/0.1.64/0.1.60. O que não está implementado está listado
 > explicitamente em [Limitações](#9-limitações-e-follow-ups) e na secção
 > [10](#10-normalização-de-streams-e-cache-0164). O histórico da auditoria e os achados
@@ -872,7 +872,7 @@ medição/rampa atuar; a normalização por faixa não comprime faixas com grand
 
 ---
 
-## 19. 0.1.99 — estabilidade do ganho no handoff Mix (em preparação)
+## 19. 0.1.99 — estabilidade do ganho no handoff Mix (publicada em 14-12-2026)
 
 A 0.1.99 corrige quedas de volume no handoff do Mix sem alterar o medidor, a fórmula de
 ganho, o limiter nem a curva Mix (o patamar de 0,85 mantém-se; testes notam que a energia
@@ -893,5 +893,6 @@ validação percetiva em dispositivo).
   continua no mesmo alvo, interpola quando o alvo muda, não faz nada quando já está no alvo e
   restaura o ganho aplicado ao reanexar o efeito. Isto evita reinícios/descidas audíveis sem
   alterar a normalização por faixa nem o lookahead da 0.1.98.
-- **Testes:** a suite desktop tem **1456 testes, 0 falhas**; a análise/build Android e a
-  validação em dispositivo/Android Auto/DHU continuam pendentes.
+- **Testes:** a suite desktop tem **1456 testes, 0 falhas**; a análise/build Android passou na
+  release run [`49586342573`](https://github.com/ginjeira/MLib/actions/runs/49586342573) e a
+  validação em dispositivo/Android Auto/DHU continua pendente.
