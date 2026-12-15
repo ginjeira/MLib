@@ -30,6 +30,8 @@ class PlayerConnection(private val activity: ComponentActivity, private val app:
         val order: PlaybackOrder?,
         val persistMode: Boolean = true,
         val moodContinuation: Boolean = false,
+        val sourcePlaylistId: Long? = null,
+        val mixOverride: Boolean = false,
     )
 
     private var pending: Request? = null
@@ -55,12 +57,35 @@ class PlayerConnection(private val activity: ComponentActivity, private val app:
         index: Int,
         order: PlaybackOrder? = null,
         persistMode: Boolean = true,
+        sourcePlaylistId: Long? = null,
+        mixOverride: Boolean = false,
     ) {
-        enqueue(tracks, index, order, persistMode, moodContinuation = false)
+        enqueue(
+            tracks,
+            index,
+            order,
+            persistMode,
+            moodContinuation = false,
+            sourcePlaylistId = sourcePlaylistId,
+            mixOverride = mixOverride,
+        )
     }
 
-    fun playWithMoodContinuation(tracks: List<Track>, index: Int = 0) {
-        enqueue(tracks, index, order = null, persistMode = false, moodContinuation = true)
+    fun playWithMoodContinuation(
+        tracks: List<Track>,
+        index: Int = 0,
+        sourcePlaylistId: Long? = null,
+        mixOverride: Boolean = false,
+    ) {
+        enqueue(
+            tracks,
+            index,
+            order = null,
+            persistMode = false,
+            moodContinuation = true,
+            sourcePlaylistId = sourcePlaylistId,
+            mixOverride = mixOverride,
+        )
     }
 
     private fun enqueue(
@@ -69,10 +94,20 @@ class PlayerConnection(private val activity: ComponentActivity, private val app:
         order: PlaybackOrder?,
         persistMode: Boolean,
         moodContinuation: Boolean,
+        sourcePlaylistId: Long?,
+        mixOverride: Boolean = false,
     ) {
         if (!started || index !in tracks.indices) return
         pending =
-            Request(tracks.map { it.id }, tracks[index].id, order, persistMode, moodContinuation)
+            Request(
+                tracks.map { it.id },
+                tracks[index].id,
+                order,
+                persistMode,
+                moodContinuation,
+                sourcePlaylistId,
+                mixOverride,
+            )
         retries = 1
         if (dispatch()) return
         waiting.value = true
@@ -94,6 +129,8 @@ class PlayerConnection(private val activity: ComponentActivity, private val app:
                 tracks,
                 index,
                 persistMode = request.persistMode,
+                sourcePlaylistId = request.sourcePlaylistId,
+                mixOverride = request.mixOverride,
             )
         else
             service.start(
@@ -101,6 +138,8 @@ class PlayerConnection(private val activity: ComponentActivity, private val app:
                 index,
                 order = request.order ?: app.playbackMode.value.order,
                 persistMode = request.persistMode,
+                sourcePlaylistId = request.sourcePlaylistId,
+                mixOverride = request.mixOverride,
             )
         return true
     }

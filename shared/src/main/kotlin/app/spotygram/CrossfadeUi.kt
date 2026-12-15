@@ -37,16 +37,22 @@ fun CrossfadeCard(
     modifier: Modifier = Modifier,
 ) {
     val active = state.visible
+    val mix = active && state.kind == CrossfadeTransitionKind.MIX
+    val accent =
+        if (mix) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
     val seconds = crossfadeDisplaySeconds(state, configuredSeconds)
     val description =
         if (active)
             tr(
-                R.string.crossfade_accessibility,
+                state.accessibilityRes(),
                 trackLabel(state.outgoingTitle),
                 trackLabel(state.incomingTitle),
                 crossfadePercent(state),
             )
         else tr(R.string.crossfade_configured_help, seconds)
+    val badgeRes =
+        if (active) crossfadeBadgeLabel(state.badge())
+        else R.string.crossfade_badge_xf
     val clickable =
         if (onOpenSettings != null)
             Modifier.clickable(role = Role.Button, onClick = onOpenSettings)
@@ -63,20 +69,20 @@ fun CrossfadeCard(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Surface(
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+            color = accent.copy(alpha = 0.16f),
             shape = RoundedCornerShape(8.dp),
         ) {
             Text(
-                tr(R.string.crossfade_badge_xf),
+                tr(badgeRes),
                 Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
+                color = accent,
             )
         }
         Column(Modifier.weight(1f)) {
             Text(
-                tr(R.string.crossfade_summary, seconds),
+                tr(state.summaryRes(), seconds),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -89,9 +95,11 @@ fun CrossfadeCard(
                         trackLabel(state.outgoingTitle),
                         trackLabel(state.incomingTitle),
                     ),
+                    Modifier.fillMaxWidth(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    softWrap = true,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -111,9 +119,13 @@ fun CrossfadeCard(
 fun CrossfadeMiniBadge(state: CrossfadeUiState, modifier: Modifier = Modifier) {
     if (!state.visible) return
     val badge = state.badge()
+    val mix = badge == CrossfadeBadge.MIX
+    val accent =
+        if (mix) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
     val description =
         tr(
-            R.string.crossfade_mini_accessibility,
+            if (mix) R.string.mix_mini_accessibility
+            else R.string.crossfade_mini_accessibility,
             trackLabel(state.outgoingTitle),
             trackLabel(state.incomingTitle),
         )
@@ -121,7 +133,7 @@ fun CrossfadeMiniBadge(state: CrossfadeUiState, modifier: Modifier = Modifier) {
         modifier
             .semantics(mergeDescendants = true) { contentDescription = description }
             .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+            .background(accent.copy(alpha = 0.16f))
             .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -130,13 +142,13 @@ fun CrossfadeMiniBadge(state: CrossfadeUiState, modifier: Modifier = Modifier) {
             Icons.Rounded.SwapVert,
             null,
             Modifier.size(14.dp),
-            tint = MaterialTheme.colorScheme.primary,
+            tint = accent,
         )
         Text(
             tr(crossfadeBadgeLabel(badge)),
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary,
+            color = accent,
         )
     }
 }
@@ -159,6 +171,9 @@ fun QueueCrossfadeStatus(
     val preparing = incoming && !entering
     val overlapping = outgoing && state.safeOutgoingGain < 0.99f
     if (!entering && !preparing && !overlapping) return
+    val mix = state.kind == CrossfadeTransitionKind.MIX
+    val accent =
+        if (mix) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
     Row(
         modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -170,31 +185,33 @@ fun QueueCrossfadeStatus(
                     progress = { state.safeProgress },
                     modifier = Modifier.size(14.dp),
                     strokeWidth = 2.dp,
+                    color = accent,
                 )
                 Text(
                     tr(R.string.crossfade_entering),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = accent,
                 )
             }
             preparing -> {
                 Text(
                     tr(R.string.crossfade_preparing),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (mix) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             overlapping -> {
+                val tint = if (mix) accent else MaterialTheme.colorScheme.onSurfaceVariant
                 Icon(
                     Icons.Rounded.SwapVert,
                     tr(R.string.crossfade_outgoing),
                     Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = tint,
                 )
                 Text(
                     tr(R.string.crossfade_outgoing),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = tint,
                 )
             }
         }

@@ -499,6 +499,12 @@ class AutomationCoordinator(
                     order = PlaybackOrder.ORDERED,
                     repeat = Player.REPEAT_MODE_OFF,
                     persistMode = false,
+                    sourcePlaylistId =
+                        if (rule.musicSource == AutomationMusicSource.PLAYLIST) {
+                            rule.playlistId
+                        } else {
+                            null
+                        },
                 )
             if (started) {
                 AutomationExecutionResult.STARTED

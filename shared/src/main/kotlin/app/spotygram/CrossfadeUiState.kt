@@ -3,16 +3,24 @@ package app.spotygram
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
+/** Kind of transition described by the published UI state. */
+enum class CrossfadeTransitionKind {
+    CROSSFADE,
+    MIX,
+}
+
 /** The mode the user effectively hears for the configured crossfade. */
 enum class CrossfadeMode {
     OFF,
     CROSSFADE,
+    MIX,
 }
 
 /** Compact badge shown on visual surfaces; text carries the meaning, never colour alone. */
 enum class CrossfadeBadge {
     NONE,
     XF,
+    MIX,
 }
 
 /**
@@ -43,6 +51,7 @@ data class CrossfadeUiState(
     val incomingId: String = "",
     /** Engine clock at the start of the fade; lets the UI animate without service ticks. */
     val startedAtMs: Long = 0L,
+    val kind: CrossfadeTransitionKind = CrossfadeTransitionKind.CROSSFADE,
 ) {
     val safeProgress: Float
         get() = clampCrossfadeProgress(progress)
@@ -83,7 +92,11 @@ fun effectiveCrossfadeMode(
     }
 
 fun CrossfadeUiState.displayMode(): CrossfadeMode =
-    if (visible) CrossfadeMode.CROSSFADE else CrossfadeMode.OFF
+    when {
+        !visible -> CrossfadeMode.OFF
+        kind == CrossfadeTransitionKind.MIX -> CrossfadeMode.MIX
+        else -> CrossfadeMode.CROSSFADE
+    }
 
 fun CrossfadeUiState.badge(): CrossfadeBadge = displayMode().badge()
 
@@ -91,19 +104,32 @@ fun CrossfadeMode.badge(): CrossfadeBadge =
     when (this) {
         CrossfadeMode.OFF -> CrossfadeBadge.NONE
         CrossfadeMode.CROSSFADE -> CrossfadeBadge.XF
+        CrossfadeMode.MIX -> CrossfadeBadge.MIX
     }
 
 fun crossfadeModeLabel(mode: CrossfadeMode): Int =
     when (mode) {
         CrossfadeMode.OFF -> R.string.crossfade_off
         CrossfadeMode.CROSSFADE -> R.string.crossfade_mode_crossfade
+        CrossfadeMode.MIX -> R.string.crossfade_mode_mix
     }
 
 fun crossfadeBadgeLabel(badge: CrossfadeBadge): Int =
     when (badge) {
         CrossfadeBadge.NONE -> R.string.crossfade_off
         CrossfadeBadge.XF -> R.string.crossfade_badge_xf
+        CrossfadeBadge.MIX -> R.string.crossfade_badge_mix
     }
+
+/** Summary resource for the compact surface; Mix swaps only the wording. */
+fun CrossfadeUiState.summaryRes(): Int =
+    if (visible && kind == CrossfadeTransitionKind.MIX) R.string.mix_summary
+    else R.string.crossfade_summary
+
+/** Accessibility resource for the compact surface; placeholders match the crossfade string. */
+fun CrossfadeUiState.accessibilityRes(): Int =
+    if (visible && kind == CrossfadeTransitionKind.MIX) R.string.mix_accessibility
+    else R.string.crossfade_accessibility
 
 /**
  * Duration shown by the compact surface: the live overlap when one is running, otherwise the

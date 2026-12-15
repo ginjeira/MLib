@@ -1453,7 +1453,7 @@ class SpotygramApp(val platform: Platform) {
                 invalidateCrossfadeEnvelope(it.id)
                 requestTrackLoudness(it.id)
                 invalidateMixAnalysis(it.id)
-                if (automixEnabled.value && crossfadeSeconds.value > 0) {
+                if (playback?.isMixQueueActive() == true) {
                     requestMixAnalysis(it.id)
                 }
             }
@@ -2667,14 +2667,13 @@ class SpotygramApp(val platform: Platform) {
     }
 
     /**
-     * Requests local beat/mix analysis for [trackId] in the background. It is a no-op unless
-     * Automix is enabled and the host supports mix analysis; duplicate in-flight requests
-     * collapse, fresh cached/stored records are reused, and playback is never blocked.
+     * Requests local beat/mix analysis for [trackId] in the background. Callers gate requests
+     * to active Mix queues; duplicate in-flight requests collapse, fresh cached/stored records
+     * are reused, and playback is never blocked.
      */
     fun requestMixAnalysis(trackId: String) {
         val id = trackId.trim()
         if (id.isEmpty()) return
-        if (!automixEnabled.value) return
         if (!platform.supportsMixAnalysis) return
         val track = track(id) ?: return
         synchronized(mixAnalysisLock) {
@@ -2696,7 +2695,7 @@ class SpotygramApp(val platform: Platform) {
     }
 
     private suspend fun loadMixAnalysis(trackId: String) {
-        if (!automixEnabled.value || !platform.supportsMixAnalysis) return
+        if (!platform.supportsMixAnalysis) return
         val track = runCatching { track(trackId) }.getOrNull() ?: return
         val files = runCatching { telegram.files }.getOrNull() ?: return
         val store = runCatching { library.mixAnalysisStore }.getOrNull() ?: return
@@ -3093,6 +3092,49 @@ class SpotygramApp(val platform: Platform) {
 }
 
 /** Supported loudness targets; anything else falls back to the -16 LUFS default. */
+/**
+ * Bounded, latest-wins Android Auto browse contexts keyed by parent id. Concurrent or
+ * out-of-order onGetChildren callbacks update their own key instead of clobbering a single
+ * global list. Playlist contexts carry their playlist id; search and other folders carry null.
+ */
+internal data class AutoBrowseContext(
+    val parentId: String,
+    val trackIds: List<String>,
+    val playlistId: Long?,
+    val sequence: Long,
+)
+
+internal class AutoBrowseContexts(private val capacity: Int = 8) {
+    private val entries = ArrayDeque<AutoBrowseContext>()
+    private var sequence = 0L
+
+    @Synchronized
+    fun remember(parentId: String, trackIds: List<String>, playlistId: Long?) {
+        entries.removeAll { it.parentId == parentId }
+        entries.addLast(
+            AutoBrowseContext(parentId, trackIds.toList(), playlistId, ++sequence)
+        )
+        val limit = capacity.coerceAtLeast(1)
+        while (entries.size > limit) entries.removeFirst()
+    }
+
+    @Synchronized
+    fun latestContaining(trackId: String): AutoBrowseContext? =
+        entries.lastOrNull { trackId in it.trackIds }
+
+    @Synchronized
+    fun latestContainingAll(trackIds: Collection<String>): AutoBrowseContext? {
+        if (trackIds.isEmpty()) return null
+        return entries.lastOrNull { context -> trackIds.all { it in context.trackIds } }
+    }
+
+    @Synchronized
+    fun clear() {
+        entries.clear()
+        sequence = 0L
+    }
+}
+
 internal fun loudnessTargetFrom(value: Float): Float =
     when (value) {
         -14f, -16f, -18f, -23f -> value

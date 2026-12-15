@@ -172,8 +172,6 @@ fun SettingsSheet(
     val loudnessTargetLufs by app.loudnessTargetLufs.collectAsStateWithLifecycle()
     val loudnessCeilingDbtp by app.loudnessCeilingDbtp.collectAsStateWithLifecycle()
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
-    val automixEnabled by app.automixEnabled.collectAsStateWithLifecycle()
-    val automixMaxTempoPercent by app.automixMaxTempoPercent.collectAsStateWithLifecycle()
     val moodContinuationMode by app.moodContinuationMode.collectAsStateWithLifecycle()
     val radioBufferSeconds by app.radioBufferSeconds.collectAsStateWithLifecycle()
     val radioHistory by app.radioHistory.history.collectAsStateWithLifecycle()
@@ -1827,91 +1825,6 @@ fun SettingsSheet(
                         ) {
                             Text(crossfadeLabel(seconds), Modifier.weight(1f))
                             if (selected) Icon(Icons.Rounded.Check, contentDescription = null)
-                        }
-                    }
-                    HorizontalDivider(
-                        Modifier.padding(vertical = 12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    )
-                    Text(
-                        tr(R.string.automix_title),
-                        Modifier.semantics { heading() },
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        tr(R.string.automix_help),
-                        Modifier.padding(top = 4.dp, bottom = 8.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .toggleable(
-                                value = automixEnabled,
-                                role = Role.Switch,
-                                onValueChange = { enabled ->
-                                    if (enabled && app.crossfadeSeconds.value <= 0) {
-                                        app.changeCrossfadeSeconds(8)
-                                    }
-                                    app.changeAutomixEnabled(enabled)
-                                },
-                            )
-                            .heightIn(min = 48.dp)
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(tr(R.string.automix_enable))
-                            Text(
-                                tr(R.string.automix_enable_help),
-                                Modifier.padding(top = 2.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        GlassSwitch(checked = automixEnabled, onCheckedChange = null)
-                    }
-                    Text(
-                        tr(R.string.automix_tempo_limit),
-                        Modifier.padding(top = 8.dp),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Text(
-                        tr(R.string.automix_tempo_limit_help),
-                        Modifier.padding(top = 2.dp, bottom = 4.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Column(Modifier.selectableGroup()) {
-                        ALLOWED_AUTOMIX_TEMPO_PERCENTS.forEach { percent ->
-                            val selected = percent == automixMaxTempoPercent
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .selectable(
-                                        selected = selected,
-                                        enabled = automixEnabled,
-                                        role = Role.RadioButton,
-                                        onClick = { app.changeAutomixMaxTempoPercent(percent) },
-                                    )
-                                    .heightIn(min = 48.dp)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                RadioButton(
-                                    selected = selected,
-                                    onClick = null,
-                                    enabled = automixEnabled,
-                                )
-                                Text(
-                                    tr(R.string.automix_tempo_percent, percent),
-                                    Modifier.weight(1f).padding(start = 8.dp),
-                                    color =
-                                        if (automixEnabled)
-                                            MaterialTheme.colorScheme.onSurface
-                                        else
-                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                                )
-                            }
                         }
                     }
                 }

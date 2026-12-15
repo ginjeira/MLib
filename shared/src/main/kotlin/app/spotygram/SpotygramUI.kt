@@ -151,11 +151,11 @@ fun SpotygramUI(
     app: SpotygramApp,
     player: Player?,
     playerConnecting: Boolean,
-    onStartPlayback: (List<Track>, Int, PlaybackOrder?) -> Unit,
+    onStartPlayback: (List<Track>, Int, PlaybackOrder?, Long?, Boolean) -> Unit,
     onImport: () -> Unit,
     onDownload: (List<String>) -> Unit,
     onPickCover: ((ByteArray?) -> Unit) -> Unit = { callback -> callback(null) },
-    onStartPlaybackTransient: ((List<Track>, Int, PlaybackOrder) -> Unit)? = null,
+    onStartPlaybackTransient: ((List<Track>, Int, PlaybackOrder, Long?, Boolean) -> Unit)? = null,
     onStartMoodPlayback: ((List<Track>, Int) -> Unit)? = null,
 ) {
     val library by app.library.state.collectAsStateWithLifecycle()
@@ -302,6 +302,7 @@ fun SpotygramUI(
     val pages = rememberSaveableStateHolder()
     val glassState = rememberHazeState()
     val playlist = library.playlists.firstOrNull { it.id == playlistId }
+    val activePlaylist = library.playlists.firstOrNull { it.id == managedPlaylist?.id }
     val selectedSource = library.allSources.firstOrNull { it.key == sourceId }
     val activeProfileId =
         profileId
@@ -445,19 +446,30 @@ fun SpotygramUI(
                 }
         }
     }
-    fun play(track: Track, tracks: List<Track>) {
+    fun play(
+        track: Track,
+        tracks: List<Track>,
+        sourcePlaylistId: Long? = null,
+        mixOverride: Boolean = false,
+    ) {
         val available = tracks.filter { it.local || it.available }
         val index = available.indexOfFirst { it.id == track.id }
         if (index < 0) {
             app.notices.tryEmit(tr(R.string.no_local_copy))
             return
         }
-        onStartPlayback(available, index, null)
+        onStartPlayback(available, index, null, sourcePlaylistId, mixOverride)
     }
-    fun startTransientPlayback(tracks: List<Track>, index: Int, order: PlaybackOrder) {
+    fun startTransientPlayback(
+        tracks: List<Track>,
+        index: Int,
+        order: PlaybackOrder,
+        sourcePlaylistId: Long? = null,
+        mixOverride: Boolean = false,
+    ) {
         val transient = onStartPlaybackTransient
-        if (transient != null) transient(tracks, index, order)
-        else onStartPlayback(tracks, index, order)
+        if (transient != null) transient(tracks, index, order, sourcePlaylistId, mixOverride)
+        else onStartPlayback(tracks, index, order, sourcePlaylistId, mixOverride)
     }
     fun playAndContinueMood(track: Track) {
         val playable = listOf(track).filter { it.local || it.available }
@@ -467,7 +479,7 @@ fun SpotygramUI(
         }
         val callback = onStartMoodPlayback
         if (callback != null) callback(playable, 0)
-        else app.playback?.startWithMoodContinuation(playable, 0, persistMode = false)
+        else app.playback?.startWithMoodContinuation(playable, 0, persistMode = false, sourcePlaylistId = null)
     }
     fun playMix(tracks: List<Track>, startIndex: Int, shuffle: Boolean, query: String) {
         val playable = tracks.filter { it.local || it.available }
@@ -480,12 +492,20 @@ fun SpotygramUI(
                 SmartMix.shuffleTracks(playable, query),
                 0,
                 PlaybackOrder.ORDERED,
+                sourcePlaylistId = null,
+                mixOverride = true,
             )
             return
         }
         val id = tracks.getOrNull(startIndex)?.id
         val index = playable.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: 0
-        startTransientPlayback(playable, index, PlaybackOrder.ORDERED)
+        startTransientPlayback(
+            playable,
+            index,
+            PlaybackOrder.ORDERED,
+            sourcePlaylistId = null,
+            mixOverride = true,
+        )
     }
     fun addToPlaylist(ids: List<String>) {
         playlistTracks = ids
@@ -1598,7 +1618,12 @@ fun SpotygramUI(
                                                         profileHint = null
                                                     },
                                                     onPlay = { track, tracks ->
-                                                        play(track, tracks)
+                                                        play(
+                                                            track,
+                                                            tracks,
+                                                            playlist?.id,
+                                                            mixOverride = false,
+                                                        )
                                                     },
                                                     onLike = { like(it) },
                                                     onMore = { track, anchor ->
@@ -2136,7 +2161,7 @@ fun SpotygramUI(
                                             },
                                         )
                                     "order" ->
-                                        managedPlaylist?.let { p ->
+                                        (activePlaylist ?: managedPlaylist)?.let { p ->
                                             PlaylistOrderSheet(
                                                 app,
                                                 library,
@@ -2151,15 +2176,30 @@ fun SpotygramUI(
                                             onDone = { sheet = "" },
                                         )
                                     "playlist" ->
-                                        managedPlaylist?.let { p ->
+                                        (activePlaylist ?: managedPlaylist)?.let { p ->
                                             Column(
                                                 Modifier.navigationBarsPadding()
                                                     .padding(horizontal = 16.dp)
+                                                    .verticalScroll(rememberScrollState())
                                             ) {
                                                 Text(
                                                     p.name,
                                                     style = MaterialTheme.typography.headlineSmall,
                                                     modifier = Modifier.padding(bottom = 12.dp),
+                                                )
+                                                PlaylistMixToggle(
+                                                    mixEnabled =
+                                                        activePlaylist?.mixEnabled
+                                                            ?: p.mixEnabled,
+                                                    enabled = activePlaylist != null,
+                                                    onCheckedChange = { enabled ->
+                                                        app.action {
+                                                            app.library.setPlaylistMixEnabled(
+                                                                p.id,
+                                                                enabled,
+                                                            )
+                                                        }
+                                                    },
                                                 )
                                                 ActionRow(
                                                     Icons.Rounded.PlaylistAdd,
@@ -2251,7 +2291,7 @@ fun SpotygramUI(
                             TextButton(
                                 enabled = renameText.isNotBlank(),
                                 onClick = {
-                                    val id = managedPlaylist?.id
+                                    val id = activePlaylist?.id ?: managedPlaylist?.id
                                     val name = renameText
                                     if (id != null)
                                         app.action { app.library.renamePlaylist(id, name) }
@@ -2289,7 +2329,7 @@ fun SpotygramUI(
                         confirmButton = {
                             TextButton(
                                 onClick = {
-                                    val id = managedPlaylist?.id
+                                    val id = activePlaylist?.id ?: managedPlaylist?.id
                                     if (id != null) app.action {
                                         app.library.updatePlaylistMetadata(
                                             id,
@@ -2312,12 +2352,17 @@ fun SpotygramUI(
                         onDismissRequest = { delete = false },
                         title = { Text(tr(R.string.delete_playlist_title)) },
                         text = {
-                            Text(tr(R.string.delete_playlist_help, managedPlaylist?.name))
+                            Text(
+                                tr(
+                                    R.string.delete_playlist_help,
+                                    activePlaylist?.name ?: managedPlaylist?.name.orEmpty(),
+                                )
+                            )
                         },
                         confirmButton = {
                             TextButton(
                                 onClick = {
-                                    val id = managedPlaylist?.id
+                                    val id = activePlaylist?.id ?: managedPlaylist?.id
                                     if (id != null)
                                         app.action {
                                             app.library.deletePlaylist(id)

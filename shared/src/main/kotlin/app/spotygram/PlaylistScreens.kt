@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -27,8 +28,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -38,6 +42,76 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+@Composable
+internal fun PlaylistMixBadge(modifier: Modifier = Modifier) {
+    Surface(
+        modifier
+            .semantics(mergeDescendants = true) {
+                contentDescription = tr(R.string.playlist_mix_badge_description)
+            },
+        color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
+        shape = RoundedCornerShape(8.dp),
+    ) {
+        Text(
+            tr(R.string.playlist_mix_badge),
+            Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.secondary,
+        )
+    }
+}
+
+@Composable
+internal fun PlaylistMixToggle(
+    mixEnabled: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier.fillMaxWidth()
+            .toggleable(
+                value = mixEnabled,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .semantics {
+                stateDescription =
+                    tr(
+                        if (mixEnabled) R.string.crossfade_mode_mix
+                        else R.string.playlist_mix_normal
+                    )
+            }
+            .heightIn(min = 48.dp)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(tr(R.string.playlist_mix_title), style = MaterialTheme.typography.bodyMedium)
+            Text(
+                tr(R.string.playlist_mix_help),
+                Modifier.padding(top = 2.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            tr(
+                if (mixEnabled) R.string.crossfade_mode_mix
+                else R.string.playlist_mix_normal
+            ),
+            style = MaterialTheme.typography.labelMedium,
+            color =
+                if (mixEnabled) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(6.dp))
+        GlassSwitch(checked = mixEnabled, onCheckedChange = null, enabled = enabled)
+    }
+}
 
 @Composable
 private fun PlaylistCover(playlist: Playlist, library: LibraryState) {
@@ -206,11 +280,17 @@ fun PlaylistsScreen(
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleMedium,
                         )
-                        Text(
-                            trackCount(library.playlistCounts[playlist.id] ?: 0),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                trackCount(library.playlistCounts[playlist.id] ?: 0),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            if (playlist.mixEnabled) PlaylistMixBadge()
+                        }
                         if (playlist.description.isNotBlank()) {
                             Text(
                                 playlist.description,
@@ -260,6 +340,7 @@ fun PlaylistEditor(
     var coverUrl by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var mixEnabled by rememberSaveable { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
     var coverSuggestions by remember { mutableStateOf(emptyList<String>()) }
@@ -424,6 +505,12 @@ fun PlaylistEditor(
                             )
                         )
                     }
+                    PlaylistMixToggle(
+                        mixEnabled = mixEnabled,
+                        enabled = !saving,
+                        onCheckedChange = { mixEnabled = it },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
                     if (coverError.isNotBlank()) {
                         Text(
                             coverError,
@@ -526,7 +613,14 @@ fun PlaylistEditor(
                 app.action {
                     try {
                         val id =
-                            if (addingTo == null) app.library.createPlaylist(title, ids, description, coverUrl)
+                            if (addingTo == null)
+                                app.library.createPlaylist(
+                                    title,
+                                    ids,
+                                    description,
+                                    coverUrl,
+                                    mixEnabled,
+                                )
                             else {
                                 app.library.addToPlaylist(addingTo, ids)
                                 addingTo
@@ -579,11 +673,16 @@ fun AddToPlaylistSheet(
 ) {
     var creating by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
+    var mixEnabled by rememberSaveable { mutableStateOf(false) }
     var target by rememberSaveable { mutableStateOf<Long?>(null) }
     var saving by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     Column(
-        Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp)
+        Modifier.fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
     ) {
         Text(tr(R.string.add_to_playlist), style = MaterialTheme.typography.headlineSmall)
         Text(
@@ -591,7 +690,7 @@ fun AddToPlaylistSheet(
             Modifier.padding(top = 4.dp, bottom = 12.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 280.dp)) {
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
             items(library.playlists, key = { it.id }) { playlist ->
                 Row(
                     Modifier.fillMaxWidth()
@@ -637,7 +736,7 @@ fun AddToPlaylistSheet(
             Spacer(Modifier.width(8.dp))
             Text(tr(R.string.new_playlist))
         }
-        if (creating)
+        if (creating) {
             OutlinedTextField(
                 name,
                 { name = it.take(80) },
@@ -646,6 +745,12 @@ fun AddToPlaylistSheet(
                 enabled = !saving,
                 modifier = Modifier.fillMaxWidth(),
             )
+            PlaylistMixToggle(
+                mixEnabled = mixEnabled,
+                enabled = !saving,
+                onCheckedChange = { mixEnabled = it },
+            )
+        }
         GlassButton(
             tint = spectrumAccent(2),
             enabled =
@@ -661,7 +766,8 @@ fun AddToPlaylistSheet(
                 val id = target
                 app.action {
                     try {
-                        if (create) app.library.createPlaylist(title, ids)
+                        if (create)
+                            app.library.createPlaylist(title, ids, mixEnabled = mixEnabled)
                         else if (id != null) app.library.addToPlaylist(id, ids)
                         onDone()
                     } finally {

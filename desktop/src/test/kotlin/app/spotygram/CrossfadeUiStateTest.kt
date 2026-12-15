@@ -88,6 +88,42 @@ class CrossfadeUiStateTest {
     }
 
     @Test
+    fun mixKindPreservesCrossfadeDefaultsAndMapsMixLabels() {
+        assertEquals(CrossfadeTransitionKind.CROSSFADE, CrossfadeUiState.IDLE.kind)
+        assertEquals(CrossfadeMode.CROSSFADE, CrossfadeUiState(active = true, phase = CrossfadePhase.CROSSFADING).displayMode())
+        val mix =
+            CrossfadeUiState(
+                active = true,
+                phase = CrossfadePhase.CROSSFADING,
+                progress = 0.5f,
+                kind = CrossfadeTransitionKind.MIX,
+            )
+        assertEquals(CrossfadeMode.MIX, mix.displayMode())
+        assertEquals(CrossfadeBadge.MIX, mix.badge())
+        assertEquals(R.string.mix_summary, mix.summaryRes())
+        assertEquals(R.string.mix_accessibility, mix.accessibilityRes())
+        assertEquals(R.string.crossfade_mode_mix, crossfadeModeLabel(CrossfadeMode.MIX))
+        assertEquals(R.string.crossfade_badge_mix, crossfadeBadgeLabel(CrossfadeBadge.MIX))
+        assertEquals(CrossfadeMode.OFF, mix.copy(active = false).displayMode())
+        assertEquals(CrossfadeBadge.NONE, mix.copy(active = false).badge())
+        assertEquals(R.string.crossfade_summary, mix.copy(active = false).summaryRes())
+
+        val crossfade = CrossfadeUiState(active = true, phase = CrossfadePhase.CROSSFADING)
+        assertEquals(R.string.crossfade_summary, crossfade.summaryRes())
+        assertEquals(R.string.crossfade_accessibility, crossfade.accessibilityRes())
+    }
+
+    @Test
+    fun metadataModeMappingSelectsMixOnlyForMixKind() {
+        assertEquals(CrossfadeMetadataMode.NONE, transitionMetadataMode(active = false, CrossfadeTransitionKind.MIX))
+        assertEquals(CrossfadeMetadataMode.CROSSFADE, transitionMetadataMode(active = true, CrossfadeTransitionKind.CROSSFADE))
+        assertEquals(CrossfadeMetadataMode.MIX, transitionMetadataMode(active = true, CrossfadeTransitionKind.MIX))
+        assertEquals(CrossfadeMetadataMode.MIX, metadataMode(active = true, CrossfadeTransitionKind.MIX))
+        assertEquals(CrossfadeMetadataMode.MIX, crossfadeMetadataMode(active = true, CrossfadeTransitionKind.MIX))
+        assertEquals(CrossfadeMetadataMode.CROSSFADE, crossfadeMetadataMode(active = true, CrossfadeTransitionKind.CROSSFADE))
+    }
+
+    @Test
     fun metadataModeOnlyDescribesATrueOverlap() {
         assertEquals(CrossfadeMetadataMode.NONE, crossfadeMetadataMode(active = false))
         assertEquals(CrossfadeMetadataMode.CROSSFADE, crossfadeMetadataMode(active = true))

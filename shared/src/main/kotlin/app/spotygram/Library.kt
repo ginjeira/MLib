@@ -17,7 +17,7 @@ class Library(private val platform: Platform) : AutoCloseable {
     val sync: LibrarySync = LibrarySync(platform, { writableDatabase }, { reload() })
     private val publishing = Mutex()
     private val storage = lazy {
-        platform.openDatabase("library.db", 22, ::onCreate, ::onUpgrade, ::onOpen)
+        platform.openDatabase("library.db", 23, ::onCreate, ::onUpgrade, ::onOpen)
     }
     private val loudnessStorage = lazy { LoudnessStore(database) }
     internal val podcastStore by lazy { PodcastStore(writableDatabase) }
@@ -50,7 +50,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         db.execSQL(
             "CREATE TABLE sources(id INTEGER PRIMARY KEY,title TEXT,cursor INTEGER DEFAULT 0,complete INTEGER DEFAULT 0,document_cursor INTEGER DEFAULT 0,documents_complete INTEGER DEFAULT 0,newest INTEGER DEFAULT 0,document_newest INTEGER DEFAULT 0)"
         )
-        db.execSQL("CREATE TABLE playlists(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT,description TEXT NOT NULL DEFAULT '',cover_url TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0,position INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE playlists(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT,description TEXT NOT NULL DEFAULT '',cover_url TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0,position INTEGER NOT NULL DEFAULT 0,mix_enabled INTEGER NOT NULL DEFAULT 0)")
         db.execSQL(
             "CREATE TABLE playlist_tracks(playlist INTEGER,track TEXT,position INTEGER,PRIMARY KEY(playlist,track))"
         )
@@ -107,6 +107,7 @@ class Library(private val platform: Platform) : AutoCloseable {
             if (!hasPlaylistColumn("cover_url"))
                 db.execSQL("ALTER TABLE playlists ADD COLUMN cover_url TEXT NOT NULL DEFAULT ''")
         }
+        if (oldVersion < 23) ensurePlaylistMixStorage(db)
         if (oldVersion < 6) sync.install(db)
         if (oldVersion < 7) sync.migrate(db)
         if (oldVersion < 11) sync.migratePlaylistMetadata(db)
@@ -152,6 +153,17 @@ class Library(private val platform: Platform) : AutoCloseable {
         if (oldVersion < 20) createCrossfadeEnvelopeStorage(db)
         if (oldVersion < 21) createAutomationStorage(db)
         if (oldVersion < 22) createMixAnalysisStorage(db)
+    }
+
+    private fun ensurePlaylistMixStorage(db: SqlDatabase) {
+        val hasMixEnabled =
+            db.rawQuery("PRAGMA table_info(playlists)", null).use { cursor ->
+                var found = false
+                while (cursor.moveToNext()) if (cursor.getString(1) == "mix_enabled") found = true
+                found
+            }
+        if (!hasMixEnabled)
+            db.execSQL("ALTER TABLE playlists ADD COLUMN mix_enabled INTEGER NOT NULL DEFAULT 0")
     }
 
     private fun addTrackFacetStorage(db: SqlDatabase) {
@@ -432,6 +444,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         // MIG-01 safety net: even a database already stamped with the current
         // user_version is repaired if an earlier albums table lacks `account`.
         createAlbumStorage(db)
+        ensurePlaylistMixStorage(db)
         createLoudnessStorage(db)
         createRadioHistoryStorage(db)
         createCrossfadeEnvelopeStorage(db)
@@ -542,7 +555,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                         .add(c.getString(1))
                 }
             db.rawQuery(
-                    "SELECT id,name,description,cover_url,created_at,updated_at FROM playlists WHERE account=? ORDER BY position, name",
+                    "SELECT id,name,description,cover_url,created_at,updated_at,mix_enabled FROM playlists WHERE account=? ORDER BY position, name",
                     arrayOf(sync.account.toString()),
                 )
                 .use { c ->
@@ -556,6 +569,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                                 c.getString(3),
                                 c.getLong(4),
                                 c.getLong(5),
+                                c.getInt(6) == 1,
                             )
                     }
                 }
@@ -1000,6 +1014,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         tracks: List<String> = emptyList(),
         description: String = "",
         coverUrl: String = "",
+        mixEnabled: Boolean = false,
     ): Long =
         withContext(Dispatchers.IO) {
             require(name.isNotBlank()) { tr(R.string.playlist_name_required) }
@@ -1021,6 +1036,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                             put("created_at", now)
                             put("updated_at", now)
                             put("position", position)
+                            put("mix_enabled", if (mixEnabled) 1 else 0)
                             put("account", sync.account)
                         },
                     )
@@ -1035,6 +1051,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                     linkedMapOf<String, Any?>(
                         "playlist/$uid/name" to name.trim().take(80),
                         "playlist/$uid/metadata" to JSONObject().put("description", description.trim().take(512)).put("cover", coverUrl.trim().take(400_000)),
+                        "playlist/$uid/mix" to mixEnabled,
                         "playlist/$uid/order" to JSONArray(ids),
                     )
                 for (track in ids) values["playlist/$uid/member/$track"] = true
@@ -2117,6 +2134,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                             .apply {
                                 if (includeDiagnostics) put("cover", playlist.coverUrl)
                             }
+                            .put("mix", playlist.mixEnabled)
                             .put("tracks", JSONArray(playlist.tracks))
                     )
                 }
@@ -2222,6 +2240,38 @@ class Library(private val platform: Platform) : AutoCloseable {
         }
         reload()
     }
+
+    suspend fun setPlaylistMixEnabled(id: Long, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            val changed =
+                writableDatabase.transaction {
+                    val row =
+                        rawQuery(
+                                "SELECT sync_id,mix_enabled FROM playlists WHERE id=? AND account=?",
+                                arrayOf(id.toString(), sync.account.toString()),
+                            )
+                            .use { c ->
+                                if (!c.moveToFirst()) null
+                                else c.getString(0) to (c.getInt(1) == 1)
+                            }
+                    if (row == null || row.second == enabled) return@transaction false
+                    val updated =
+                        update(
+                            "playlists",
+                            Values().apply {
+                                put("mix_enabled", if (enabled) 1 else 0)
+                                put("updated_at", System.currentTimeMillis())
+                            },
+                            "id=? AND account=?",
+                            arrayOf(id.toString(), sync.account.toString()),
+                        )
+                    if (updated > 0) {
+                        sync.edit(this, mapOf("playlist/${row.first}/mix" to enabled))
+                        true
+                    } else false
+                }
+            if (changed) reload()
+        }
 
     suspend fun reorderPlaylist(id: Long, order: List<String>) =
         withContext(Dispatchers.IO) {

@@ -10,13 +10,13 @@ The synchronisation channel is not a music source, an MCat destination, or the S
 
 ## Local persistence
 
-- The library is stored in the local SQLite database named `library.db`, currently schema version 22.
+- The library is stored in the local SQLite database named `library.db`, currently schema version 23.
 - Tracks, sources, profiles, playlists and playlist membership are represented in the catalogue.
-- Playlists carry `created_at`, `updated_at` and a local `position` used for custom ordering. Playlist timestamps and display order are local-first; the custom order is not part of CloudSync.
+- Playlists carry `created_at`, `updated_at`, a local `position` used for custom ordering and `mix_enabled` (schema 23, default `false`/Normal). Playlist timestamps and display order are local-first; the custom order is not part of CloudSync. The playlist Mix flag is synced separately and exported as `"mix"`; older playlists without the column/record default to `false` (Normal).
 - Playback progress has a local `playback_progress` table.
 - Android and desktop maintain independent databases.
 - TDLib file identifiers are cleared when a client lifetime changes; durable Telegram message/document references remain in the catalogue.
-- Local-only radio sidecar stores (`radio_endpoints_v1` fallback endpoints and `radio_diagnostics_v1` bounded diagnostics), the radio discovery history/wishlist tables (`radio_song_history`, `radio_song_wishlist`), the crossfade envelope cache (`crossfade_envelopes`), the beat/mix analysis cache (`mix_analyses`) and the automation tables (`automation_rules`, `automation_meta`) are per-device data: they are not exported (including CSV), not part of CloudSync/`LibrarySync`, and are never sent to Telegram; the mood continuation preference (`mood_continuation_mode`) and the Automix preferences (`automix_enabled`, `automix_max_tempo_percent`) are likewise per-device data: they are not exported (including CSV), not part of CloudSync/`LibrarySync`, and are never sent to Telegram.
+- Local-only radio sidecar stores (`radio_endpoints_v1` fallback endpoints and `radio_diagnostics_v1` bounded diagnostics), the radio discovery history/wishlist tables (`radio_song_history`, `radio_song_wishlist`), the crossfade envelope cache (`crossfade_envelopes`), the beat/mix analysis cache (`mix_analyses`, schema 22, still local-only) and the automation tables (`automation_rules`, `automation_meta`) are per-device data: they are not exported (including CSV), not part of CloudSync/`LibrarySync`, and are never sent to Telegram; the mood continuation preference (`mood_continuation_mode`) and the Automix preferences (`automix_enabled`, `automix_max_tempo_percent`) are likewise per-device data: they are not exported (including CSV), not part of CloudSync/`LibrarySync`, and are never sent to Telegram.
 
 ## CloudSync protocol
 
@@ -52,6 +52,7 @@ The synchronisation channel is not a music source, an MCat destination, or the S
 - Selected Telegram profile metadata.
 - Favourites.
 - Playlist identity, name, membership and ordering.
+- Playlist transition mode as an independent synchronised Boolean record `playlist/<uuid>/mix` (not part of playlist metadata), seeded/materialised/exported as `"mix"`. A missing record defaults to `false` (Normal). The wire format remains `6` (`mlib-sync/6`); old 0.1.95 peers drop the unknown `playlist/<uuid>/mix` record, so mixed-version sync may omit Mix on a new device.
 - The supported shared application settings.
 
 Actual audio files, local filesystem paths and TDLib authorisation/session data are not part of the sync records.
@@ -59,6 +60,7 @@ Actual audio files, local filesystem paths and TDLib authorisation/session data 
 ## Data deliberately kept per device
 
 - Playback queue and current playback position/progress.
+- Playback queue source context (`sourcePlaylistId`) and Smart DJ Mix override (`mix_override`), persisted locally with the queue and validated on restore (missing/deleted `sourcePlaylistId` is cleared at start; the override is preserved independently).
 - Playback speed, order and repeat mode.
 - Download/cache files and temporary audio.
 - Radio discovery history and wishlist (`radio_song_history`/`radio_song_wishlist`), radio fallback endpoints (`radio_endpoints_v1`), radio diagnostics (`radio_diagnostics_v1`), crossfade envelopes (`crossfade_envelopes`), beat/mix analyses (`mix_analyses`) and automation rules/meta (`automation_rules`/`automation_meta`, including Travel Mode presets); these are local-only and never synced. The local Automix preferences (`automix_enabled`, `automix_max_tempo_percent`) and `mood_continuation_mode` are also local-only and not in the sync settings whitelist.
@@ -117,13 +119,13 @@ Esta correcção não altera o protocolo CloudSync. A migração, preservação 
 
 ## Correcção de baseline documental — 05-12-2026 (histórica)
 
-> **HISTÓRICO:** esta secção registou o estado na 0.1.44. O schema atual é **22**; ver a secção seguinte.
+> **HISTÓRICO:** esta secção registou o estado na 0.1.44. O schema atual é **23**; ver a secção seguinte.
 
 **Schema SQLite na data: 13.** `Library.kt` abria `library.db` com versão 13. As migrações 12 e 13 acrescentam, respetivamente, `created_at`/`updated_at` e `position` à tabela `playlists`, de forma idempotente. A ordem personalizada de playlists é local e não é sincronizada pelo CloudSync. As datas de criação/alteração são gravadas localmente e atualizadas ao renomear, alterar metadados, reordenar faixas, adicionar e remover. O protocolo CloudSync mantém-se inalterado.
 
-## Schema atual — 14-12-2026
+## Schema atual — 15-12-2026
 
-**Schema SQLite atual: 22.** `Library.kt` abre `library.db` com versão 22 e contém migrações até essa versão. A evolução desde a correcção de 05-12-2026:
+**Schema SQLite atual: 23.** `Library.kt` abre `library.db` com versão 23 e contém migrações até essa versão. A evolução desde a correcção de 05-12-2026:
 
 - **Schema 14 (0.1.51, Smart Library):** acrescenta `tracks.year` e `tracks.genre` com índices, e faz backfill a partir dos álbuns; o ano `0` e o género vazio significam “desconhecido”.
 - **Schema 15 (0.1.52, Metadata Center M1):** acrescenta a proveniência e os locks de ano/género (`year_source`/`year_locked`, `genre_source`/`genre_locked`) e as tabelas de trabalho/histórico `metadata_jobs` e `metadata_changes`, com backfill `LEGACY` e sync aditivo dos locks.
@@ -137,6 +139,7 @@ Esta correcção não altera o protocolo CloudSync. A migração, preservação 
 
 - **Sem alteração de schema na 0.1.93 (guarda de metadados da estação no histórico da rádio e agrupamento):** o schema SQLite **mantém-se 21** (sem migração). A limpeza de metadados da própria estação elimina linhas poluídas existentes apenas nas tabelas locais `radio_song_history` e `radio_song_wishlist` (incluindo todas as linhas, sem limite de 500), é apenas local e não afeta exportação, `LibrarySync` nem CloudSync.
 - **Sem alteração de schema na 0.1.94 (continuação na mesma mood):** o schema SQLite **mantém-se 21** (sem novas tabelas, migração, exportação ou sincronização). A preferência `mood_continuation_mode` é **apenas local** e não faz parte da whitelist de sincronização do `LibrarySync`/CloudSync. As faixas acrescentadas à fila persistem através das chaves existentes de fila/posição de reprodução (`playback_progress`/fila) e da validação de restauro existente, tornando-se uma fila normal persistida; não é criada nenhuma tabela nova.
-- **Schema 22 (0.1.95, Automix local com batidas emparelhadas):** acrescenta a tabela local `mix_analyses`, indexada por `track_id` (chave única), com `file_key`, `source_size`, `source_mtime`, `analysis_version`, `analyzed_at`, `bpm`, `beat_period_ms`, `first_beat_ms`, `first_downbeat_ms`, `first_audible_ms`, `phrase_beats`, `confidence`, `energy` e `duration_ms`, índices por `analysis_version` e `file_key` e reparo idempotente em `onOpen` (colunas em falta adicionadas, linhas sem chave/duplicadas removidas, índices garantidos; uma tabela sem `track_id` é reconstruída por ser cache local recalculável). A frescura é revalidada por `analysis_version`, `file_key` opcional e tamanho/mtime da fonte, com normalização de versão; registos antigos ou alterados são reanalisados. É uma cache **apenas local**: não é exportada nem sincronizada via CloudSync/`LibrarySync` e não faz parte do protocolo de sync. As preferências de Automix `automix_enabled` (predefinição false) e `automix_max_tempo_percent` (predefinição 6, permitidos 4/6/8%) são igualmente locais e não fazem parte da whitelist de sincronização do `LibrarySync`/CloudSync.
+- **Schema 22 (0.1.95, Automix local com batidas emparelhadas):** acrescenta a tabela local `mix_analyses`, indexada por `track_id` (chave única), com `file_key`, `source_size`, `source_mtime`, `analysis_version`, `analyzed_at`, `bpm`, `beat_period_ms`, `first_beat_ms`, `first_downbeat_ms`, `first_audible_ms`, `phrase_beats`, `confidence`, `energy` e `duration_ms`, índices por `analysis_version` e `file_key` e reparo idempotente em `onOpen` (colunas em falta adicionadas, linhas sem chave/duplicadas removidas, índices garantidos; uma tabela sem `track_id` é reconstruída por ser cache local recalculável). A frescura é revalidada por `analysis_version`, `file_key` opcional e tamanho/mtime da fonte, com normalização de versão; registos antigos ou alterados são reanalisados. É uma cache **apenas local**: não é exportada nem sincronizada via CloudSync/`LibrarySync` e não faz parte do protocolo de sync. As preferências de Automix `automix_enabled` (predefinição false) e `automix_max_tempo_percent` (predefinição 6, permitidos 4/6/8%) são igualmente locais e não fazem parte da whitelist de sincronização do `LibrarySync`/CloudSync. Na 0.1.96 estas preferências legadas mantêm-se locais mas já não ativam o Mix; o limite de tempo continua a ser uma preferência local com predefinição 6.
+- **Schema 23 (0.1.96, Mix por playlist e DJ Mix):** acrescenta a coluna `playlists.mix_enabled` (booleano, predefinição `false`/Normal) por migração aditiva e idempotente, com reparo na abertura; playlists existentes ficam Normal/false. O estado Mix é sincronizado como um registo booleano independente `playlist/<uuid>/mix` (fora dos metadados da playlist), semeado/materializado/exportado como `"mix"`, e valores em falta assumem `false`. A fila guarda localmente `sourcePlaylistId` e `mix_override`, restaurados com validação de existência (um `sourcePlaylistId` em falta/eliminado é limpo no arranque). A cache `mix_analyses` do schema 22 continua a ser apenas local e não é alterada nem sincronizada. O formato de arame do CloudSync mantém-se **6** (`mlib-sync/6`), mas clientes antigos 0.1.95 descartam o registo desconhecido `playlist/<uuid>/mix`, pelo que a sincronização entre versões mistas pode omitir o Mix num dispositivo novo.
 
 O wire format do CloudSync mantém-se **6** (`mlib-sync/6`). O schema é local; a migração continua aditiva e nunca reinicia a biblioteca.

@@ -197,15 +197,32 @@ fun main(arguments: Array<String>) {
                     ) {
                             SpotygramTheme(theme) {
                                 SpotygramUI(app, controls, false,
-                                    onStartPlayback = { tracks, index, order -> queue.start(tracks, index, order ?: app.playbackMode.value.order) },
-                                    onStartPlaybackTransient = { tracks, index, order ->
-                                        queue.start(tracks, index, order = order, persistMode = false)
+                                    onStartPlayback = { tracks, index, order, sourcePlaylistId, mixOverride ->
+                                        queue.start(
+                                            tracks,
+                                            index,
+                                            order ?: app.playbackMode.value.order,
+                                            sourcePlaylistId = sourcePlaylistId,
+                                            mixOverride = mixOverride,
+                                        )
+                                    },
+                                    onStartPlaybackTransient = { tracks, index, order, sourcePlaylistId, mixOverride ->
+                                        queue.start(
+                                            tracks,
+                                            index,
+                                            order = order,
+                                            persistMode = false,
+                                            sourcePlaylistId = sourcePlaylistId,
+                                            mixOverride = mixOverride,
+                                        )
                                     },
                                     onStartMoodPlayback = { tracks, index ->
                                         queue.startWithMoodContinuation(
                                             tracks,
                                             index,
                                             persistMode = false,
+                                            sourcePlaylistId = null,
+                                            mixOverride = false,
                                         )
                                     },
                                     onImport = ::importFiles,

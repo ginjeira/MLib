@@ -53,7 +53,7 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 120_000L,
                 speed = 1.5f,
-                automixEnabled = false,
+                mixActive = false,
                 maxTempoPercent = DEFAULT_AUTOMIX_MAX_TEMPO_PERCENT,
                 outgoingMix = outgoingMix,
                 incomingMix = incomingMix,
@@ -67,6 +67,7 @@ class AutomixSchedulingTest {
         assertFalse(prepared)
         assertNull(target.plan)
         assertFalse(target.trueMix)
+        assertEquals(CrossfadeTransitionKind.CROSSFADE, target.kind)
         assertEquals(adaptive.fadeMs, target.fadeMs)
         assertEquals(adaptive.adaptive, target.adaptive)
         assertEquals(expectedDelay, target.delayMs)
@@ -85,7 +86,7 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 0L,
                 speed = 1f,
-                automixEnabled = true,
+                mixActive = true,
                 maxTempoPercent = DEFAULT_AUTOMIX_MAX_TEMPO_PERCENT,
                 outgoingMix = outgoingMix,
                 incomingMix = incomingMix,
@@ -95,6 +96,7 @@ class AutomixSchedulingTest {
                 },
             )
         assertTrue(target.trueMix)
+        assertEquals(CrossfadeTransitionKind.MIX, target.kind)
         val plan = target.plan
         assertNotNull(plan)
         plan!!
@@ -121,11 +123,12 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 0L,
                 speed = 2f,
-                automixEnabled = true,
+                mixActive = true,
                 outgoingMix = outgoingMix,
                 incomingMix = incomingMix,
             )
         assertTrue(mixTarget.trueMix)
+        assertEquals(CrossfadeTransitionKind.MIX, mixTarget.kind)
         assertEquals(84_000L, mixTarget.delayMs)
 
         val adaptive = adaptiveCrossfadeFadeMs(8_000L)
@@ -135,11 +138,12 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 100_000L,
                 speed = 2f,
-                automixEnabled = true,
+                mixActive = true,
                 outgoingMix = outgoingMix,
                 incomingMix = analysis(bpm = 170.0),
             )
         assertNull(adaptiveTarget.plan)
+        assertEquals(CrossfadeTransitionKind.MIX, adaptiveTarget.kind)
         assertEquals("plan_rejected", adaptiveTarget.automixFallbackReason)
         assertEquals(adaptive.fadeMs, adaptiveTarget.fadeMs)
         assertEquals(32_000L, adaptiveTarget.delayMs)
@@ -155,12 +159,13 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 0L,
                 speed = 1f,
-                automixEnabled = true,
+                mixActive = true,
                 maxTempoPercent = 6,
                 outgoingMix = outgoing,
                 incomingMix = incoming,
             )
         assertNull(rejected.plan)
+        assertEquals(CrossfadeTransitionKind.MIX, rejected.kind)
         assertEquals("plan_rejected", rejected.automixFallbackReason)
         assertEquals(8_000L, rejected.fadeMs)
         assertEquals(172_000L, rejected.delayMs)
@@ -171,12 +176,13 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 0L,
                 speed = 1f,
-                automixEnabled = true,
+                mixActive = true,
                 maxTempoPercent = 8,
                 outgoingMix = outgoing,
                 incomingMix = incoming,
             )
         assertTrue(accepted.trueMix)
+        assertEquals(CrossfadeTransitionKind.MIX, accepted.kind)
         assertEquals(120.0 / 128.0, accepted.plan!!.incomingTempoRatio, 1e-9)
     }
 
@@ -196,13 +202,14 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 100_000L,
                 speed = 1f,
-                automixEnabled = true,
+                mixActive = true,
                 outgoingMix = valid,
                 incomingMix = null,
                 outgoingEnvelope = outgoingEnvelope,
                 incomingEnvelope = incomingEnvelope,
             )
         assertNull(missing.plan)
+        assertEquals(CrossfadeTransitionKind.MIX, missing.kind)
         assertEquals("analysis_missing", missing.automixFallbackReason)
         assertEquals(adaptive.fadeMs, missing.fadeMs)
         assertEquals(expectedDelay, missing.delayMs)
@@ -214,13 +221,14 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 100_000L,
                 speed = 1f,
-                automixEnabled = true,
+                mixActive = true,
                 outgoingMix = valid,
                 incomingMix = valid.copy(confidence = 0.2f),
                 outgoingEnvelope = outgoingEnvelope,
                 incomingEnvelope = incomingEnvelope,
             )
         assertNull(lowConfidence.plan)
+        assertEquals(CrossfadeTransitionKind.MIX, lowConfidence.kind)
         assertEquals("plan_rejected", lowConfidence.automixFallbackReason)
         assertEquals(adaptive.fadeMs, lowConfidence.fadeMs)
 
@@ -230,11 +238,12 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 100_000L,
                 speed = 1f,
-                automixEnabled = true,
+                mixActive = true,
                 outgoingMix = valid,
                 incomingMix = valid.copy(analysisVersion = MIX_ANALYSIS_VERSION + 1),
             )
         assertNull(invalidVersion.plan)
+        assertEquals(CrossfadeTransitionKind.MIX, invalidVersion.kind)
         assertEquals("plan_rejected", invalidVersion.automixFallbackReason)
     }
 
@@ -248,11 +257,12 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 168_200L,
                 speed = 1f,
-                automixEnabled = true,
+                mixActive = true,
                 outgoingMix = outgoingMix,
                 incomingMix = incomingMix,
             )
         assertNull(target.plan)
+        assertEquals(CrossfadeTransitionKind.MIX, target.kind)
         assertEquals("missed", target.automixFallbackReason)
         assertEquals(adaptive.fadeMs, target.fadeMs)
         assertEquals(
@@ -271,11 +281,12 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 168_050L,
                 speed = 1f,
-                automixEnabled = true,
+                mixActive = true,
                 outgoingMix = outgoingMix,
                 incomingMix = incomingMix,
             )
         assertTrue(target.trueMix)
+        assertEquals(CrossfadeTransitionKind.MIX, target.kind)
         assertEquals(0L, target.delayMs)
         val missed =
             resolveCrossfadeTransition(
@@ -283,11 +294,12 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 168_101L,
                 speed = 1f,
-                automixEnabled = true,
+                mixActive = true,
                 outgoingMix = outgoingMix,
                 incomingMix = incomingMix,
             )
         assertNull(missed.plan)
+        assertEquals(CrossfadeTransitionKind.MIX, missed.kind)
         assertEquals("missed", missed.automixFallbackReason)
     }
 
@@ -301,7 +313,7 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 0L,
                 speed = 1f,
-                automixEnabled = true,
+                mixActive = true,
                 outgoingMix = outgoingMix,
                 incomingMix = incomingMix,
                 prepareTrueMix = {
@@ -311,6 +323,7 @@ class AutomixSchedulingTest {
             )
         assertEquals(1, calls)
         assertNull(failed.plan)
+        assertEquals(CrossfadeTransitionKind.MIX, failed.kind)
         assertEquals("prepare_failed", failed.automixFallbackReason)
         assertEquals(8_000L, failed.fadeMs)
         assertEquals(172_000L, failed.delayMs)
@@ -322,7 +335,7 @@ class AutomixSchedulingTest {
                 durationMs = 180_000L,
                 positionMs = 0L,
                 speed = 1f,
-                automixEnabled = true,
+                mixActive = true,
                 outgoingMix = outgoingMix,
                 incomingMix = analysis(bpm = 170.0),
                 prepareTrueMix = {
@@ -331,6 +344,7 @@ class AutomixSchedulingTest {
                 },
             )
         assertNull(invalid.plan)
+        assertEquals(CrossfadeTransitionKind.MIX, invalid.kind)
         assertEquals(1, calls)
         assertEquals("plan_rejected", invalid.automixFallbackReason)
     }

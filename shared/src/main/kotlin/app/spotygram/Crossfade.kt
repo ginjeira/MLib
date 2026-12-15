@@ -75,6 +75,12 @@ enum class CrossfadePhase {
     CANCELLED,
 }
 
+/** Envelope used by a true overlap. Existing crossfades stay equal-power; Mix is DJ-style. */
+enum class CrossfadeCurve {
+    EQUAL_POWER,
+    MIX,
+}
+
 /** Per-engine gains in `0..1`. The idle state plays the outgoing engine only. */
 data class CrossfadeGains(val outgoing: Float, val incoming: Float) {
     companion object {
@@ -92,6 +98,41 @@ fun equalPowerGains(progress: Float): CrossfadeGains {
     return CrossfadeGains(
         cos(safe * PI / 2.0).toFloat().coerceIn(0f, 1f),
         sin(safe * PI / 2.0).toFloat().coerceIn(0f, 1f),
+    )
+}
+
+/** Plateau gain used by the Mix curve to trim headroom without creating a midpoint dip. */
+private const val MIX_PLATEAU_GAIN = 0.85f
+private const val MIX_RISE_END = 0.32f
+private const val MIX_FALL_START = 0.65f
+
+private fun smoothStep(t: Float): Float {
+    val x = t.coerceIn(0f, 1f)
+    return x * x * (3f - 2f * x)
+}
+
+/**
+ * DJ-style Mix overlap: incoming rises quickly to a near-full plateau while the outgoing track
+ * trims slightly for headroom, both hold the plateau through the middle, then outgoing falls out
+ * while incoming eases to full gain. Exact endpoints are `(1, 0)` and `(0, 1)`.
+ */
+fun mixGains(progress: Float): CrossfadeGains {
+    val safe = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    val outgoing =
+        when {
+            safe <= MIX_RISE_END -> 1f - (1f - MIX_PLATEAU_GAIN) * smoothStep(safe / MIX_RISE_END)
+            safe <= MIX_FALL_START -> MIX_PLATEAU_GAIN
+            else -> MIX_PLATEAU_GAIN * (1f - smoothStep((safe - MIX_FALL_START) / (1f - MIX_FALL_START)))
+        }
+    val incoming =
+        when {
+            safe <= MIX_RISE_END -> MIX_PLATEAU_GAIN * smoothStep(safe / MIX_RISE_END)
+            safe <= MIX_FALL_START -> MIX_PLATEAU_GAIN
+            else -> MIX_PLATEAU_GAIN + (1f - MIX_PLATEAU_GAIN) * smoothStep((safe - MIX_FALL_START) / (1f - MIX_FALL_START))
+        }
+    return CrossfadeGains(
+        outgoing.coerceIn(0f, 1f),
+        incoming.coerceIn(0f, 1f),
     )
 }
 
@@ -142,6 +183,8 @@ class TrueCrossfadeMachine {
         private set
     var startedAtMs: Long = 0L
         private set
+    var curve: CrossfadeCurve = CrossfadeCurve.EQUAL_POWER
+        private set
 
     private var handedOff = false
 
@@ -156,15 +199,18 @@ class TrueCrossfadeMachine {
         repeatMode: Int,
         hasNext: Boolean,
         incomingReady: Boolean,
+        curve: CrossfadeCurve = CrossfadeCurve.EQUAL_POWER,
     ): Boolean {
         if (phase == CrossfadePhase.CROSSFADING) return false
         if (!hasNext || !incomingReady || repeatMode == Player.REPEAT_MODE_ONE || fadeMs <= 0L) {
             this.fadeMs = 0L
+            this.curve = CrossfadeCurve.EQUAL_POWER
             phase = if (hasNext) CrossfadePhase.PREROLL else CrossfadePhase.IDLE
             handedOff = false
             return false
         }
         this.fadeMs = fadeMs
+        this.curve = curve
         startedAtMs = nowMs
         handedOff = false
         phase = CrossfadePhase.CROSSFADING
@@ -196,7 +242,12 @@ class TrueCrossfadeMachine {
             phase = CrossfadePhase.HANDOFF
             return CrossfadeTick(CrossfadePhase.HANDOFF, CrossfadeGains(0f, 1f))
         }
-        return CrossfadeTick(CrossfadePhase.CROSSFADING, equalPowerGains(progress))
+        val gains =
+            when (curve) {
+                CrossfadeCurve.EQUAL_POWER -> equalPowerGains(progress)
+                CrossfadeCurve.MIX -> mixGains(progress)
+            }
+        return CrossfadeTick(CrossfadePhase.CROSSFADING, gains)
     }
 
     /** Aborts an active fade. The caller restores the outgoing engine to full volume. */
@@ -211,6 +262,7 @@ class TrueCrossfadeMachine {
                 else -> phase
             }
         fadeMs = 0L
+        curve = CrossfadeCurve.EQUAL_POWER
         handedOff = false
     }
 
@@ -218,12 +270,14 @@ class TrueCrossfadeMachine {
     fun completeHandoff() {
         if (phase == CrossfadePhase.HANDOFF) phase = CrossfadePhase.IDLE
         fadeMs = 0L
+        curve = CrossfadeCurve.EQUAL_POWER
         handedOff = false
     }
 
     fun reset() {
         phase = CrossfadePhase.IDLE
         fadeMs = 0L
+        curve = CrossfadeCurve.EQUAL_POWER
         startedAtMs = 0L
         handedOff = false
     }

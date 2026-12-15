@@ -8,6 +8,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.json.JSONObject
 import org.junit.Test
 import kotlinx.coroutines.runBlocking
 
@@ -763,7 +764,7 @@ class LibraryMigrationTest {
                     it.moveToFirst()
                     it.getInt(0)
                 }
-            assertEquals(22, version)
+            assertEquals(23, version)
             val tables =
                 db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
                     buildList {
@@ -840,7 +841,7 @@ class LibraryMigrationTest {
                     it.moveToFirst()
                     it.getInt(0)
                 }
-            assertEquals(22, version)
+            assertEquals(23, version)
         }
 
         val repaired = library(root)
@@ -959,7 +960,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(22, version)
+                assertEquals(23, version)
                 val columns =
                     db.rawQuery("PRAGMA table_info(crossfade_envelopes)", null).use { c ->
                         buildList { while (c.moveToNext()) add(c.getString(1)) }
@@ -1049,7 +1050,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(22, version)
+                assertEquals(23, version)
                 db.execSQL("DROP INDEX IF EXISTS crossfade_envelopes_version")
                 db.execSQL("DROP INDEX IF EXISTS crossfade_envelopes_file_key")
                 db.execSQL("ALTER TABLE crossfade_envelopes DROP COLUMN tail_fade_ms")
@@ -1198,7 +1199,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(22, version)
+                assertEquals(23, version)
                 val tables =
                     db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
                         buildList { while (c.moveToNext()) add(c.getString(0)) }
@@ -1292,7 +1293,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(22, version)
+                assertEquals(23, version)
                 db.execSQL("DROP INDEX IF EXISTS automation_rules_position")
                 db.execSQL("ALTER TABLE automation_rules DROP COLUMN preset")
                 db.execSQL("ALTER TABLE automation_rules DROP COLUMN updated_at")
@@ -1458,7 +1459,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(22, version)
+                assertEquals(23, version)
                 val tables =
                     db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
                         buildList { while (c.moveToNext()) add(c.getString(0)) }
@@ -1556,7 +1557,7 @@ class LibraryMigrationTest {
                         it.moveToFirst()
                         it.getInt(0)
                     }
-                assertEquals(22, version)
+                assertEquals(23, version)
                 db.execSQL("DROP INDEX IF EXISTS mix_analyses_version")
                 db.execSQL("DROP INDEX IF EXISTS mix_analyses_file_key")
                 db.execSQL("ALTER TABLE mix_analyses DROP COLUMN energy")
@@ -1686,6 +1687,373 @@ class LibraryMigrationTest {
                 library.close()
             }
         } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun upgradingSchemaTwentyTwoAddsPlaylistMixColumnAndPreservesData() = runBlocking {
+        val root = Files.createTempDirectory("mlib-mix-schema-twenty-two").toFile()
+        val trackId = "1:10"
+        try {
+            val initial = library(root)
+            try {
+                initial.reload()
+                initial.source(ChatChoice(1, "Source"), true)
+                initial.upsert(
+                    listOf(
+                        Track(trackId, 1, 10, 100, "Kept", "Artist", 180, 1_000, "Source", 1),
+                    ),
+                )
+                initial.reload()
+                initial.createPlaylist(
+                    "Legacy List",
+                    listOf(trackId),
+                    description = "Kept description",
+                    coverUrl = "https://example.test/legacy.jpg",
+                )
+                assertTrue(
+                    initial.mixAnalysisStore.put(
+                        MixAnalysisRecord(
+                            trackId = trackId,
+                            fileKey = "fk-kept",
+                            analysis =
+                                TrackMixAnalysis(
+                                    bpm = 128.0,
+                                    beatPeriodMs = 468.75,
+                                    firstBeatMs = 0L,
+                                    firstDownbeatMs = 0L,
+                                    confidence = 0.8f,
+                                    durationMs = 60_000L,
+                                ),
+                        ),
+                    ),
+                )
+            } finally {
+                initial.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL("ALTER TABLE playlists DROP COLUMN mix_enabled")
+                db.execSQL("PRAGMA user_version=22")
+            }
+
+            val upgraded = library(root)
+            try {
+                upgraded.reload()
+                val track = upgraded.state.value.tracks.single()
+                assertEquals("Kept", track.title)
+                val playlist = upgraded.state.value.playlists.single()
+                assertEquals("Legacy List", playlist.name)
+                assertEquals("Kept description", playlist.description)
+                assertEquals("https://example.test/legacy.jpg", playlist.coverUrl)
+                assertEquals(listOf(trackId), playlist.tracks)
+                assertFalse(playlist.mixEnabled)
+                assertEquals("fk-kept", upgraded.mixAnalysisStore.get(trackId)?.fileKey)
+
+                upgraded.setPlaylistMixEnabled(playlist.id, true)
+                assertTrue(upgraded.state.value.playlists.single().mixEnabled)
+            } finally {
+                upgraded.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val version =
+                    db.rawQuery("PRAGMA user_version", null).use {
+                        it.moveToFirst()
+                        it.getInt(0)
+                    }
+                assertEquals(23, version)
+                val columns =
+                    db.rawQuery("PRAGMA table_info(playlists)", null).use { c ->
+                        buildMap {
+                            while (c.moveToNext()) {
+                                put(
+                                    c.getString(1),
+                                    Triple(c.getInt(3) == 1, c.getString(4), c.getString(2)),
+                                )
+                            }
+                        }
+                    }
+                val mix = columns.getValue("mix_enabled")
+                assertTrue(mix.first)
+                assertEquals("0", mix.second)
+                assertEquals("INTEGER", mix.third.uppercase())
+                val stored =
+                    db.rawQuery("SELECT mix_enabled FROM playlists WHERE name='Legacy List'", null)
+                        .use { it.moveToFirst(); it.getInt(0) }
+                assertEquals(1, stored)
+                db.execSQL(
+                    "INSERT INTO playlists(name,description,cover_url,created_at,updated_at,position,account) VALUES('Default', '', '', 1, 1, 1, 0)"
+                )
+                val defaultMix =
+                    db.rawQuery("SELECT mix_enabled FROM playlists WHERE name='Default'", null)
+                        .use { it.moveToFirst(); it.getInt(0) }
+                assertEquals(0, defaultMix)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stampedSchemaTwentyThreeRepairsMissingMixColumnIdempotently() = runBlocking {
+        val root = Files.createTempDirectory("mlib-mix-schema-twenty-three-repair").toFile()
+        try {
+            val initial = library(root)
+            try {
+                initial.reload()
+                val id = initial.createPlaylist("Kept Mix", emptyList(), mixEnabled = true)
+                assertTrue(initial.state.value.playlists.single { it.id == id }.mixEnabled)
+            } finally {
+                initial.close()
+            }
+            // Re-running the schema-22 upgrade with the column already present must be a no-op.
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL("PRAGMA user_version=22")
+            }
+            val guarded = library(root)
+            try {
+                guarded.reload()
+                assertTrue(guarded.state.value.playlists.single().mixEnabled)
+            } finally {
+                guarded.close()
+            }
+            // A database stamped 23 but missing the column is repaired on open.
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL("ALTER TABLE playlists DROP COLUMN mix_enabled")
+                db.execSQL("PRAGMA user_version=23")
+            }
+            val repaired = library(root)
+            try {
+                repaired.reload()
+                assertEquals("Kept Mix", repaired.state.value.playlists.single().name)
+                assertFalse(repaired.state.value.playlists.single().mixEnabled)
+                repaired.setPlaylistMixEnabled(repaired.state.value.playlists.single().id, true)
+                assertTrue(repaired.state.value.playlists.single().mixEnabled)
+            } finally {
+                repaired.close()
+            }
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val columns =
+                    db.rawQuery("PRAGMA table_info(playlists)", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(1)) }
+                    }
+                assertTrue(columns.contains("mix_enabled"))
+                val version =
+                    db.rawQuery("PRAGMA user_version", null).use {
+                        it.moveToFirst()
+                        it.getInt(0)
+                    }
+                assertEquals(23, version)
+            }
+            // Opening again is idempotent and preserves the repaired value.
+            val reopened = library(root)
+            try {
+                reopened.reload()
+                assertTrue(reopened.state.value.playlists.single().mixEnabled)
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun upgradingSchemaFiveSeedsExistingPlaylistMixFalse() = runBlocking {
+        val root = Files.createTempDirectory("mlib-mix-schema-five").toFile()
+        val databaseFile = File(root, "library.db")
+        try {
+            DesktopDatabase(databaseFile).use { db ->
+                db.execSQL("CREATE TABLE tracks(id TEXT PRIMARY KEY,chat INTEGER,message INTEGER,file INTEGER,title TEXT,artist TEXT,duration INTEGER,size INTEGER,source TEXT,date INTEGER,art TEXT DEFAULT '',path TEXT DEFAULT '',liked INTEGER DEFAULT 0,available INTEGER DEFAULT 1,document INTEGER DEFAULT 0,file_key TEXT DEFAULT '',remote_id TEXT DEFAULT '',saved INTEGER DEFAULT 0)")
+                db.execSQL("CREATE TABLE sources(id INTEGER PRIMARY KEY,title TEXT,cursor INTEGER DEFAULT 0,complete INTEGER DEFAULT 0,document_cursor INTEGER DEFAULT 0,documents_complete INTEGER DEFAULT 0,newest INTEGER DEFAULT 0,document_newest INTEGER DEFAULT 0)")
+                db.execSQL("CREATE TABLE playlists(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT)")
+                db.execSQL("CREATE TABLE playlist_tracks(playlist INTEGER,track TEXT,position INTEGER,PRIMARY KEY(playlist,track))")
+                db.execSQL("CREATE TABLE downloads(track TEXT PRIMARY KEY,position INTEGER)")
+                db.execSQL("CREATE TABLE temporary_audio(file_key TEXT PRIMARY KEY,remote_id TEXT NOT NULL,path TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE playback_progress(track TEXT PRIMARY KEY,position INTEGER NOT NULL,duration INTEGER NOT NULL,file_key TEXT NOT NULL,size INTEGER NOT NULL)")
+                db.execSQL("INSERT INTO playlists(id,name) VALUES(1,'Seeded Legacy')")
+                db.execSQL("PRAGMA user_version=5")
+            }
+
+            val upgraded = library(root)
+            try {
+                upgraded.reload()
+                val playlist = upgraded.state.value.playlists.single()
+                assertEquals("Seeded Legacy", playlist.name)
+                assertFalse(playlist.mixEnabled)
+                val uid =
+                    upgraded.sync.records()
+                        .single { it.key.startsWith("playlist/") && it.key.endsWith("/name") }
+                        .key.split('/')[1]
+                val mixRecord = upgraded.sync.records().single { it.key == "playlist/$uid/mix" }
+                assertEquals(false, JSONObject(mixRecord.value).get("v"))
+            } finally {
+                upgraded.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun playlistMixCrudReopenExportAndMetadataStayIndependent() = runBlocking {
+        val root = Files.createTempDirectory("mlib-playlist-mix-crud").toFile()
+        val library = library(root)
+        var defaultId = 0L
+        var mixId = 0L
+        try {
+            library.reload()
+            defaultId = library.createPlaylist("Normal")
+            mixId = library.createPlaylist("With Mix", mixEnabled = true)
+            assertEquals(false, library.state.value.playlists.first { it.id == defaultId }.mixEnabled)
+            assertEquals(true, library.state.value.playlists.first { it.id == mixId }.mixEnabled)
+            val uid =
+                library.sync.records()
+                    .single {
+                        it.key.endsWith("/name") &&
+                            JSONObject(it.value).getString("v") == "Normal"
+                    }
+                    .key
+                    .split('/')[1]
+            assertTrue(
+                library.sync.records()
+                    .single { it.key == "playlist/$uid/mix" }
+                    .value
+                    .contains("false")
+            )
+
+            val beforeMix = library.sync.records().filter { it.key != "playlist/$uid/mix" }
+            library.setPlaylistMixEnabled(defaultId, true)
+            assertEquals(true, library.state.value.playlists.first { it.id == defaultId }.mixEnabled)
+            assertEquals(
+                beforeMix,
+                library.sync.records().filter { it.key != "playlist/$uid/mix" },
+            )
+            assertTrue(
+                library.sync.records()
+                    .single { it.key == "playlist/$uid/mix" }
+                    .value
+                    .contains("true")
+            )
+
+            val mixRecord = library.sync.records().single { it.key == "playlist/$uid/mix" }
+            val metadataBefore = library.sync.records().single { it.key == "playlist/$uid/metadata" }
+            library.updatePlaylistMetadata(defaultId, "Updated", "https://example.test/cover.jpg")
+            assertEquals(
+                mixRecord.clock,
+                library.sync.records().single { it.key == "playlist/$uid/mix" }.clock,
+            )
+            assertTrue(
+                library.sync.records().single { it.key == "playlist/$uid/metadata" }.clock >
+                    metadataBefore.clock
+            )
+            assertTrue(library.state.value.playlists.first { it.id == defaultId }.mixEnabled)
+
+            val metadataAfter = library.sync.records().single { it.key == "playlist/$uid/metadata" }
+            library.setPlaylistMixEnabled(defaultId, false)
+            assertEquals(false, library.state.value.playlists.first { it.id == defaultId }.mixEnabled)
+            assertEquals(
+                metadataAfter,
+                library.sync.records().single { it.key == "playlist/$uid/metadata" },
+            )
+
+            val recordsBeforeNoop = library.sync.records()
+            val updatedBefore = library.state.value.playlists.first { it.id == defaultId }.updatedAt
+            Thread.sleep(5)
+            library.setPlaylistMixEnabled(defaultId, false)
+            library.setPlaylistMixEnabled(999_999L, true)
+            assertEquals(recordsBeforeNoop, library.sync.records())
+            assertEquals(updatedBefore, library.state.value.playlists.first { it.id == defaultId }.updatedAt)
+            assertEquals(false, library.state.value.playlists.first { it.id == defaultId }.mixEnabled)
+
+            val export = JSONObject(library.exportJson())
+            assertEquals(
+                setOf("schema", "exported_at", "tracks", "albums", "playlists", "sources"),
+                export.keys().asSequence().toSet(),
+            )
+            assertEquals(1, export.getInt("schema"))
+            val exported = export.getJSONArray("playlists")
+            val byName =
+                (0 until exported.length()).map { exported.getJSONObject(it) }
+                    .associateBy { it.getString("name") }
+            assertEquals(false, byName.getValue("Normal").getBoolean("mix"))
+            assertEquals(true, byName.getValue("With Mix").getBoolean("mix"))
+            assertEquals("Updated", byName.getValue("Normal").getString("description"))
+        } finally {
+            library.close()
+        }
+        try {
+            val reopened = library(root)
+            try {
+                reopened.reload()
+                assertEquals(
+                    false,
+                    reopened.state.value.playlists.first { it.id == defaultId }.mixEnabled,
+                )
+                assertEquals(
+                    true,
+                    reopened.state.value.playlists.first { it.id == mixId }.mixEnabled,
+                )
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun playlistMixSurvivesRepairCloneAndDuplicateMerge() = runBlocking {
+        val root = Files.createTempDirectory("mlib-playlist-mix-repair").toFile()
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            val deleted =
+                Track(
+                    "1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1,
+                    fileKey = "same-recording",
+                )
+            val available =
+                Track(
+                    "1:11", 1, 11, 101, "Song", "Artist", 180, 1_000, "Source", 2,
+                    fileKey = "same-recording",
+                )
+            library.source(ChatChoice(1, "Source"), true)
+            library.upsert(listOf(deleted, available))
+            library.reload()
+            val playlist = library.createPlaylist("Repair Mix", listOf(deleted.id), mixEnabled = true)
+            val clone = library.createPlaylist("Repair Mix", listOf(deleted.id))
+            library.unavailable(1, listOf(10))
+            assertEquals(1, library.repairPlaylistTracks(playlist))
+            assertEquals(1, library.repairPlaylistTracks(clone))
+            assertEquals(
+                listOf(available.id),
+                library.state.value.playlists.first { it.id == playlist }.tracks,
+            )
+            assertTrue(library.state.value.playlists.first { it.id == playlist }.mixEnabled)
+            assertFalse(library.state.value.playlists.first { it.id == clone }.mixEnabled)
+
+            val source =
+                Track(
+                    "1:20", 1, 20, 200, "Other", "Artist", 180, 1_000, "Source", 3,
+                )
+            val duplicate =
+                Track(
+                    "1:21", 1, 21, 201, "Other", "Artist", 180, 1_000, "Source", 4,
+                )
+            library.upsert(listOf(source, duplicate))
+            library.reload()
+            val mergePlaylist =
+                library.createPlaylist("Merge Mix", listOf(duplicate.id), mixEnabled = true)
+            assertEquals(1, library.mergeTracks(source.id, listOf(duplicate.id)))
+            assertEquals(
+                listOf(source.id),
+                library.state.value.playlists.first { it.id == mergePlaylist }.tracks,
+            )
+            assertTrue(library.state.value.playlists.first { it.id == mergePlaylist }.mixEnabled)
+        } finally {
+            library.close()
             root.deleteRecursively()
         }
     }

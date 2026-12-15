@@ -19,6 +19,8 @@ private const val CROSSFADE_ADAPTIVE_RESCHEDULE_TOLERANCE_MS = CROSSFADE_STEP_MS
 private const val CROSSFADE_MAX_RESCHEDULES = 4
 private const val MIX_ANALYSIS_WAIT_STEP_MS = 1_000L
 
+const val DEFAULT_MIX_CROSSFADE_SECONDS = 8
+
 private const val MOOD_MAX_EXTENSIONS = 4
 private const val MOOD_MAX_APPENDED_TRACKS = 100
 private const val MOOD_CONTINUATION_LIMIT = 20
@@ -71,7 +73,18 @@ data class QueueSnapshot(
     val order: List<Int>,
     val current: Int,
     val next: Int = -1,
+    val mixActive: Boolean = false,
 )
+
+private data class MixContext(
+    val playlistId: Long?,
+    val exists: Boolean,
+    val mixEnabled: Boolean,
+    val mixOverride: Boolean = false,
+) {
+    val mixActive: Boolean
+        get() = mixOverride || (playlistId != null && exists && mixEnabled)
+}
 
 data class MoodContinuationState(
     val promptVisible: Boolean = false,
@@ -82,9 +95,10 @@ data class MoodContinuationState(
 )
 
 /**
- * Outcome of choosing between a beat-matched Automix true mix and the existing adaptive
+ * Outcome of choosing between a beat-matched Mix true transition and the existing adaptive
  * crossfade. A non-null [plan] is a ready true-mix target; otherwise [fadeMs]/[delayMs] carry
- * the identical adaptive decision used when Automix is disabled or falls back.
+ * the adaptive envelope decision. For a Mix queue that fallback still uses [CrossfadeTransitionKind.MIX]
+ * so it never degrades into an equal-power crossfade; non-Mix queues stay CROSSFADE.
  */
 data class CrossfadeTransitionTarget(
     val plan: MixTransitionPlan? = null,
@@ -94,32 +108,35 @@ data class CrossfadeTransitionTarget(
     val outgoingBpm: Double? = null,
     val incomingBpm: Double? = null,
     val automixFallbackReason: String? = null,
+    val kind: CrossfadeTransitionKind = CrossfadeTransitionKind.CROSSFADE,
 ) {
     val trueMix: Boolean
         get() = plan != null
 }
 
 /**
- * Pure scheduling decision for the current/next pair. With Automix enabled it first tries
+ * Pure scheduling decision for the current/next pair. With a Mix queue active it first tries
  * [planMixTransition] with only the supplied cached analyses and [prepareTrueMix]; any
- * missing/invalid/missed plan or failed prepare falls back to the existing adaptive envelope
- * decision. With Automix disabled the result is byte-for-byte the adaptive decision.
+ * missing/invalid/missed plan or failed prepare falls back to the adaptive envelope decision
+ * with kind MIX. Non-Mix queues return byte-for-byte the adaptive CROSSFADE decision.
  */
 fun resolveCrossfadeTransition(
     configuredFadeMs: Long,
     durationMs: Long,
     positionMs: Long,
     speed: Float,
-    automixEnabled: Boolean,
+    mixActive: Boolean = false,
     maxTempoPercent: Int = DEFAULT_AUTOMIX_MAX_TEMPO_PERCENT,
     outgoingMix: TrackMixAnalysis? = null,
     incomingMix: TrackMixAnalysis? = null,
     outgoingEnvelope: TrackEnvelopeSummary? = null,
     incomingEnvelope: TrackEnvelopeSummary? = null,
     prepareTrueMix: (MixTransitionPlan) -> Boolean = { true },
+    automixEnabled: Boolean? = null,
 ): CrossfadeTransitionTarget {
+    val mix = mixActive || automixEnabled == true
     var fallbackReason: String? = null
-    if (automixEnabled) {
+    if (mix) {
         val plan =
             planMixTransition(
                 outgoing = outgoingMix,
@@ -147,6 +164,7 @@ fun resolveCrossfadeTransition(
                     adaptive = false,
                     outgoingBpm = outgoingMix.bpm,
                     incomingBpm = incomingMix.bpm,
+                    kind = CrossfadeTransitionKind.MIX,
                 )
             }
         }
@@ -165,6 +183,7 @@ fun resolveCrossfadeTransition(
         delayMs = delay,
         adaptive = adaptive.adaptive,
         automixFallbackReason = fallbackReason,
+        kind = if (mix) CrossfadeTransitionKind.MIX else CrossfadeTransitionKind.CROSSFADE,
     )
 }
 
@@ -192,13 +211,19 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private var nextGain = NextGainTarget.NONE
     private var crossfadeJob: Job? = null
     private var automixJob: Job? = null
+    private var mixContextJob: Job? = null
+    private val sourcePlaylistIdState = MutableStateFlow<Long?>(null)
+    val sourcePlaylistId: StateFlow<Long?> = sourcePlaylistIdState.asStateFlow()
+    private val mixOverrideState = MutableStateFlow(false)
+    val mixOverride: Boolean
+        get() = mixOverrideState.value
+    private var lastMixContext: MixContext? = null
     private var pendingCrossfadeHandoff = false
     private var crossfadeSchedule: Job? = null
     private var crossfadeStartKey: String? = null
     private var crossfadeSkipLogKey: String? = null
     private var pendingResumeSeekId: String? = null
     private var pendingResumeSeekPosition = 0L
-    private var crossfadeSeconds = 0
     private var gainSettingsVersion = 0L
     /**
      * A gain refresh was requested while a composite owned the engines. It is applied after
@@ -256,6 +281,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         val position: Long,
         val mode: PlaybackMode,
         val progress: Map<String, PlaybackProgress?> = emptyMap(),
+        val sourcePlaylistId: Long? = null,
+        val mixOverride: Boolean = false,
     )
 
     private val saves = Channel<Saved>(Channel.CONFLATED)
@@ -364,40 +391,45 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         .collect { (enabled, preamp) -> exo.setNormalization(enabled, preamp) }
                 }
         }
-        crossfadeSeconds = allowedCrossfadeSeconds(app.crossfadeSeconds.value)
         crossfadeJob =
             scope.launch {
-                app.crossfadeSeconds.collect { seconds ->
-                    crossfadeSeconds = allowedCrossfadeSeconds(seconds)
-                    cancelCrossfadeTransition()
-                }
+                app.crossfadeSeconds.collect { cancelCrossfadeTransition() }
+            }
+        mixContextJob =
+            scope.launch {
+                combine(
+                        app.library.state,
+                        sourcePlaylistIdState,
+                        mixOverrideState,
+                    ) { state, id, override ->
+                        val playlist = id?.let { pid -> state.playlists.firstOrNull { it.id == pid } }
+                        MixContext(id, playlist != null, playlist?.mixEnabled == true, override)
+                    }
+                    .distinctUntilChanged()
+                    .collect { context ->
+                        if (closed || restoring) return@collect
+                        handleMixContext(context)
+                    }
             }
         automixJob =
             scope.launch {
-                var previousEnabled = app.automixEnabled.value
                 var previousPercent = app.automixMaxTempoPercent.value
-                combine(app.automixEnabled, app.automixMaxTempoPercent) { enabled, percent ->
-                        enabled to percent
-                    }
-                    .distinctUntilChanged()
-                    .collect { (enabled, percent) ->
-                        if (enabled == previousEnabled && percent == previousPercent) {
-                            return@collect
-                        }
-                        // Changing only the tempo while Automix stays off cannot affect the
-                        // adaptive transition, so leave that existing path undisturbed.
-                        val relevant = enabled || previousEnabled
-                        previousEnabled = enabled
-                        previousPercent = percent
-                        if (!relevant) return@collect
-                        cancelCrossfadeTransition()
-                        if (exo.isPlaying) scheduleCrossfade(exo.duration)
-                    }
+                app.automixMaxTempoPercent.collect { percent ->
+                    if (percent == previousPercent) return@collect
+                    previousPercent = percent
+                    if (!isMixQueueActive()) return@collect
+                    cancelCrossfadeTransition()
+                    if (exo.isPlaying) scheduleCrossfade(exo.duration)
+                }
             }
         // One IO writer serializes immutable snapshots. Position ticks never rewrite the ID list.
         writer =
             scope.launch(Dispatchers.IO) {
                 var written = ""
+                var writtenPlaylistId: Long? = null
+                var writtenMixOverride = false
+                var playlistWritten = false
+                var writtenPosition: List<Any?>? = null
                 val queuePrefs = app.getSharedPreferences("playback_queue")
                 val positionPrefs = app.getSharedPreferences("playback_position")
                 for (s in saves) {
@@ -410,7 +442,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             }
                         }
                     }
-                    if (written != s.version) {
+                    val contextChanged =
+                        !playlistWritten ||
+                            writtenPlaylistId != s.sourcePlaylistId ||
+                            writtenMixOverride != s.mixOverride
+                    if (written != s.version || contextChanged) {
                         queuePrefs
                             .edit()
                             .putString("version", s.version)
@@ -421,22 +457,38 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             .putBoolean("shuffle", s.mode.shuffle)
                             .putString("order", s.mode.order.name)
                             .putInt("repeat", s.mode.repeat)
+                            .putLong("playlist_id", s.sourcePlaylistId ?: 0L)
+                            .putBoolean("mix_override", s.mixOverride)
                             .commit()
                         written = s.version
+                        writtenPlaylistId = s.sourcePlaylistId
+                        writtenMixOverride = s.mixOverride
+                        playlistWritten = true
                     }
-                    positionPrefs
-                        .edit()
-                        .putString("version", s.version)
-                        .putInt("cursor", s.cursor)
-                        .putLong("position", s.position)
-                        .putBoolean("shuffle", s.mode.shuffle)
-                        .putString("order", s.mode.order.name)
-                        .putString(
-                            "random_path",
-                            if (s.mode.random) JSONArray(s.path).toString() else null,
+                    val randomPath = if (s.mode.random) JSONArray(s.path).toString() else null
+                    val positionState =
+                        listOf(
+                            s.version,
+                            s.cursor,
+                            s.position,
+                            s.mode.shuffle,
+                            s.mode.order.name,
+                            s.mode.repeat,
+                            randomPath,
                         )
-                        .putInt("repeat", s.mode.repeat)
-                        .commit()
+                    if (writtenPosition != positionState) {
+                        positionPrefs
+                            .edit()
+                            .putString("version", s.version)
+                            .putInt("cursor", s.cursor)
+                            .putLong("position", s.position)
+                            .putBoolean("shuffle", s.mode.shuffle)
+                            .putString("order", s.mode.order.name)
+                            .putString("random_path", randomPath)
+                            .putInt("repeat", s.mode.repeat)
+                            .commit()
+                        writtenPosition = positionState
+                    }
                 }
             }
         exo.addListener(
@@ -445,8 +497,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     handler.removeCallbacks(persistSpeed)
                     handler.postDelayed(persistSpeed, 300)
                     if (
-                        app.automixEnabled.value &&
-                            crossfadeSeconds > 0 &&
+                        isMixQueueActive() &&
+                            effectiveCrossfadeSeconds() > 0 &&
                             (crossfadeSchedule?.isActive == true ||
                                 crossfadeStartKey != null ||
                                 crossfadeActive())
@@ -664,6 +716,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     ids = restored.ids
                     path = restored.path
                     cursor = restored.cursor
+                    sourcePlaylistIdState.value = restored.sourcePlaylistId
+                    mixOverrideState.value = restored.mixOverride
                     if (restored.mode.order != mode.order) resetOrder(current)
                     // An active radio stream owns the engine; keep the restored queue in memory
                     // without replacing the stream. A radio last-kind also keeps the saved queue
@@ -684,6 +738,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 // A queued mood start owns the forced flag until it installs its own queue.
                 if (pendingForced) moodForced = true
                 restoring = false
+                syncMixContextBaseline()
                 changed()
                 app.listeningCache.ready()
                 if (
@@ -700,6 +755,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 moodPendingStart = null
                 resetMoodQueueState()
                 restoring = false
+                syncMixContextBaseline()
                 app.notices.emit(friendly(e))
             }
         }
@@ -711,8 +767,10 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         order: PlaybackOrder = savedMode.order,
         repeat: Int = savedMode.repeat,
         persistMode: Boolean = true,
+        sourcePlaylistId: Long? = null,
+        mixOverride: Boolean = false,
     ) {
-        startAndReport(tracks, index, order, repeat, persistMode)
+        startAndReport(tracks, index, order, repeat, persistMode, sourcePlaylistId, mixOverride)
     }
 
     /**
@@ -726,13 +784,26 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         order: PlaybackOrder = savedMode.order,
         repeat: Int = savedMode.repeat,
         persistMode: Boolean = true,
+        sourcePlaylistId: Long? = null,
+        mixOverride: Boolean = false,
     ): Boolean =
-        startInternal(tracks, index, order, repeat, persistMode, moodContinuation = false)
+        startInternal(
+            tracks,
+            index,
+            order,
+            repeat,
+            persistMode,
+            moodContinuation = false,
+            sourcePlaylistId = sourcePlaylistId,
+            mixOverride = mixOverride,
+        )
 
     fun startWithMoodContinuation(
         tracks: List<Track>,
         index: Int = 0,
         persistMode: Boolean = false,
+        sourcePlaylistId: Long? = null,
+        mixOverride: Boolean = false,
     ): Boolean =
         startInternal(
             tracks,
@@ -741,6 +812,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             Player.REPEAT_MODE_OFF,
             persistMode,
             moodContinuation = true,
+            sourcePlaylistId = sourcePlaylistId,
+            mixOverride = mixOverride,
         )
 
     private fun startInternal(
@@ -750,6 +823,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         repeat: Int,
         persistMode: Boolean,
         moodContinuation: Boolean,
+        sourcePlaylistId: Long? = null,
+        mixOverride: Boolean = false,
     ): Boolean {
         if (app.startupError.value.isNotEmpty()) return false
         if (blockedByCleanup()) return false
@@ -771,9 +846,23 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     }
                     if (!scope.isActive) return@launch
                     if (moodContinuation) {
-                        startWithMoodContinuation(tracks, index, persistMode)
+                        startWithMoodContinuation(
+                            tracks,
+                            index,
+                            persistMode,
+                            sourcePlaylistId,
+                            mixOverride,
+                        )
                     } else {
-                        start(tracks, index, order, repeat, persistMode)
+                        start(
+                            tracks,
+                            index,
+                            order,
+                            repeat,
+                            persistMode,
+                            sourcePlaylistId,
+                            mixOverride,
+                        )
                     }
                 }
             if (moodContinuation) {
@@ -791,6 +880,12 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         generation++
         restoring = false
         ids = tracks.map { it.id }
+        val state = app.library.state.value
+        val resolvedSourcePlaylistId =
+            sourcePlaylistId?.takeIf { id -> state.playlists.any { it.id == id } }
+        sourcePlaylistIdState.value = resolvedSourcePlaylistId
+        mixOverrideState.value = mixOverride
+        syncMixContextBaseline()
         val desiredMode = PlaybackMode(order, normalizedRepeat(order, repeat))
         if (persistMode) {
             transientMode = null
@@ -1031,7 +1126,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             app.platform.logCrossfade("next gain preload cleared (no next track)")
             return
         }
-        if (crossfadeSeconds > 0) app.requestCrossfadeEnvelope(item.mediaId)
+        if (effectiveCrossfadeSeconds() > 0) app.requestCrossfadeEnvelope(item.mediaId)
         app.platform.logCrossfade("next gain preload start id=${item.mediaId}")
         nextReplayGainJob =
             scope.launch {
@@ -1108,10 +1203,88 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private fun crossfadeActive(): Boolean =
         app.crossfadeState.value != CrossfadeUiState.IDLE
 
-    /** Requests cached/background mix analyses only while Automix and crossfade are enabled. */
+    private fun currentMixContext(): MixContext {
+        val id = sourcePlaylistIdState.value
+        val override = mixOverrideState.value
+        if (id == null) return MixContext(null, false, false, override)
+        val playlist = app.library.state.value.playlists.firstOrNull { it.id == id }
+        return MixContext(id, playlist != null, playlist?.mixEnabled == true, override)
+    }
+
+    /**
+     * True when the queue explicitly overrides to Mix (Smart DJ) or when the queue's source
+     * playlist still exists and has Mix enabled.
+     */
+    fun isMixQueueActive(): Boolean = currentMixContext().mixActive
+
+    private fun effectiveCrossfadeSeconds(): Int {
+        val configured = allowedCrossfadeSeconds(app.crossfadeSeconds.value)
+        if (!isMixQueueActive()) return configured
+        return if (configured <= 0) DEFAULT_MIX_CROSSFADE_SECONDS else configured
+    }
+
+    private fun syncMixContextBaseline() {
+        lastMixContext = currentMixContext()
+    }
+
+    private fun handleMixContext(context: MixContext) {
+        val previous = lastMixContext
+        if (previous == null) {
+            lastMixContext = context
+            if (context.playlistId != null && !context.exists) {
+                handleMissingSourcePlaylist(context.mixActive, context.mixActive)
+            }
+            return
+        }
+        if (previous == context) return
+        lastMixContext = context
+        if (previous.playlistId != context.playlistId) {
+            if (context.playlistId != null && !context.exists) {
+                handleMissingSourcePlaylist(previous.mixActive, context.mixActive)
+            }
+            return
+        }
+        if (context.playlistId == null) {
+            if (previous.mixActive != context.mixActive) handleMixToggled(context.mixActive)
+            return
+        }
+        if (!context.exists) {
+            handleMissingSourcePlaylist(previous.mixActive, context.mixActive)
+            return
+        }
+        if (previous.mixActive != context.mixActive) handleMixToggled(context.mixActive)
+    }
+
+    private fun handleMixToggled(mixEnabled: Boolean) {
+        cancelCrossfadeTransition()
+        if (mixEnabled) {
+            requestMixAnalyses(exo.currentMediaItem?.mediaId, nextQueueItem()?.mediaId)
+        }
+        app.queueRevision.value++
+        if (exo.isPlaying) scheduleCrossfade(exo.duration)
+    }
+
+    private fun handleMissingSourcePlaylist(
+        mixActiveBefore: Boolean,
+        mixActiveAfter: Boolean,
+    ) {
+        if (closed || sourcePlaylistIdState.value == null) return
+        sourcePlaylistIdState.value = null
+        syncMixContextBaseline()
+        if (mixActiveBefore != mixActiveAfter) {
+            cancelCrossfadeTransition()
+            if (mixActiveAfter) {
+                requestMixAnalyses(exo.currentMediaItem?.mediaId, nextQueueItem()?.mediaId)
+            }
+        }
+        changed(structural = false)
+        if (mixActiveBefore != mixActiveAfter && exo.isPlaying) scheduleCrossfade(exo.duration)
+    }
+
+    /** Requests cached/background mix analyses only while a Mix queue is active. */
     private fun requestMixAnalyses(outgoingId: String?, incomingId: String?) {
-        if (crossfadeSeconds <= 0) return
-        if (!app.automixEnabled.value) return
+        if (effectiveCrossfadeSeconds() <= 0) return
+        if (!isMixQueueActive()) return
         outgoingId?.takeIf { it.isNotBlank() }?.let { app.requestMixAnalysis(it) }
         incomingId
             ?.takeIf { it.isNotBlank() && it != outgoingId }
@@ -1779,8 +1952,9 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             skip("external")
             return
         }
-        val configuredFadeMs = crossfadeSeconds * 1000L
-        if (crossfadeSeconds <= 0) {
+        val effectiveFadeSeconds = effectiveCrossfadeSeconds()
+        val configuredFadeMs = effectiveFadeSeconds * 1000L
+        if (effectiveFadeSeconds <= 0) {
             skip("disabled")
             return
         }
@@ -1833,10 +2007,10 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         nextEnvelopeItem?.let { app.requestCrossfadeEnvelope(it.mediaId) }
         val outgoingSummary = app.cachedCrossfadeEnvelope(id)
         val incomingSummary = nextEnvelopeItem?.let { app.cachedCrossfadeEnvelope(it.mediaId) }
-        val automixAtStart = app.automixEnabled.value
-        val outgoingMix = if (automixAtStart) app.cachedMixAnalysis(id) else null
+        val mixActiveAtStart = isMixQueueActive()
+        val outgoingMix = if (mixActiveAtStart) app.cachedMixAnalysis(id) else null
         val incomingMix =
-            if (automixAtStart) nextEnvelopeItem?.let { app.cachedMixAnalysis(it.mediaId) }
+            if (mixActiveAtStart) nextEnvelopeItem?.let { app.cachedMixAnalysis(it.mediaId) }
             else null
         var lastPreparedPlan: MixTransitionPlan? = null
         var lastPreparedSpeed: Float? = null
@@ -1876,17 +2050,17 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         ): CrossfadeTransitionTarget {
             app.requestCrossfadeEnvelope(id)
             app.requestCrossfadeEnvelope(nextId)
-            val automix = app.automixEnabled.value
+            val mixActive = isMixQueueActive()
             requestMixAnalyses(id, nextId)
             return resolveCrossfadeTransition(
                 configuredFadeMs = configuredFadeMs,
                 durationMs = liveDurationMs,
                 positionMs = positionMs,
                 speed = speed,
-                automixEnabled = automix,
+                mixActive = mixActive,
                 maxTempoPercent = app.automixMaxTempoPercent.value,
-                outgoingMix = if (automix) app.cachedMixAnalysis(id) else null,
-                incomingMix = if (automix) app.cachedMixAnalysis(nextId) else null,
+                outgoingMix = if (mixActive) app.cachedMixAnalysis(id) else null,
+                incomingMix = if (mixActive) app.cachedMixAnalysis(nextId) else null,
                 outgoingEnvelope = app.cachedCrossfadeEnvelope(id),
                 incomingEnvelope = app.cachedCrossfadeEnvelope(nextId),
                 prepareTrueMix = ::prepareTrueMixOnce,
@@ -1898,7 +2072,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 durationMs = durationMs,
                 positionMs = exo.currentPosition,
                 speed = exo.playbackParameters.speed,
-                automixEnabled = automixAtStart,
+                mixActive = mixActiveAtStart,
                 maxTempoPercent = app.automixMaxTempoPercent.value,
                 outgoingMix = outgoingMix,
                 incomingMix = incomingMix,
@@ -1926,7 +2100,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 "outEnvelope=${outgoingSummary != null} inEnvelope=${incomingSummary != null}"
         if (initialTarget.plan != null) {
             logTrueMix("schedule", nextEnvelopeItem?.mediaId, initialTarget)
-        } else if (automixAtStart) {
+        } else if (initialTarget.kind == CrossfadeTransitionKind.MIX) {
             app.platform.logCrossfade(
                 "$adaptiveLog automixFallback=${initialTarget.automixFallbackReason ?: "adaptive"}"
             )
@@ -1945,8 +2119,9 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         ): Boolean {
             if (
                 target.plan != null ||
+                    target.kind != CrossfadeTransitionKind.MIX ||
                     target.automixFallbackReason != "analysis_missing" ||
-                    !app.automixEnabled.value ||
+                    !isMixQueueActive() ||
                     !exo.supportsTrueCrossfade ||
                     !app.platform.supportsMixAnalysis ||
                     !mixAnalysisPending(nextId)
@@ -2181,7 +2356,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             crossfadeStartKey = null
                             return@launch
                         }
-                        if (app.automixEnabled.value) {
+                        if (isMixQueueActive()) {
                             val lateDuration = exo.duration.takeIf { it > 0L } ?: durationMs
                             val lateTarget =
                                 resolveTarget(
@@ -2225,13 +2400,31 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         return@launch
                     }
                     val automixFallback =
-                        if (app.automixEnabled.value) {
+                        if (currentTarget.kind == CrossfadeTransitionKind.MIX) {
                             currentTarget.automixFallbackReason?.let {
                                 "automixFallback=$it "
                             } ?: ""
                         } else {
                             ""
                         }
+                    if (currentTarget.kind == CrossfadeTransitionKind.MIX) {
+                        app.platform.logCrossfade(
+                            "begin mix crossfade outgoing=$id next=${currentNext.mediaId} " +
+                                "fadeMs=$fadeMs configuredMs=$configuredFadeMs " +
+                                "adaptive=${currentTarget.adaptive} " +
+                                "$automixFallback" +
+                                "gain=${target?.gainDb ?: info?.gainDb} source=${target?.source} " +
+                                "peak=${info?.peak}"
+                        )
+                        if (exo.beginMixCrossfade(fadeMs)) return@launch
+                        app.platform.logCrossfade(
+                            "begin mix crossfade rejected outgoing=$id " +
+                                "next=${currentNext.mediaId} fadeMs=$fadeMs reason=begin_false; " +
+                                "falling back to normal advance"
+                        )
+                        crossfadeStartKey = null
+                        return@launch
+                    }
                     app.platform.logCrossfade(
                         "begin crossfade outgoing=$id next=${currentNext.mediaId} " +
                             "fadeMs=$fadeMs configuredMs=$configuredFadeMs " +
@@ -2296,13 +2489,20 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     fun snapshot(): QueueSnapshot {
         if (mode.random) {
             if (poolIndices.size != ids.size) poolIndices = ids.indices.toList()
-            return QueueSnapshot(ids, poolIndices, current, path.getOrNull(cursor + 1) ?: -1)
+            return QueueSnapshot(
+                ids,
+                poolIndices,
+                current,
+                path.getOrNull(cursor + 1) ?: -1,
+                mixActive = isMixQueueActive(),
+            )
         }
         val start = if (ids.isEmpty()) 0 else cursor / ids.size * ids.size
         return QueueSnapshot(
             ids,
             path.subList(start, (start + ids.size).coerceAtMost(path.size)),
             current,
+            mixActive = isMixQueueActive(),
         )
     }
 
@@ -2435,6 +2635,9 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         ids = emptyList()
         path = emptyList()
         poolIndices = emptyList()
+        sourcePlaylistIdState.value = null
+        mixOverrideState.value = false
+        syncMixContextBaseline()
         cursor = 0
         exo.stop()
         window()
@@ -2602,6 +2805,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     },
                     mode,
                     progressUpdates.toMap(),
+                    sourcePlaylistIdState.value,
+                    mixOverrideState.value,
                 )
             )
             app.playbackCheckpoints.tryEmit(Unit)
@@ -2676,6 +2881,18 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             if (originalId == selectedId)
                 progress.getLong(if (legacy) "queue_position" else "position", 0).coerceAtLeast(0)
             else resumePosition(selectedId)
+        val restoredPlaylistId =
+            if (legacy) {
+                null
+            } else {
+                queue
+                    .getLong("playlist_id", 0L)
+                    .takeIf { id ->
+                        id > 0L && app.library.state.value.playlists.any { it.id == id }
+                    }
+            }
+        val restoredMixOverride =
+            if (legacy) false else queue.getBoolean("mix_override", false)
         return Saved(
             version,
             restoredIds,
@@ -2692,6 +2909,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     ),
                 ),
             ),
+            sourcePlaylistId = restoredPlaylistId,
+            mixOverride = restoredMixOverride,
         )
     }
 
@@ -2715,6 +2934,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         nextReplayGainJob?.cancel()
         crossfadeJob?.cancel()
         automixJob?.cancel()
+        mixContextJob?.cancel()
         // Teardown must not launch a fresh gain resolve from the cancel path.
         deferredGainRefresh = false
         cancelCrossfadeTransition()

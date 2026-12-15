@@ -257,6 +257,8 @@ private fun PlaylistTile(playlist: Playlist, library: LibraryState, onClick: () 
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (playlist.mixEnabled)
+            PlaylistMixBadge(Modifier.padding(top = 2.dp, start = 2.dp))
     }
 }
 

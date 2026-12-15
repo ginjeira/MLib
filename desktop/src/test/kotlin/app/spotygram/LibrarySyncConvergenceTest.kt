@@ -1113,6 +1113,234 @@ class LibrarySyncConvergenceTest {
     }
 
     @Test
+    fun playlistMixConvergesAndMetadataEditsDoNotClobberEachOther() = runBlocking {
+        val rootA = tempRoot("mlib-mix-a")
+        val rootB = tempRoot("mlib-mix-b")
+        val a = library(rootA)
+        val b = library(rootB)
+        try {
+            a.reload()
+            b.reload()
+            a.sync.bind(1L)
+            b.sync.bind(1L)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            a.upsert(listOf(track))
+            a.reload()
+            val playlist = a.createPlaylist("Mix List", listOf(track.id))
+            b.sync.merge(a.sync.records())
+            b.reload()
+            assertFalse(a.state.value.playlists.single().mixEnabled)
+            assertFalse(b.state.value.playlists.single().mixEnabled)
+
+            a.setPlaylistMixEnabled(playlist, true)
+            assertEquals(
+                true,
+                recordsValue(
+                    a.sync.records(),
+                    "playlist/${a.sync.records().single { it.key.endsWith("/name") }.key.split('/')[1]}/mix",
+                ),
+            )
+            b.sync.merge(a.sync.records())
+            b.reload()
+            assertTrue(b.state.value.playlists.single().mixEnabled)
+
+            // Separate metadata key: description edits never clobber Mix and Mix never rewrites metadata.
+            a.updatePlaylistMetadata(playlist, "Description A", "https://example.test/a.jpg")
+            b.sync.merge(a.sync.records())
+            b.reload()
+            assertTrue(b.state.value.playlists.single().mixEnabled)
+            assertEquals("Description A", b.state.value.playlists.single().description)
+
+            val bUid =
+                b.sync.records()
+                    .single { it.key.startsWith("playlist/") && it.key.endsWith("/name") }
+                    .key.split('/')[1]
+            val mixRecord = b.sync.records().single { it.key == "playlist/$bUid/mix" }
+            val metadataRecord = b.sync.records().single { it.key == "playlist/$bUid/metadata" }
+            assertEquals("""{"v":true}""", mixRecord.value)
+
+            b.updatePlaylistMetadata(playlist, "Description B", "")
+            val metadataAfterEdit = b.sync.records().single { it.key == "playlist/$bUid/metadata" }
+            assertTrue(metadataAfterEdit.clock > metadataRecord.clock)
+            assertEquals(mixRecord.clock, b.sync.records().single { it.key == "playlist/$bUid/mix" }.clock)
+            assertEquals("""{"v":true}""", b.sync.records().single { it.key == "playlist/$bUid/mix" }.value)
+            a.sync.merge(b.sync.records())
+            a.reload()
+            assertTrue(a.state.value.playlists.single().mixEnabled)
+            assertEquals("Description B", a.state.value.playlists.single().description)
+
+            b.setPlaylistMixEnabled(playlist, false)
+            val mixAfterToggle = b.sync.records().single { it.key == "playlist/$bUid/mix" }
+            assertEquals("""{"v":false}""", mixAfterToggle.value)
+            assertEquals(
+                metadataAfterEdit.clock,
+                b.sync.records().single { it.key == "playlist/$bUid/metadata" }.clock,
+            )
+            a.sync.merge(b.sync.records())
+            a.reload()
+            assertFalse(a.state.value.playlists.single().mixEnabled)
+            assertEquals("Description B", a.state.value.playlists.single().description)
+        } finally {
+            a.close()
+            b.close()
+            rootA.deleteRecursively()
+            rootB.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun playlistMixConflictUsesClockAndStableWriterTieBreak() = runBlocking {
+        val root = tempRoot("mlib-mix-conflict")
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            val playlist = library.createPlaylist("Mix", emptyList(), mixEnabled = true)
+            val uid =
+                library.sync.records()
+                    .single { it.key.startsWith("playlist/") && it.key.endsWith("/name") }
+                    .key.split('/')[1]
+            val writerA = "00000000-0000-0000-0000-000000000001"
+            val writerB = "00000000-0000-0000-0000-000000000002"
+            val older = LibrarySync.Record("playlist/$uid/mix", 10, writerB, """{"v":false}""")
+            val newer = LibrarySync.Record("playlist/$uid/mix", 11, writerA, """{"v":true}""")
+            val tieA = LibrarySync.Record("playlist/$uid/mix", 12, writerA, """{"v":true}""")
+            val tieB = LibrarySync.Record("playlist/$uid/mix", 12, writerB, """{"v":false}""")
+            assertTrue(newer.supersedes(older))
+            assertFalse(older.supersedes(newer))
+            assertTrue(tieB.supersedes(tieA))
+            assertFalse(tieA.supersedes(tieB))
+
+            val clock = library.sync.records().maxOf { it.clock } + 10
+            library.sync.merge(
+                listOf(
+                    tieA.copy(clock = clock),
+                    tieB.copy(clock = clock),
+                )
+            )
+            library.reload()
+            assertFalse(library.state.value.playlists.single { it.id == playlist }.mixEnabled)
+            assertEquals("""{"v":false}""", library.sync.records().single { it.key == "playlist/$uid/mix" }.value)
+
+            val newerClock = clock + 5
+            library.sync.merge(
+                listOf(
+                    LibrarySync.Record(
+                        "playlist/$uid/mix",
+                        newerClock,
+                        writerA,
+                        """{"v":true}""",
+                    )
+                )
+            )
+            library.reload()
+            assertTrue(library.state.value.playlists.single { it.id == playlist }.mixEnabled)
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun oldPlaylistRecordsWithoutMixDefaultToFalse() = runBlocking {
+        val root = tempRoot("mlib-old-playlist-mix")
+        val library = library(root)
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            val uid = UUID.randomUUID().toString()
+            val clock = library.sync.records().maxOfOrNull { it.clock } ?: 0L
+            library.sync.merge(
+                listOf(
+                    LibrarySync.Record("playlist/$uid/name", clock + 1, writer, """{"v":"Legacy"}"""),
+                    LibrarySync.Record(
+                        "playlist/$uid/metadata",
+                        clock + 2,
+                        writer,
+                        JSONObject().put("v", JSONObject().put("description", "Old").put("cover", "")).toString(),
+                    ),
+                    LibrarySync.Record("playlist/$uid/order", clock + 3, writer, """{"v":[]}"""),
+                )
+            )
+            library.reload()
+            val playlist = library.state.value.playlists.single()
+            assertEquals("Legacy", playlist.name)
+            assertEquals("Old", playlist.description)
+            assertFalse(playlist.mixEnabled)
+            assertTrue(library.sync.records().none { it.key == "playlist/$uid/mix" })
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun detachAndTombstonePreservePlaylistMix() = runBlocking {
+        val rootA = tempRoot("mlib-mix-detach-a")
+        val rootB = tempRoot("mlib-mix-detach-b")
+        val a = library(rootA)
+        val b = library(rootB)
+        try {
+            a.reload()
+            b.reload()
+            a.sync.bind(100L)
+            b.sync.bind(100L)
+            val playlist = a.createPlaylist("Mix List", emptyList(), mixEnabled = true)
+            b.sync.merge(a.sync.records())
+            b.reload()
+            assertTrue(b.state.value.playlists.single().mixEnabled)
+
+            val uid =
+                a.sync.records()
+                    .single { it.key.startsWith("playlist/") && it.key.endsWith("/name") }
+                    .key.split('/')[1]
+            a.deletePlaylist(playlist)
+            a.reload()
+            assertTrue(a.state.value.playlists.isEmpty())
+            b.sync.merge(a.sync.records())
+            b.reload()
+            assertTrue(b.state.value.playlists.isEmpty())
+            val tombstoneClock = b.sync.records().maxOf { it.clock } + 20
+            b.sync.merge(
+                listOf(
+                    LibrarySync.Record(
+                        "playlist/$uid/mix",
+                        tombstoneClock,
+                        writer,
+                        """{"v":true}""",
+                    )
+                )
+            )
+            b.reload()
+            assertTrue(b.state.value.playlists.isEmpty())
+        } finally {
+            a.close()
+            b.close()
+            rootA.deleteRecursively()
+            rootB.deleteRecursively()
+        }
+
+        val detachRoot = tempRoot("mlib-mix-detach-account")
+        val detached = library(detachRoot)
+        try {
+            detached.reload()
+            detached.sync.bind(100L)
+            detached.createPlaylist("Detached Mix", emptyList(), mixEnabled = true)
+            detached.sync.detach()
+            detached.reload()
+            assertEquals(0L, detached.sync.account)
+            assertTrue(detached.state.value.playlists.single().mixEnabled)
+            detached.sync.bind(200L)
+            detached.reload()
+            assertEquals(200L, detached.sync.account)
+            assertTrue(detached.state.value.playlists.single().mixEnabled)
+        } finally {
+            detached.close()
+            detachRoot.deleteRecursively()
+        }
+    }
+
+    @Test
     fun exportOmitsLocalReferencesByDefault() = runBlocking {
         val root = tempRoot("mlib-export")
         val library = library(root)

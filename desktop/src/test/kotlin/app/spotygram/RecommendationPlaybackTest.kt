@@ -68,6 +68,23 @@ class RecommendationPlaybackTest {
     }
 
     @Test
+    fun recommendationPlaylistLookupResolvesExistingPlaylistOnly() {
+        val state =
+            LibraryState(
+                tracks = listOf(track("a")),
+                playlists = listOf(Playlist(id = 7, name = "Road trip", tracks = listOf("a"))),
+            )
+
+        assertEquals("Road trip", AutoRecommendations.playlist("rec:playlist:7", state)?.name)
+        assertEquals(
+            listOf("a"),
+            AutoRecommendations.playlist("rec:playlist:7", state)?.tracks,
+        )
+        assertNull(AutoRecommendations.playlist("rec:playlist:8", state))
+        assertNull(AutoRecommendations.playlist("playlist:7", state))
+    }
+
+    @Test
     fun playlistExpansionIsEmptyWhenNoTrackCanPlay() {
         val state =
             LibraryState(
@@ -162,6 +179,36 @@ class RecommendationPlaybackTest {
         val node = AutoRecommendations.playlistNode("rec:playlist:7", state)
         assertEquals("1 track", node?.artist)
         assertEquals("https://images.example/live.jpg", node?.artworkUrl)
+    }
+
+    @Test
+    fun browseContextsKeepLatestPerParentAndCommonPlaylistMembership() {
+        val contexts = AutoBrowseContexts(capacity = 4)
+        contexts.remember("playlist:1", listOf("a", "b"), 1L)
+        contexts.remember("mlib:tracks", listOf("a", "c", "only-tracks"), null)
+        contexts.remember("search:rock", listOf("b", "c"), null)
+
+        assertEquals("search:rock", contexts.latestContaining("b")?.parentId)
+        assertEquals(null, contexts.latestContaining("b")?.playlistId)
+        assertEquals("search:rock", contexts.latestContaining("c")?.parentId)
+        assertEquals("playlist:1", contexts.latestContainingAll(listOf("a", "b"))?.parentId)
+        assertEquals(1L, contexts.latestContainingAll(listOf("a", "b"))?.playlistId)
+        assertEquals(null, contexts.latestContainingAll(emptyList()))
+        assertEquals("search:rock", contexts.latestContainingAll(listOf("b", "c"))?.parentId)
+
+        // Out-of-order callbacks update only their own key.
+        contexts.remember("playlist:1", listOf("a", "b", "d"), 1L)
+        assertEquals("playlist:1", contexts.latestContaining("a")?.parentId)
+        assertEquals("mlib:tracks", contexts.latestContaining("only-tracks")?.parentId)
+        assertEquals(listOf("a", "b", "d"), contexts.latestContaining("d")?.trackIds)
+        assertEquals("playlist:1", contexts.latestContaining("b")?.parentId)
+        assertEquals("search:rock", contexts.latestContaining("c")?.parentId)
+
+        // Bounded capacity evicts the oldest context.
+        contexts.remember("mlib:albums", listOf("e"), null)
+        contexts.remember("mlib:artists", listOf("f"), null)
+        assertEquals(null, contexts.latestContaining("only-tracks"))
+        assertEquals("mlib:artists", contexts.latestContaining("f")?.parentId)
     }
 
     @Test

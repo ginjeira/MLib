@@ -15,7 +15,18 @@ import java.io.ByteArrayOutputStream
 class CrossfadeText(
     val label: (outgoing: String, incoming: String) -> String,
     val badge: () -> String,
-)
+    private val modeLabel: ((CrossfadeMetadataMode, String, String) -> String)? = null,
+    private val modeBadge: ((CrossfadeMetadataMode) -> String)? = null,
+) {
+    fun labelFor(
+        mode: CrossfadeMetadataMode,
+        outgoing: String,
+        incoming: String,
+    ): String = modeLabel?.invoke(mode, outgoing, incoming) ?: label(outgoing, incoming)
+
+    fun badgeFor(mode: CrossfadeMetadataMode): String =
+        modeBadge?.invoke(mode) ?: badge()
+}
 
 /**
  * Small placeholder cover used by the notification and Android Auto during an overlap.

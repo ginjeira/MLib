@@ -123,6 +123,7 @@ data class Playlist(
     val coverUrl: String = "",
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
+    val mixEnabled: Boolean = false,
 )
 
 data class AlbumEnrichment(

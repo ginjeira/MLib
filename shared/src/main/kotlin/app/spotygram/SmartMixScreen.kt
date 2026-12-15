@@ -305,12 +305,18 @@ fun SmartMixScreen(
                         app.library.state.value.playlists.firstOrNull { playlist ->
                             playlist.name == name &&
                                 playlist.description == description &&
+                                playlist.mixEnabled &&
                                 playlist.tracks.toSet() == ids.toSet()
                         }
                     if (existing != null) {
                         alreadySaved = true
                     } else {
-                        app.library.createPlaylist(name, ids, description = description)
+                        app.library.createPlaylist(
+                            name,
+                            ids,
+                            description = description,
+                            mixEnabled = true,
+                        )
                     }
                 }
                 val message =

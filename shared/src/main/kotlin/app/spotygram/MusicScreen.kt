@@ -319,6 +319,8 @@ fun MusicScreen(
                         )
                 }
                 if (!selecting) {
+                    if (playlist != null && playlist.mixEnabled)
+                        PlaylistMixBadge(Modifier.padding(end = 6.dp))
                     if (profile == null)
                         Text(
                             trackCount(tracks.size),

@@ -75,6 +75,7 @@ class CrossfadePlayer(
     private var metadataMode = CrossfadeMetadataMode.NONE
     private var metadataLabel = ""
     private var metadataArtwork: ByteArray? = null
+    private var transitionKind = CrossfadeTransitionKind.CROSSFADE
 
     private val ticker =
         object : Runnable {
@@ -346,7 +347,7 @@ class CrossfadePlayer(
             abortPreparedTrueMix()
             return false
         }
-        if (!machine.begin(nowMs(), fade, logicalRepeatMode, true, ready)) {
+        if (!machine.begin(nowMs(), fade, logicalRepeatMode, true, ready, curve = CrossfadeCurve.MIX)) {
             abortPreparedTrueMix()
             return false
         }
@@ -356,6 +357,7 @@ class CrossfadePlayer(
             incomingEngine = incoming
             currentGains = CrossfadeGains(1f, 0f)
             lastTickLogProgress = 0
+            transitionKind = CrossfadeTransitionKind.MIX
             applyVolumes()
             incoming.playWhenReady = true
             incoming.play()
@@ -368,7 +370,7 @@ class CrossfadePlayer(
                     "incomingStartMs=${plan.incomingStartMs} " +
                     "ratio=${plan.incomingTempoRatio} ${engineVolumes()} ${engineSessions()}",
             )
-            beginMetadata(fadeMs = fade)
+            beginMetadata(fadeMs = fade, mode = CrossfadeMetadataMode.MIX)
             publishUiState(CrossfadePhase.CROSSFADING, 0f, fade)
             activeMixPlan = plan
             preparedMixPlan = null
@@ -381,10 +383,32 @@ class CrossfadePlayer(
         }
     }
 
-    fun beginCrossfade(fadeMs: Long): Boolean {
+    fun beginCrossfade(fadeMs: Long): Boolean =
+        beginOverlap(
+            fadeMs = fadeMs,
+            curve = CrossfadeCurve.EQUAL_POWER,
+            kind = CrossfadeTransitionKind.CROSSFADE,
+        )
+
+    fun beginMixCrossfade(fadeMs: Long): Boolean =
+        beginOverlap(
+            fadeMs = fadeMs,
+            curve = CrossfadeCurve.MIX,
+            kind = CrossfadeTransitionKind.MIX,
+        )
+
+    private fun beginOverlap(
+        fadeMs: Long,
+        curve: CrossfadeCurve,
+        kind: CrossfadeTransitionKind,
+    ): Boolean {
         if (released || externalMode) return false
         if (preparedMixPlan != null) {
-            Log.d(TAG, "beginCrossfade clearing prepared true mix for adaptive fallback")
+            if (kind == CrossfadeTransitionKind.MIX) {
+                Log.d(TAG, "beginMixCrossfade clearing prepared true mix for unplanned mix fallback")
+            } else {
+                Log.d(TAG, "beginCrossfade clearing prepared true mix for adaptive fallback")
+            }
             clearPreparedMixState(rewindIncoming = true)
         }
         if (machine.phase == CrossfadePhase.CROSSFADING) {
@@ -398,6 +422,7 @@ class CrossfadePlayer(
         val next = logicalItems.getOrNull(currentIndex + 1)
         if (next == null) {
             machine.reset()
+            transitionKind = CrossfadeTransitionKind.CROSSFADE
             return false
         }
         val outgoing = active
@@ -414,6 +439,7 @@ class CrossfadePlayer(
             )
         if (logicalRepeatMode == Player.REPEAT_MODE_ONE || !ready || fade <= 0L) {
             machine.reset()
+            transitionKind = CrossfadeTransitionKind.CROSSFADE
             if (logicalRepeatMode != Player.REPEAT_MODE_ONE) {
                 Log.d(
                     TAG,
@@ -424,8 +450,9 @@ class CrossfadePlayer(
             invalidateState()
             return false
         }
-        if (!machine.begin(nowMs(), fade, logicalRepeatMode, true, ready)) {
+        if (!machine.begin(nowMs(), fade, logicalRepeatMode, true, ready, curve = curve)) {
             Log.d(TAG, "skip overlap; normal transition")
+            transitionKind = CrossfadeTransitionKind.CROSSFADE
             armNormalAdvance(next)
             invalidateState()
             return false
@@ -438,17 +465,22 @@ class CrossfadePlayer(
             incomingEngine = incoming
             currentGains = CrossfadeGains(1f, 0f)
             lastTickLogProgress = 0
+            transitionKind = kind
             applyVolumes()
             incoming.playWhenReady = true
             incoming.play()
+            val prefix = if (kind == CrossfadeTransitionKind.MIX) "begin mix crossfade" else "begin"
             Log.d(
                 TAG,
-                "begin active=${labelOf(outgoing)} incoming=${labelOf(incoming)} fadeMs=$fade " +
+                "$prefix active=${labelOf(outgoing)} incoming=${labelOf(incoming)} fadeMs=$fade " +
                     "targetGain=$nextTargetGainDb targetPeak=$nextTargetPeak " +
                     "userVolume=$userVolume gains=$currentGains ${engineVolumes()} " +
                     "${engineSessions()}"
             )
-            beginMetadata(fadeMs = fade)
+            beginMetadata(
+                fadeMs = fade,
+                mode = transitionMetadataMode(active = true, kind = kind),
+            )
             publishUiState(CrossfadePhase.CROSSFADING, 0f, fade)
             handler.postDelayed(ticker, CROSSFADE_STEP_MS)
             true
@@ -499,6 +531,7 @@ class CrossfadePlayer(
             )
         }
         clearMetadata(invalidate = false)
+        transitionKind = CrossfadeTransitionKind.CROSSFADE
         applyVolumes()
         publishUiState(CrossfadePhase.IDLE)
         // Keep normal playback safe after cancelling (seek, pause, edits): the active engine
@@ -762,6 +795,7 @@ class CrossfadePlayer(
             lastTickLogProgress = -1
             pendingDiscontinuity = null
             clearMetadata(invalidate = false)
+            transitionKind = CrossfadeTransitionKind.CROSSFADE
             runCatching {
                 engineA.stop()
                 engineB.stop()
@@ -854,6 +888,7 @@ class CrossfadePlayer(
         } else if (preparedMixPlan != null) {
             clearPreparedMixState(rewindIncoming = true)
             machine.reset()
+            transitionKind = CrossfadeTransitionKind.CROSSFADE
             if (!externalMode) logicalItems.getOrNull(currentIndex + 1)?.let(::armNormalAdvance)
             invalidateState()
         }
@@ -913,6 +948,7 @@ class CrossfadePlayer(
         handler.removeCallbacks(ticker)
         clearMixStateAndRestoreParameters(rewindPreparedIncoming = true)
         machine.reset()
+        transitionKind = CrossfadeTransitionKind.CROSSFADE
         outgoingEngine = null
         incomingEngine = null
         effectsA.release()
@@ -1028,6 +1064,7 @@ class CrossfadePlayer(
         applyVolumes()
         runCatching { preloadNext() }
             .onFailure { Log.w(TAG, "handoff preload failed", it) }
+        transitionKind = CrossfadeTransitionKind.CROSSFADE
         publishUiState(CrossfadePhase.IDLE)
         invalidateState()
     }
@@ -1062,6 +1099,7 @@ class CrossfadePlayer(
                 outgoingId = outgoing?.mediaId.orEmpty(),
                 incomingId = incoming?.mediaId.orEmpty(),
                 startedAtMs = if (active) machine.startedAtMs else 0L,
+                kind = transitionKind,
             )
         )
     }
@@ -1173,6 +1211,7 @@ class CrossfadePlayer(
                 target.playWhenReady = false
             }
             machine.reset()
+            transitionKind = CrossfadeTransitionKind.CROSSFADE
             applyVolumes()
             return
         }
@@ -1211,6 +1250,7 @@ class CrossfadePlayer(
         val start = if (startPositionMs == C.TIME_UNSET) C.TIME_UNSET else startPositionMs.coerceAtLeast(0L)
         if (externalMode && active.currentMediaItem?.mediaId == item.mediaId) {
             clearMixStateAndRestoreParameters(rewindPreparedIncoming = true)
+            transitionKind = CrossfadeTransitionKind.CROSSFADE
             logicalItems = mediaItems
             currentIndex = index
             if (startPositionMs != C.TIME_UNSET && abs(active.currentPosition - start) > 250) {
@@ -1234,6 +1274,7 @@ class CrossfadePlayer(
         currentIndex = index
         currentGains = CrossfadeGains.IDLE
         lastTickLogProgress = -1
+        transitionKind = CrossfadeTransitionKind.CROSSFADE
         clearMetadata(invalidate = false)
         clearEngineGain(active)
         currentTargetGainDb = null
@@ -1272,6 +1313,7 @@ class CrossfadePlayer(
             normalAdvanceArmed = false
             currentGains = CrossfadeGains.IDLE
             lastTickLogProgress = -1
+            transitionKind = CrossfadeTransitionKind.CROSSFADE
             clearMetadata(invalidate = false)
             clearEngineGain(active)
             currentTargetGainDb = null
@@ -1371,15 +1413,17 @@ class CrossfadePlayer(
             }
             .build()
 
-    private fun beginMetadata(fadeMs: Long) {
+    private fun beginMetadata(
+        fadeMs: Long,
+        mode: CrossfadeMetadataMode = crossfadeMetadataMode(active = true),
+    ) {
         val outgoing = logicalItems.getOrNull(currentIndex) ?: return
         val incoming = logicalItems.getOrNull(currentIndex + 1) ?: return
-        val mode = crossfadeMetadataMode(active = true)
         val outgoingTitle = titleOf(outgoing).ifBlank { outgoing.mediaId }
         val incomingTitle = titleOf(incoming).ifBlank { incoming.mediaId }
         metadataMode = mode
-        metadataLabel = text.label(outgoingTitle, incomingTitle)
-        metadataArtwork = CrossfadeArtwork.badge(text.badge())
+        metadataLabel = text.labelFor(mode, outgoingTitle, incomingTitle)
+        metadataArtwork = CrossfadeArtwork.badge(text.badgeFor(mode))
         Log.d(
             TAG,
             "start metadata mode=$mode outgoing=${outgoing.mediaId} " +

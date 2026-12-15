@@ -161,11 +161,24 @@ class MainActivity : ComponentActivity() {
                     app,
                     controller,
                     playerConnecting = waitingForPlayer,
-                    onStartPlayback = { tracks, index, order ->
-                        playerConnection.play(tracks, index, order)
+                    onStartPlayback = { tracks, index, order, sourcePlaylistId, mixOverride ->
+                        playerConnection.play(
+                            tracks,
+                            index,
+                            order,
+                            sourcePlaylistId = sourcePlaylistId,
+                            mixOverride = mixOverride,
+                        )
                     },
-                    onStartPlaybackTransient = { tracks, index, order ->
-                        playerConnection.play(tracks, index, order, persistMode = false)
+                    onStartPlaybackTransient = { tracks, index, order, sourcePlaylistId, mixOverride ->
+                        playerConnection.play(
+                            tracks,
+                            index,
+                            order,
+                            persistMode = false,
+                            sourcePlaylistId = sourcePlaylistId,
+                            mixOverride = mixOverride,
+                        )
                     },
                     onStartMoodPlayback = { tracks, index ->
                         playerConnection.playWithMoodContinuation(tracks, index)

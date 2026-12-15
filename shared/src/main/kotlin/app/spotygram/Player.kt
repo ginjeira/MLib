@@ -67,6 +67,8 @@ interface Player {
     fun crossfadeOverdue(): Boolean = false
     /** Starts an overlapping fade; returns false when no overlap is possible. */
     fun beginCrossfade(fadeMs: Long): Boolean = false
+    /** Starts an overlapping Mix transition with the DJ-style gain curve, when supported. */
+    fun beginMixCrossfade(fadeMs: Long): Boolean = beginCrossfade(fadeMs)
     /** Prepares a beat-matched true-mix transition on the incoming engine, when supported. */
     fun prepareTrueMix(plan: MixTransitionPlan): Boolean = false
     /** Starts a previously prepared beat-matched true-mix transition, when supported. */

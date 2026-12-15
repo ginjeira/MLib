@@ -224,6 +224,28 @@ class LibrarySyncProtocolTest {
     }
 
     @Test
+    fun playlistMixValidationAcceptsOnlyBooleanAtExactPath() {
+        val id = "00000000-0000-0000-0000-000000000099"
+        val enabled = LibrarySync.decode(
+            JSONArray().put(row("playlist/$id/mix", 1, writerA, true))
+        ).single()
+        val disabled = LibrarySync.decode(
+            JSONArray().put(row("playlist/$id/mix", 2, writerB, false))
+        ).single()
+        assertEquals(true, JSONObject(enabled.value).get("v"))
+        assertEquals(false, JSONObject(disabled.value).get("v"))
+
+        for (invalid in listOf("true", 1, 0L, JSONObject(), JSONArray())) {
+            val packet = JSONArray().put(row("playlist/$id/mix", 1, writerA, invalid))
+            assertTrue("value=$invalid", runCatching { LibrarySync.decode(packet) }.isFailure)
+        }
+        val extra = JSONArray().put(row("playlist/$id/mix/extra", 1, writerA, true))
+        assertTrue(runCatching { LibrarySync.decode(extra) }.isFailure)
+        val missing = JSONArray().put(row("playlist/$id/mix", 1, writerA, JSONObject.NULL))
+        assertTrue(runCatching { LibrarySync.decode(missing) }.isFailure)
+    }
+
+    @Test
     fun albumMetadataAndMembershipAreAcceptedBySyncProtocol() {
         val id = "00000000-0000-0000-0000-000000000099"
         val packet = JSONArray()

@@ -20,23 +20,24 @@ import org.junit.Test
 
 class MixAnalysisOnDemandTest {
     @Test
-    fun requestIsNoOpWhenAutomixDisabledOrUnsupported() {
+    fun requestRunsRegardlessOfGlobalToggleAndIsNoOpWhenUnsupported() {
         val calls = AtomicInteger()
+        val expected = analysis(128.0)
         withApp(
             supported = true,
             mixAnalyzer = {
                 calls.incrementAndGet()
-                analysis(128.0)
+                expected
             },
         ) { app, root, _ ->
-            val cached = File(root, "disabled.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
-            val track = track(7, "disabled-key").copy(path = cached.path, size = cached.length())
+            val cached = File(root, "enabled.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val track = track(7, "enabled-key").copy(path = cached.path, size = cached.length())
             app.library.state.value = LibraryState(tracks = listOf(track))
 
+            // The global compatibility toggle no longer gates direct requests; callers do.
             app.requestMixAnalysis(track.id)
-            delay(100)
-            assertEquals(0, calls.get())
-            assertNull(app.cachedMixAnalysis(track.id))
+            assertEquals(expected, awaitMix(app, track.id))
+            assertEquals(1, calls.get())
         }
 
         val unsupportedCalls = AtomicInteger()
@@ -47,7 +48,6 @@ class MixAnalysisOnDemandTest {
                 analysis(128.0)
             },
         ) { app, root, _ ->
-            app.changeAutomixEnabled(true)
             val cached = File(root, "unsupported.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
             val track =
                 track(7, "unsupported-key").copy(path = cached.path, size = cached.length())
@@ -74,7 +74,6 @@ class MixAnalysisOnDemandTest {
                 expected
             },
         ) { app, root, _ ->
-            app.changeAutomixEnabled(true)
             val cached = File(root, "once.mp3").apply { writeBytes(byteArrayOf(4, 5, 6)) }
             val track = track(7, "once-key").copy(path = cached.path, size = cached.length())
             app.library.state.value = LibraryState(tracks = listOf(track))
@@ -116,7 +115,6 @@ class MixAnalysisOnDemandTest {
                 analyses[calls.getAndIncrement().coerceAtMost(analyses.lastIndex)]
             },
         ) { app, root, _ ->
-            app.changeAutomixEnabled(true)
             val cached = File(root, "freshness.mp3").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
             val original =
                 track(7, "fresh-key").copy(path = cached.path, size = cached.length())
@@ -160,7 +158,6 @@ class MixAnalysisOnDemandTest {
                 fresh
             },
         ) { app, root, _ ->
-            app.changeAutomixEnabled(true)
             val cached = File(root, "mtime.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
             val track = track(7, "mtime-key").copy(path = cached.path, size = cached.length())
             app.library.state.value = LibraryState(tracks = listOf(track))
@@ -218,7 +215,6 @@ class MixAnalysisOnDemandTest {
                 nextAnalysis.get()
             },
         ) { app, root, _ ->
-            app.changeAutomixEnabled(true)
             val cached = File(root, "terminal.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
             val track = track(7, "terminal-key").copy(path = cached.path, size = cached.length())
             app.library.state.value = LibraryState(tracks = listOf(track))
@@ -256,7 +252,6 @@ class MixAnalysisOnDemandTest {
                 null
             },
         ) { app, root, _ ->
-            app.changeAutomixEnabled(true)
             val cached = File(root, "terminal-change.mp3").apply { writeBytes(byteArrayOf(1, 2)) }
             val original =
                 track(7, "terminal-change-key").copy(path = cached.path, size = cached.length())
@@ -310,7 +305,7 @@ class MixAnalysisOnDemandTest {
     }
 
     @Test
-    fun disablingAutomixStopsFurtherRequests() {
+    fun globalAutomixToggleDoesNotGateOnDemandRequests() {
         val calls = AtomicInteger()
         val expected = analysis(124.0)
         withApp(
@@ -326,20 +321,15 @@ class MixAnalysisOnDemandTest {
                 track(8, "second-key").copy(path = second.path, size = second.length())
             app.library.state.value = LibraryState(tracks = listOf(firstTrack, secondTrack))
 
-            app.requestMixAnalysis(firstTrack.id)
-            delay(50)
-            assertEquals(0, calls.get())
-
-            app.changeAutomixEnabled(true)
+            app.changeAutomixEnabled(false)
             app.requestMixAnalysis(firstTrack.id)
             assertEquals(expected, awaitMix(app, firstTrack.id))
             assertEquals(1, calls.get())
 
-            app.changeAutomixEnabled(false)
+            app.changeAutomixEnabled(true)
             app.requestMixAnalysis(secondTrack.id)
-            delay(50)
-            assertEquals(1, calls.get())
-            assertNull(app.cachedMixAnalysis(secondTrack.id))
+            assertEquals(expected, awaitMix(app, secondTrack.id))
+            assertEquals(2, calls.get())
         }
     }
 
@@ -355,7 +345,6 @@ class MixAnalysisOnDemandTest {
                 analysis(128.0)
             },
         ) { app, root, _ ->
-            app.changeAutomixEnabled(true)
             val cached = File(root, "no-store.mp3").apply { writeBytes(byteArrayOf(1, 2)) }
             val track = track(7, "no-store-key").copy(path = cached.path, size = cached.length())
             app.library.state.value = LibraryState(tracks = listOf(track))

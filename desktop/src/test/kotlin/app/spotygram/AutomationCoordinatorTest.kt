@@ -1208,6 +1208,67 @@ class AutomationCoordinatorTest {
     }
 
     @Test
+    fun musicQueueStartForwardsSourcePlaylistOnlyForPlaylistSource() = withApp { app, _ ->
+        TestAppText.install()
+        val track = track("track-mix")
+        val playlist =
+            Playlist(
+                id = 42L,
+                name = "Mix playlist",
+                tracks = listOf(track.id),
+                mixEnabled = true,
+            )
+        app.library.state.value =
+            LibraryState(tracks = listOf(track), playlists = listOf(playlist))
+        val player = CoordinatorTestPlayer()
+        val queue = PlaybackQueue(app, player)
+        try {
+            val coordinator =
+                AutomationCoordinator(
+                    app = app,
+                    clock = { utcMillis(2024, Calendar.JANUARY, 8, 8, 0) },
+                    timeZone = utc,
+                )
+            runBlocking {
+                val playlistRule =
+                    rule(
+                        id = "mix",
+                        action = AutomationActionKind.PLAY_MUSIC_QUEUE,
+                        musicSource = AutomationMusicSource.PLAYLIST,
+                        playlistId = playlist.id,
+                    )
+                assertEquals(
+                    AutomationExecutionResult.STARTED,
+                    coordinator.executeRuleNow(playlistRule),
+                )
+                withTimeout(3_000L) {
+                    while (queue.sourcePlaylistId.value != playlist.id) delay(10)
+                }
+                assertEquals(playlist.id, queue.sourcePlaylistId.value)
+                assertTrue(queue.snapshot().mixActive)
+
+                val favoritesRule =
+                    rule(
+                        id = "favorites",
+                        action = AutomationActionKind.PLAY_MUSIC_QUEUE,
+                        musicSource = AutomationMusicSource.FAVORITES,
+                    )
+                assertEquals(
+                    AutomationExecutionResult.STARTED,
+                    coordinator.executeRuleNow(favoritesRule),
+                )
+                withTimeout(3_000L) {
+                    while (queue.sourcePlaylistId.value != null) delay(10)
+                }
+                assertNull(queue.sourcePlaylistId.value)
+                assertFalse(queue.snapshot().mixActive)
+            }
+        } finally {
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
     fun musicQueueStartAndReportReportsFailureAndKeepsTransientRepeatOff() = withApp { app, _ ->
         TestAppText.install()
         val now = utcMillis(2024, Calendar.JANUARY, 8, 8, 0)

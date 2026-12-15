@@ -177,6 +177,7 @@ class LibrarySync(
                                 if (it.isBlank()) it else it.take(MAX_PLAYLIST_NAME)
                             } ?: value
                         "order" -> (value as? JSONArray)?.let(::sanitizeOrder) ?: value
+                        "mix" -> (value as? Boolean) ?: false
                         else -> value
                     }
                 "source", "profile" ->
@@ -318,6 +319,7 @@ class LibrarySync(
                             require(sanitizeArt(cover) == cover)
                         }
                         "deleted" -> require(parts.size == 3 && value is Boolean)
+                        "mix" -> require(parts.size == 3 && value is Boolean)
                         "member" ->
                             require(
                                 parts.size == 4 && trackId.matches(parts[3]) && value is Boolean
@@ -410,13 +412,14 @@ class LibrarySync(
                     if (c.getInt(1) == 1) seed["favorite/$id"] = true
                 }
             }
-        db.rawQuery("SELECT id,name,description,cover_url FROM playlists", null).use { c ->
+        db.rawQuery("SELECT id,name,description,cover_url,mix_enabled FROM playlists", null).use { c ->
             while (c.moveToNext()) {
                 val id = c.getLong(0)
                 val uid = UUID.randomUUID().toString()
                 db.execSQL("UPDATE playlists SET sync_id=? WHERE id=?", arrayOf<Any>(uid, id))
                 seed["playlist/$uid/name"] = c.getString(1)
                 seed["playlist/$uid/metadata"] = JSONObject().put("description", c.getString(2)).put("cover", c.getString(3))
+                seed["playlist/$uid/mix"] = c.getInt(4) == 1
                 val ids = playlistTracks(db, id)
                 seed["playlist/$uid/order"] = JSONArray(ids)
                 for (track in ids) seed["playlist/$uid/member/$track"] = true
@@ -1167,6 +1170,13 @@ class LibrarySync(
                 "UPDATE playlists SET description=?,cover_url=CASE WHEN ?='' THEN cover_url ELSE ? END,updated_at=? WHERE id=?",
                 arrayOf<Any>(metadata.optString("description"), metadata.optString("cover"), metadata.optString("cover"), System.currentTimeMillis(), local),
             )
+            val mix = value("playlist/$uid/mix")
+            if (mix != null) {
+                db.execSQL(
+                    "UPDATE playlists SET mix_enabled=?,updated_at=? WHERE id=?",
+                    arrayOf<Any>(if (mix == true) 1 else 0, System.currentTimeMillis(), local),
+                )
+            }
             val prefix = "playlist/$uid/member/"
             val memberRows = playlistRows[uid].orEmpty().filter { it.key.startsWith(prefix) }
             val order = value("playlist/$uid/order") as? JSONArray

@@ -69,7 +69,7 @@ class PlaybackService : MediaLibraryService() {
     private var lastRadioPlayerErrorDiagnosticAtMs = 0L
     private var lastRadioPlayerErrorDiagnosticUrl: String? = null
     private lateinit var androidPlayer: AndroidPlayer
-    private var browseTracks: List<String> = emptyList()
+    private val browseContexts = AutoBrowseContexts()
     private val app get() = (application as AndroidApplication).model
 
     companion object {
@@ -319,7 +319,7 @@ class PlaybackService : MediaLibraryService() {
                         app.radio.favorites.value,
                         app.radio.recents.value,
                     )
-                rememberBrowse(children)
+                rememberBrowse(parentId, children)
                 val pageItems = pageMediaItems(children, page, pageSize)
                 return Futures.immediateFuture(
                     LibraryResult.ofItemList(ImmutableList.copyOf(pageItems), params)
@@ -402,7 +402,7 @@ class PlaybackService : MediaLibraryService() {
                 params: LibraryParams?,
             ): ListenableFuture<LibraryResult<ImmutableList<androidx.media3.common.MediaItem>>> {
                 val results = AutoLibrary.search(query, app.library.state.value)
-                rememberBrowse(results)
+                rememberBrowse("search:$query", results)
                 val pageItems = pageMediaItems(results, page, pageSize)
                 return Futures.immediateFuture(
                     LibraryResult.ofItemList(ImmutableList.copyOf(pageItems), params)
@@ -564,25 +564,44 @@ class PlaybackService : MediaLibraryService() {
                 val tracks: List<Track>
                 val selected: Track
                 val index: Int
+                val sourcePlaylistId: Long?
                 if (collection.isNotEmpty()) {
                     // Android Auto can ask to play a browsable collection as a whole.
                     tracks = collection
                     index = 0
                     selected = tracks[0]
+                    sourcePlaylistId =
+                        resolveSourcePlaylistId(
+                            mediaItems,
+                            collection.map { it.id },
+                        )
                 } else {
                     val requestedIndex = if (startIndex in requested.indices) startIndex else 0
                     selected = requested[requestedIndex]
+                    val selectedContext =
+                        if (mediaItems.size == 1) browseContexts.latestContaining(selected.id)
+                        else null
                     // Android Auto selects one track from the list it is showing. Rebuild the
                     // queue from that visible list so the car gets previous/next and autoplay
                     // instead of a one-item timeline. Multi-item requests are left untouched.
                     val surrounding =
                         if (mediaItems.size == 1) {
-                            browseQueueContaining(selected.id)
+                            browseQueueContaining(selectedContext, selected.id)
                         } else {
                             emptyList()
                         }
                     tracks = surrounding.ifEmpty { requested }
                     index = tracks.indexOfFirst { it.id == selected.id }.coerceAtLeast(0)
+                    val requestedIds = requested.map { it.id }
+                    val context =
+                        when {
+                            mediaItems.size == 1 -> selectedContext
+                            mediaItems.size > 1 ->
+                                browseContexts.latestContainingAll(requestedIds)
+                            else -> null
+                        }
+                    sourcePlaylistId =
+                        resolveSourcePlaylistId(mediaItems, requestedIds, context)
                 }
                 // PlaybackQueue owns ordering, persistence, resume and listening history.
                 // A collection play-all is a safe transient ordered start that never rewrites
@@ -595,9 +614,10 @@ class PlaybackService : MediaLibraryService() {
                         order = mode.first,
                         repeat = mode.second,
                         persistMode = false,
+                        sourcePlaylistId = sourcePlaylistId,
                     )
                 } else {
-                    queue.start(tracks, index)
+                    queue.start(tracks, index, sourcePlaylistId = sourcePlaylistId)
                 }
                 // Media3 applies whatever this future returns with Player.setMediaItems(). An
                 // empty list would clear the window PlaybackQueue just installed, which is why
@@ -1220,6 +1240,10 @@ class PlaybackService : MediaLibraryService() {
                             val mode = crossfadeMetadataMode(active = true)
                             tr(checkNotNull(mode.badgeRes()))
                         },
+                        modeLabel = { mode, outgoing, incoming ->
+                            tr(checkNotNull(mode.labelRes()), outgoing, incoming)
+                        },
+                        modeBadge = { mode -> tr(checkNotNull(mode.badgeRes())) },
                     ),
                 ).also { composite ->
                     // The full player/mini-player and the notification/Auto metadata share this.
@@ -1642,6 +1666,8 @@ class PlaybackService : MediaLibraryService() {
         mediaId: String,
         player: Player,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        val playlistId =
+            AutoRecommendations.playlistId(mediaId) ?: return unavailableSetMediaItems()
         val tracks = AutoRecommendations.playlistTracks(mediaId, app.library.state.value)
         // An empty expansion must not clear the current queue. A failed future is reported
         // to the controller as a recoverable SessionError and leaves playback untouched.
@@ -1657,6 +1683,7 @@ class PlaybackService : MediaLibraryService() {
             order = mode.order,
             repeat = mode.repeat,
             persistMode = false,
+            sourcePlaylistId = playlistId,
         )
         if (player.currentMediaItem?.mediaId != tracks.first().id) {
             return unavailableSetMediaItems()
@@ -1814,21 +1841,64 @@ class PlaybackService : MediaLibraryService() {
             .toList()
     }
 
+    private fun playlistIdFromMediaId(mediaId: String): Long? =
+        mediaId
+            .takeIf { it.startsWith(AutoLibrary.PLAYLIST_PREFIX) }
+            ?.removePrefix(AutoLibrary.PLAYLIST_PREFIX)
+            ?.toLongOrNull()
+
     /** Remembers the ordered tracks of the list the car is browsing or searching. */
-    private fun rememberBrowse(nodes: List<AutoNode>) {
+    private fun rememberBrowse(parentId: String, nodes: List<AutoNode>) {
         val ids =
             nodes.asSequence()
                 .filter { it.playable && !it.id.startsWith(AutoLibrary.RADIO_PREFIX) }
                 .map { it.id.removePrefix(AutoLibrary.TRACK_PREFIX) }
                 .toList()
-        if (ids.isNotEmpty()) browseTracks = ids
+        browseContexts.remember(parentId, ids, playlistIdFromMediaId(parentId))
     }
 
     /** Returns the browsed list around [id], or empty when that list cannot be rebuilt. */
-    private fun browseQueueContaining(id: String): List<Track> {
-        if (browseTracks.size < 2 || id !in browseTracks) return emptyList()
+    private fun browseQueueContaining(
+        context: AutoBrowseContext?,
+        id: String,
+    ): List<Track> {
+        val ids = context?.takeIf { id in it.trackIds }?.trackIds ?: return emptyList()
+        if (ids.size < 2) return emptyList()
         val byId = app.library.state.value.byId
-        return browseTracks.mapNotNull { byId[it] }.filter { it.local || it.available }
+        return ids.mapNotNull { byId[it] }.filter { it.local || it.available }
+    }
+
+    /**
+     * Resolves the source playlist for a car playback request and validates that the playlist
+     * still exists and contains every requested track. Media ids from playlist nodes win; a
+     * browsed playlist context is only used when its full membership still checks out.
+     */
+    private fun resolveSourcePlaylistId(
+        mediaItems: List<androidx.media3.common.MediaItem>,
+        trackIds: List<String>,
+        context: AutoBrowseContext? = null,
+    ): Long? {
+        val state = app.library.state.value
+        fun contains(playlist: Playlist, trackId: String): Boolean =
+            playlist.tracks.any { memberId ->
+                memberId == trackId ||
+                    state.duplicates.aliases(memberId).any { it.id == trackId }
+            }
+        val mediaPlaylistId =
+            mediaItems.asSequence().mapNotNull { playlistIdFromMediaId(it.mediaId) }.firstOrNull()
+        if (mediaPlaylistId != null) {
+            val playlist = state.playlists.firstOrNull { it.id == mediaPlaylistId }
+            if (
+                playlist != null &&
+                    (trackIds.isEmpty() || trackIds.all { contains(playlist, it) })
+            ) {
+                return mediaPlaylistId
+            }
+        }
+        val contextPlaylistId = context?.playlistId ?: return null
+        val playlist = state.playlists.firstOrNull { it.id == contextPlaylistId } ?: return null
+        if (trackIds.isEmpty() || !trackIds.all { contains(playlist, it) }) return null
+        return contextPlaylistId
     }
 
     private fun playableMediaItem(
