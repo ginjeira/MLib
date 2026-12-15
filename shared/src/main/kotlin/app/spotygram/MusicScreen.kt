@@ -44,8 +44,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class MusicView(
@@ -97,9 +99,14 @@ fun MusicScreen(
     onProfileSelected: (Boolean) -> Unit = {},
     onProfileTelegram: () -> Unit = {},
     onChooseSource: () -> Unit = {},
+    onRemoveLocalTracks: suspend (List<Track>) -> LocalRemovalSummary = {
+        LocalRemovalSummary.EMPTY
+    },
 ) {
     var query by rememberSaveable { mutableStateOf("") }
-    val prefs = LocalApp.current.prefs
+    val app = LocalApp.current
+    val prefs = app.prefs
+    val scope = rememberCoroutineScope()
     val sortBase =
         when {
             playlist != null -> "playlist:${playlist.id}"
@@ -168,6 +175,9 @@ fun MusicScreen(
     val compactPlaylist =
         playlist != null && (configuration.screenWidthDp < 400 || configuration.fontScale > 1.2f)
     var removeSelected by remember { mutableStateOf(false) }
+    var removeLocalSelected by remember { mutableStateOf(false) }
+    var removeLocalTargets by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var removingLocal by remember { mutableStateOf(false) }
     var removeProfile by remember { mutableStateOf(false) }
     var sourceTitleOverflow by remember(source?.key) { mutableStateOf(false) }
     var showSourceTitle by remember(source?.key) { mutableStateOf(false) }
@@ -210,6 +220,64 @@ fun MusicScreen(
         remember(selected, library.tracks, offline, hideDuplicates) {
             selected.map(::selectionKey).toSet()
         }
+    val selectedTracks =
+        remember(selected, library.tracks) {
+            selected.mapNotNull { library.byId[it] }.distinctBy { it.id }
+        }
+    val removeLocalImportedCount = selectedTracks.count { it.imported }
+    val removeLocalCopyCount = selectedTracks.count { !it.imported && it.local }
+    val canRemoveLocal = removeLocalImportedCount + removeLocalCopyCount > 0
+    fun openRemoveLocalDialog() {
+        if (selectedTracks.isEmpty() || !canRemoveLocal) return
+        removeLocalTargets = selectedTracks
+        removeLocalSelected = true
+    }
+    fun dismissRemoveLocalDialog() {
+        if (removingLocal) return
+        removeLocalSelected = false
+        removeLocalTargets = emptyList()
+    }
+    fun confirmRemoveLocal() {
+        if (removingLocal) return
+        val request = removeLocalTargets.ifEmpty { selectedTracks }
+        if (request.isEmpty()) {
+            removeLocalSelected = false
+            return
+        }
+        removingLocal = true
+        scope.launch {
+            val summary =
+                try {
+                    withContext(Dispatchers.IO) { onRemoveLocalTracks(request) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    removingLocal = false
+                    app.notices.tryEmit(tr(R.string.action_failed))
+                    return@launch
+                }
+            val failedIds = summary.failed.flatMap { it.trackIds }.toSet()
+            val skippedIds = summary.skipped.flatMap { it.trackIds }.toSet()
+            val succeededIds =
+                request
+                    .mapNotNull { track ->
+                        track.id.takeIf { it !in failedIds && it !in skippedIds }
+                    }
+                    .toSet()
+            val remaining = selected.filterNot { it in succeededIds }
+            if (remaining.isEmpty()) clearSelection() else selected = ArrayList(remaining)
+            removingLocal = false
+            removeLocalSelected = false
+            removeLocalTargets = emptyList()
+            app.notices.tryEmit(localRemovalNotice(summary))
+        }
+    }
+    LaunchedEffect(removeLocalSelected, selected.isEmpty(), removingLocal) {
+        if (removeLocalSelected && selected.isEmpty() && !removingLocal) {
+            removeLocalSelected = false
+            removeLocalTargets = emptyList()
+        }
+    }
     val view by
         produceState(
             MusicView(),
@@ -464,6 +532,13 @@ fun MusicScreen(
                                 tr(R.string.remove_selected_playlist),
                             )
                         }
+                    else
+                        IconButton(
+                            onClick = { openRemoveLocalDialog() },
+                            enabled = canRemoveLocal,
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, tr(R.string.delete_selected))
+                        }
                 }
             } else {
                 if (!favorites && playlist == null && profile == null)
@@ -714,6 +789,134 @@ fun MusicScreen(
                 TextButton(onClick = { removeSelected = false }) { Text(tr(R.string.cancel)) }
             },
         )
+    if (removeLocalSelected) {
+        val importedCount = removeLocalTargets.count { it.imported }
+        val copyCount = removeLocalTargets.count { !it.imported && it.local }
+        val skippedCount = removeLocalTargets.count { !it.imported && !it.local }
+        GlassDialog(
+            onDismissRequest = { dismissRemoveLocalDialog() },
+            title = { Text(tr(R.string.delete_selected_title)) },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(tr(R.string.delete_selected_help))
+                    if (importedCount > 0)
+                        Text(tr(R.string.delete_selected_imported, importedCount))
+                    if (copyCount > 0)
+                        Text(tr(R.string.delete_selected_copies, copyCount))
+                    if (skippedCount > 0)
+                        Text(tr(R.string.delete_selected_skipped, skippedCount))
+                    if (removingLocal)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(tr(R.string.delete_selected_progress))
+                        }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { confirmRemoveLocal() },
+                    enabled = !removingLocal,
+                    colors =
+                        ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                ) {
+                    if (removingLocal) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(tr(R.string.delete))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { dismissRemoveLocalDialog() },
+                    enabled = !removingLocal,
+                ) {
+                    Text(tr(R.string.cancel))
+                }
+            },
+        )
+    }
+}
+
+internal fun localRemovalReasonLabel(reason: String): String =
+    when (reason) {
+        LocalRemovalReason.STREAM_ONLY -> tr(R.string.local_removal_reason_stream_only)
+        LocalRemovalReason.INVALID_TRACK -> tr(R.string.local_removal_reason_invalid_track)
+        LocalRemovalReason.INVALID_PATH -> tr(R.string.local_removal_reason_invalid_path)
+        LocalRemovalReason.DUPLICATE -> tr(R.string.local_removal_reason_duplicate)
+        LocalRemovalReason.GHOST_IMPORTED -> tr(R.string.local_removal_reason_ghost_imported)
+        LocalRemovalReason.PATH_OUTSIDE_IMPORTS ->
+            tr(R.string.local_removal_reason_path_outside_imports)
+        LocalRemovalReason.AUDIO_DELETE_FAILED ->
+            tr(R.string.local_removal_reason_audio_delete_failed)
+        LocalRemovalReason.FILE_DELETE_FAILED ->
+            tr(R.string.local_removal_reason_file_delete_failed)
+        LocalRemovalReason.FILE_IN_USE -> tr(R.string.local_removal_reason_file_in_use)
+        LocalRemovalReason.UNSUPPORTED -> tr(R.string.local_removal_reason_unsupported)
+        LocalRemovalReason.DELETE_FAILED -> tr(R.string.local_removal_reason_delete_failed)
+        else -> tr(R.string.local_removal_reason_unknown)
+    }
+
+internal fun localRemovalNotice(
+    summary: LocalRemovalSummary,
+    single: Boolean = false,
+): String {
+    val failedCount = summary.failed.size
+    val skippedCount = summary.skipped.size
+    val base =
+        when {
+            summary.removed == 0 && failedCount > 0 ->
+                tr(R.string.local_removal_failed, failedCount, skippedCount)
+            summary.removed == 0 && skippedCount > 0 ->
+                tr(R.string.local_removal_skipped, skippedCount)
+            failedCount > 0 || skippedCount > 0 ->
+                tr(
+                    R.string.local_removal_partial,
+                    summary.importedDeleted,
+                    summary.copiesRemoved,
+                    failedCount,
+                    skippedCount,
+                )
+            single && summary.importedDeleted == 1 && summary.copiesRemoved == 0 ->
+                tr(R.string.local_removal_done_imported)
+            single && summary.copiesRemoved == 1 && summary.importedDeleted == 0 ->
+                tr(R.string.local_removal_done_copy)
+            summary.importedDeleted > 0 && summary.copiesRemoved > 0 ->
+                tr(
+                    R.string.local_removal_complete_both,
+                    summary.importedDeleted,
+                    summary.copiesRemoved,
+                )
+            summary.importedDeleted > 0 ->
+                tr(R.string.local_removal_complete_imported, summary.importedDeleted)
+            summary.copiesRemoved > 0 ->
+                tr(R.string.local_removal_complete_copies, summary.copiesRemoved)
+            else -> tr(R.string.local_removal_nothing)
+        }
+    val failure = summary.failed.firstOrNull()
+    val skip = if (failure == null) summary.skipped.firstOrNull() else null
+    val detail =
+        failure?.let {
+            tr(
+                R.string.local_removal_failed_detail,
+                it.title.ifBlank { tr(R.string.local_removal_unknown_track) },
+                localRemovalReasonLabel(it.reason),
+            )
+        }
+            ?: skip?.let {
+                tr(
+                    R.string.local_removal_skipped_detail,
+                    it.title.ifBlank { tr(R.string.local_removal_unknown_track) },
+                    localRemovalReasonLabel(it.reason),
+                )
+            }
+    return if (detail.isNullOrEmpty()) base else "$base\n$detail"
 }
 
 @Composable

@@ -43,6 +43,9 @@ class AndroidPlatform(val context: AndroidApplication) : Platform {
     override val cacheDir
         get() = context.cacheDir
 
+    override val importsDir
+        get() = java.io.File(filesDir, "imports")
+
     override val fullOptics
         get() = Build.VERSION.SDK_INT >= 33
 
@@ -626,7 +629,7 @@ suspend fun SpotygramApp.importAudio(uri: Uri) =
             // Refresh the catalogue so pruning never deletes a file whose row was
             // committed by an import whose state publication failed.
             library.reload()
-            val directory = java.io.File(filesDir, "imports").apply { mkdirs() }
+            val directory = (platform as AndroidPlatform).importsDir.apply { mkdirs() }
             pruneOrphanedImports(directory)
             val existing = directory.listFiles()?.filter { it.isFile }.orEmpty()
             val total = existing.sumOf { it.length() }

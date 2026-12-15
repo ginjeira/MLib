@@ -2,7 +2,7 @@
 
 This directory contains the product specification, architecture, source-project feature matrix, MCat integration assessment, decisions, roadmap and implementation records.
 
-**Release status:** 0.1.95 is the latest published release (14-12-2026); 0.1.96 is in preparation. Device/Android Auto acceptance for 0.1.95 is still pending.
+**Release status:** 0.1.96 is the latest published release (14-12-2026, v0.1.96 on 9004534); 0.1.97 is in preparation. Device/Android Auto acceptance for 0.1.96 is still pending.
 
 | Document | Purpose |
 | --- | --- |
@@ -20,7 +20,7 @@ This directory contains the product specification, architecture, source-project 
 | [Audio gaps](AUDIO-GAPS.md) | Current audio state, open product gaps (gapless, custom EQ, per-surface EQ) and evidence |
 | [Audio quality plan](AUDIO-QUALITY-PLAN.md) | Equalizer presets, normalization/ReplayGain, measured loudness, crossfade implementation detail, custom EQ MVP implemented and per-surface backlog |
 | [Crossfade visibility](CROSSFADE-VISIBILITY.md) | Crossfade UI state, per-surface presentation and configuration |
-| [Device validation](DEVICE-VALIDATION.md) | Pending 0.1.96 device/Android Auto acceptance checklist and status (0.1.95 published, device acceptance still pending) |
+| [Device validation](DEVICE-VALIDATION.md) | Pending 0.1.97 device/Android Auto acceptance checklist and status (0.1.96 published, device acceptance still pending) |
 | [Independent identity](INDEPENDENT-IDENTITY.md) | Separate installation, storage, signing and release identity |
 | [Persistence and sync](PERSISTENCE-AND-SYNC.md) | Local schema, CloudSync protocol and recovery-key model |
 | [MCat Player port status](MCAT-PLAYER-PORT-STATUS.md) | Current parity matrix, remaining port work and release impact |

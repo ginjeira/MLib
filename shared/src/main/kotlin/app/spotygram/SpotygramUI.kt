@@ -299,6 +299,19 @@ fun SpotygramUI(
             }
         }
     }
+    fun removeLocalTrack(track: Track) {
+        app.scope.launch {
+            val summary =
+                try {
+                    app.removeLocalTracks(listOf(track))
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    app.notices.tryEmit(tr(R.string.action_failed))
+                    return@launch
+                }
+            app.notices.tryEmit(localRemovalNotice(summary, single = true))
+        }
+    }
     val pages = rememberSaveableStateHolder()
     val glassState = rememberHazeState()
     val playlist = library.playlists.firstOrNull { it.id == playlistId }
@@ -707,7 +720,7 @@ fun SpotygramUI(
                 onRemoveLocal = {
                     sheet = ""
                     if (track.imported) deletingImportId = track.id
-                    else app.action { app.removeLocal(track) }
+                    else removeLocalTrack(track)
                 },
                 onShare = { sheet = "share" },
                 onOpenTelegram = {
@@ -1670,6 +1683,9 @@ fun SpotygramUI(
                                                             }
                                                         }
                                                     },
+                                                    onRemoveLocalTracks = { tracks ->
+                                                        app.removeLocalTracks(tracks)
+                                                    },
                                                     profile = profile,
                                                     profileFavorites = groupedFavorites,
                                                     ownProfile = profile?.id == selfProfileId,
@@ -2253,27 +2269,40 @@ fun SpotygramUI(
                         }
                     }
                 }
-                library.byId[deletingImportId]?.let { track ->
-                    GlassDialog(
-                        onDismissRequest = { deletingImportId = null },
-                        title = { Text(tr(R.string.delete_imported_track)) },
-                        text = { Text(tr(R.string.delete_imported_track_help, track.title)) },
-                        confirmButton = {
-                            TextButton(
-                                onClick = {
-                                    deletingImportId = null
-                                    app.action { app.removeLocal(track) }
+                if (deletingImportId != null) {
+                    val pendingImport = library.byId[deletingImportId]
+                    if (pendingImport == null) {
+                        LaunchedEffect(deletingImportId) { deletingImportId = null }
+                    } else {
+                        GlassDialog(
+                            onDismissRequest = { deletingImportId = null },
+                            title = { Text(tr(R.string.delete_imported_track)) },
+                            text = {
+                                Text(
+                                    tr(R.string.delete_imported_track_help, pendingImport.title)
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        deletingImportId = null
+                                        removeLocalTrack(pendingImport)
+                                    },
+                                    colors =
+                                        ButtonDefaults.textButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error
+                                        ),
+                                ) {
+                                    Text(tr(R.string.delete))
                                 }
-                            ) {
-                                Text(tr(R.string.delete))
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { deletingImportId = null }) {
-                                Text(tr(R.string.cancel))
-                            }
-                        },
-                    )
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { deletingImportId = null }) {
+                                    Text(tr(R.string.cancel))
+                                }
+                            },
+                        )
+                    }
                 }
                 if (rename)
                     GlassDialog(

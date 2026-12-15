@@ -193,7 +193,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     /** Android applies the resolved gain directly; desktop mpv keeps its tag-driven path. */
     private val measuredGainPlayback = !app.platform.isDesktop
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var ids: List<String> = emptyList()
+    @Volatile private var ids: List<String> = emptyList()
     private var path: List<Int> = emptyList()
     private var poolIndices: List<Int> = emptyList()
     private var cursor = 0
@@ -2563,9 +2563,25 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
 
     fun remove(index: Int) = removeIndices(setOf(index))
 
-    fun removeTrack(id: String) = removeIndices(ids.indices.filter { ids[it] == id }.toSet())
+    fun removeTrack(id: String) = removeTracks(listOf(id))
 
-    private fun removeIndices(removed: Set<Int>) {
+    /**
+     * Removes every queue occurrence of [ids] in one structural edit. Current, previous and
+     * preloaded items are rebuilt together; an emptied queue is cleared without touching a
+     * stale media item.
+     */
+    fun removeTracks(
+        ids: Collection<String>,
+        suppressMoodContinuation: Boolean = false,
+    ) {
+        if (ids.isEmpty()) return
+        val targets = ids.toSet()
+        val removed = this.ids.indices.filter { this.ids[it] in targets }.toSet()
+        if (removed.isEmpty()) return
+        removeIndices(removed, requestMood = !suppressMoodContinuation)
+    }
+
+    private fun removeIndices(removed: Set<Int>, requestMood: Boolean = true) {
         if (blockedByCleanup()) return
         if (removed.isEmpty()) return
         interruptMoodContinuation(
@@ -2574,22 +2590,26 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             resetSuppression = true,
         )
         cancelCrossfadeTransition()
+        cancelPendingStart()
         savePosition()
         val selected = current
         val retained = ids.indices.filter { it !in removed }
         val replacement = path.drop(cursor).firstOrNull { it !in removed } ?: retained.firstOrNull()
+        val currentRemoved = selected in removed
         ids = retained.map { ids[it] }
         if (ids.isEmpty()) {
             clear()
             return
         }
-        resetOrder(
-            retained.indexOf(if (selected in removed) replacement else selected).coerceAtLeast(0)
-        )
-        window(preserve = selected !in removed)
+        if (currentRemoved) {
+            pendingResumeSeekId = null
+            observedDuration = 0
+        }
+        resetOrder(retained.indexOf(if (currentRemoved) replacement else selected).coerceAtLeast(0))
+        window(preserve = !currentRemoved)
         onGainDataChanged()
         changed()
-        requestMoodCheck()
+        if (requestMood) requestMoodCheck()
     }
 
     fun moveUp(index: Int) {

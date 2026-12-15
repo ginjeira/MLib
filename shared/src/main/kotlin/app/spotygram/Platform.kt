@@ -12,6 +12,8 @@ import kotlinx.coroutines.launch
 interface Platform {
     val filesDir: File
     val cacheDir: File
+    /** App-owned directory for imported audio and embedded artwork copies. */
+    val importsDir: File get() = File(filesDir, "imports")
     val fullOptics: Boolean
     val deviceModel: String
     val systemVersion: String
@@ -24,6 +26,9 @@ interface Platform {
     val tdlib: TdClient
     /** Desktop builds reuse the shared UI but cannot provide the Android dual-engine overlap. */
     val isDesktop: Boolean get() = false
+
+    /** True when [path] canonically resolves inside the app-owned imports directory. */
+    fun ownsImportsPath(path: String): Boolean = TrackDeletion.isConfinedToImports(path, importsDir)
 
     fun preferences(name: String): Preferences
     fun string(id: Int, vararg arguments: Any?): String

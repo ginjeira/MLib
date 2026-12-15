@@ -21,6 +21,7 @@ class DesktopPlatform : Platform, AutoCloseable {
         "macos" -> File(System.getProperty("user.home"), "Library/Application Support/MLib")
         else -> File(System.getenv("XDG_DATA_HOME") ?: "${System.getProperty("user.home")}/.local/share", "mlib")
     }
+    override val importsDir: File get() = File(filesDir, "imports")
     override val cacheDir = if (System.getProperty("mlib.data.dir") != null) File(filesDir, "cache")
         else when (DesktopTarget.os) {
             "windows" -> File(filesDir, "cache")

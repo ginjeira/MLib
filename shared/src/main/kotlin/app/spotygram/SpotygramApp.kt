@@ -247,6 +247,8 @@ class SpotygramApp(val platform: Platform) {
     private val artworkSlots = Semaphore(2)
     private val thumbnails = ConcurrentHashMap<String, Int>()
     private val resolvedFiles = ConcurrentHashMap<String, Int>()
+    private val deletionMutex = Mutex()
+    private val cancelledCompletions = ConcurrentHashMap<Int, String>()
     private val artworkFiles = ConcurrentHashMap<Int, MutableSet<String>>()
     private val artworkChanges = Channel<Unit>(Channel.CONFLATED)
     private val revalidating = ConcurrentHashMap.newKeySet<String>()
@@ -1406,7 +1408,12 @@ class SpotygramApp(val platform: Platform) {
         )
     }
 
-    private suspend fun handleFileComplete(id: Int, path: String) {
+    internal suspend fun handleFileComplete(id: Int, path: String) {
+        val suppressed = cancelledCompletions[id]
+        if (suppressed != null && (suppressed.isEmpty() || path.isEmpty() || suppressed == path)) {
+            cancelledCompletions.remove(id, suppressed)
+            return
+        }
         val artwork = artworkFiles.remove(id)
         if (artwork != null) {
             library.art(artwork, path)
@@ -1595,6 +1602,7 @@ class SpotygramApp(val platform: Platform) {
                 json("getMessage", "chat_id" to track.chatId, "message_id" to track.messageId)
             )
         val parsed = parseTrack(response, track.source) ?: error(tr(R.string.message_audio_missing))
+        cancelledCompletions.remove(parsed.fileId)
         library.upsert(listOf(parsed))
         if (publish) library.reload() else artworkChanges.trySend(Unit)
         return parsed.fileId
@@ -1641,17 +1649,195 @@ class SpotygramApp(val platform: Platform) {
         platform.startDownloads(this)
     }
 
-    suspend fun removeLocal(track: Track) {
-        val current = player?.currentMediaItem?.mediaId?.let { this.track(it) }
-        require(current?.id != track.id && !(track.local && current?.path == track.path)) {
-            tr(R.string.switch_track_first)
+    internal suspend fun cancelPendingDownloadsFor(ids: Collection<String>) {
+        val targets = ids.filter { it.isNotBlank() }.toSet()
+        if (targets.isEmpty()) return
+        val active = downloading.value.trackId
+        val pending = runCatching { library.pending() }.getOrDefault(emptyList())
+        val needsStop = active in targets || pending.any { it in targets }
+        val hadService = downloadService != null
+        if (needsStop) {
+            try {
+                downloadService?.cancelForCacheCleanup()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
         }
-        if (!track.imported) listeningCache.removeCopy(track)
-        else {
-            playback?.removeTrack(track.id)
-            library.removeLocal(track)
+        for (id in targets) library.dequeue(id)
+        if (needsStop && hadService) {
+            val remaining =
+                runCatching { library.pending().any { it !in targets } }.getOrDefault(false)
+            if (remaining) runCatching { platform.startDownloads(this) }
         }
     }
+
+    internal fun noteLocalCopyRemoved(
+        track: Track,
+        fileId: Int?,
+        paths: Collection<String>,
+    ) {
+        val ids = linkedSetOf(track.id)
+        val fileIds = linkedSetOf<Int>()
+        if (fileId != null && fileId > 0) fileIds += fileId
+        if (track.fileId > 0) fileIds += track.fileId
+        if (::library.isInitialized) {
+            for (candidate in library.state.value.tracks) {
+                if (candidate.imported) continue
+                if (
+                    (track.path.isNotEmpty() && candidate.path == track.path) ||
+                        (track.fileKey.isNotEmpty() && candidate.fileKey == track.fileKey)
+                ) {
+                    ids += candidate.id
+                    if (candidate.fileId > 0) fileIds += candidate.fileId
+                }
+            }
+        }
+        ids.forEach(::forgetTrackBinding)
+        val path = paths.firstOrNull().orEmpty()
+        for (id in fileIds) {
+            cancelledCompletions[id] = path
+            telegram.fileCompletions.take(id)
+        }
+    }
+
+    suspend fun removeLocal(track: Track) {
+        val summary = removeLocalTracks(listOf(track))
+        val failure = summary.failed.firstOrNull()
+        if (failure != null) {
+            error(
+                failure.message.ifBlank {
+                    when (failure.reason) {
+                        LocalRemovalReason.FILE_IN_USE -> tr(R.string.audio_in_use)
+                        else -> tr(R.string.file_unavailable)
+                    }
+                }
+            )
+        }
+    }
+
+    suspend fun removeLocalTracks(tracks: List<Track>): LocalRemovalSummary =
+        deletionMutex.withLock {
+            if (tracks.isEmpty()) return@withLock LocalRemovalSummary()
+            val plan = withContext(Dispatchers.IO) { TrackDeletion.plan(tracks) }
+            val stateTracks = library.state.value.tracks
+            val copyPaths = plan.copies.flatMap { it.paths }.toSet()
+            val copyKeys = plan.copies.flatMap { it.fileKeys }.toSet()
+            val aliasIds =
+                if (copyPaths.isEmpty() && copyKeys.isEmpty()) emptyList()
+                else
+                    stateTracks
+                        .asSequence()
+                        .filter { candidate ->
+                            !candidate.imported &&
+                                ((candidate.path.isNotEmpty() && candidate.path in copyPaths) ||
+                                    (candidate.fileKey.isNotEmpty() && candidate.fileKey in copyKeys))
+                        }
+                        .map { it.id }
+                        .toList()
+            val removedQueueIds =
+                (plan.imported.map { it.track.id } +
+                        plan.copies.flatMap { it.trackIds } +
+                        aliasIds)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+            val pendingIds = (plan.copies.flatMap { it.trackIds } + aliasIds).distinct()
+            if (pendingIds.isNotEmpty())
+                withContext(Dispatchers.IO) { cancelPendingDownloadsFor(pendingIds) }
+            val queue = playback
+            if (queue != null && removedQueueIds.isNotEmpty()) {
+                try {
+                    withContext(Dispatchers.Main.immediate) {
+                        queue.removeTracks(removedQueueIds, suppressMoodContinuation = true)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    try {
+                        queue.removeTracks(removedQueueIds, suppressMoodContinuation = true)
+                    } catch (e2: CancellationException) {
+                        throw e2
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            val failed = mutableListOf<LocalRemovalFailure>()
+            val skipped = plan.skipped.toMutableList()
+            var importedDeleted = 0
+            if (plan.imported.isNotEmpty()) {
+                val summary =
+                    try {
+                        library.removeImportedBatch(
+                            plan.imported.map { it.track },
+                            reloadAfter = false,
+                        )
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        LocalRemovalSummary(
+                            importedDeleted = 0,
+                            copiesRemoved = 0,
+                            failed =
+                                plan.imported.map {
+                                    TrackDeletion.failure(
+                                        listOf(it.track),
+                                        LocalRemovalReason.DELETE_FAILED,
+                                        friendly(e),
+                                    )
+                                },
+                        )
+                    }
+                importedDeleted += summary.importedDeleted
+                failed += summary.failed
+                skipped += summary.skipped
+                val failedIds = summary.failed.flatMap { it.trackIds }.toSet()
+                val skippedIds = summary.skipped.flatMap { it.trackIds }.toSet()
+                for (item in plan.imported) {
+                    if (item.track.id !in failedIds && item.track.id !in skippedIds)
+                        forgetTrackBinding(item.track.id)
+                }
+            }
+            var copiesRemoved = 0
+            withContext(Dispatchers.IO) {
+                for (copy in plan.copies) {
+                    val base = copy.representative
+                    val representative =
+                        if (base.fileKey.isBlank() && copy.fileKeys.isNotEmpty())
+                            base.copy(fileKey = copy.fileKeys.first())
+                        else base
+                    val outcome =
+                        try {
+                            listeningCache.removeCopyOutcome(representative, reload = false)
+                        } catch (e: Exception) {
+                            if (e is CancellationException) throw e
+                            CopyRemovalOutcome(
+                                removed = false,
+                                reason = LocalRemovalReason.DELETE_FAILED,
+                                message = friendly(e),
+                            )
+                        }
+                    if (outcome.removed) {
+                        copiesRemoved++
+                        copy.trackIds.forEach(::forgetTrackBinding)
+                    } else {
+                        failed +=
+                            LocalRemovalFailure(
+                                trackIds = copy.trackIds,
+                                titles = copy.titles,
+                                reason =
+                                    outcome.reason.ifBlank { LocalRemovalReason.DELETE_FAILED },
+                                message = outcome.message,
+                            )
+                    }
+                }
+                if (importedDeleted > 0 || copiesRemoved > 0) library.reload()
+            }
+            LocalRemovalSummary(
+                importedDeleted = importedDeleted,
+                copiesRemoved = copiesRemoved,
+                failed = failed.toList(),
+                skipped = skipped.toList(),
+            )
+        }
 
     suspend fun messageLink(track: Track): String {
         if (track.chatId > 0) {
@@ -2987,7 +3173,7 @@ class SpotygramApp(val platform: Platform) {
     suspend fun importAudio(name: String, open: () -> InputStream) =
         withContext(Dispatchers.IO) {
             awaitLibrary()
-            val dir = File(filesDir, "imports").apply { mkdirs() }
+            val dir = platform.importsDir.apply { mkdirs() }
             val id = UUID.randomUUID().toString()
             val file = File(dir, id)
             val artwork = File(dir, "$id.jpg")

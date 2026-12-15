@@ -114,18 +114,22 @@ fun TrackActions(
             compact = compact,
             onClick = onOrder,
         )
-        if (track.local && track.temporary)
+        if (track.local && track.temporary && !track.imported)
             ActionRow(Icons.Rounded.Download, tr(R.string.keep_on_device), compact = compact) {
                 onDownload()
                 onClose()
             }
-        if (track.local)
+        if (track.imported)
             ActionRow(
                 Icons.Rounded.DeleteOutline,
-                tr(
-                    if (track.imported) R.string.delete_imported_track
-                    else R.string.remove_from_device
-                ),
+                tr(R.string.delete_imported_track),
+                compact = compact,
+                onClick = onRemoveLocal,
+            )
+        else if (track.local)
+            ActionRow(
+                Icons.Rounded.DeleteOutline,
+                tr(R.string.remove_from_device),
                 compact = compact,
                 onClick = onRemoveLocal,
             )

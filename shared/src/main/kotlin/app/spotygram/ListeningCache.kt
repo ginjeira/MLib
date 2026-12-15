@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 
 data class TemporaryAudio(val key: String, val remote: String, val path: String)
 
@@ -250,41 +251,182 @@ class ListeningCache(private val app: SpotygramApp) {
     suspend fun <T> exclusive(block: suspend () -> T): T = cleanup.withLock { block() }
 
     suspend fun removeCopy(track: Track) {
-        val id = app.resolve(track)
-        val resolved = app.telegram.files[id]
-        val key = resolved?.key?.takeIf { it.isNotEmpty() } ?: "legacy:${track.id}"
-        cleanup.withLock {
-            gated(key) {
-                val file = app.telegram.files[id] ?: resolved
-                check(
-                    !protectsFile(id) &&
-                        !isProtected(key, file?.path?.ifEmpty { track.path } ?: track.path)
-                ) {
-                    tr(R.string.audio_in_use)
+        val outcome = removeCopyOutcome(track, reload = true)
+        if (!outcome.removed) {
+            error(
+                outcome.message.ifBlank {
+                    when (outcome.reason) {
+                        LocalRemovalReason.FILE_IN_USE -> tr(R.string.audio_in_use)
+                        else -> tr(R.string.file_unavailable)
+                    }
                 }
-                if (track.fileKey.isNotEmpty())
-                    check(file?.key == track.fileKey) { tr(R.string.file_unavailable) }
-                if (file?.active == true)
-                    app.telegram.request(
-                        json("cancelDownloadFile", "file_id" to id, "only_if_pending" to false)
-                    )
-                app.telegram.request(json("deleteFile", "file_id" to id))
-                app.telegram.updateFile(app.telegram.request(json("getFile", "file_id" to id)))
-                val after = checkNotNull(app.telegram.files[id])
-                val path = file?.path?.ifEmpty { track.path } ?: track.path
-                check(!after.complete && !after.active && after.downloaded == 0L) {
-                    tr(R.string.file_unavailable)
-                }
-                check(path.isEmpty() || !File(path).exists()) { tr(R.string.file_unavailable) }
-                app.library.removeLocal(
-                    track.copy(
-                        fileKey = file?.key ?: track.fileKey,
-                        path = path,
-                    )
-                )
-            }
+            )
         }
+    }
+
+    internal suspend fun removeCopyOutcome(
+        track: Track,
+        reload: Boolean,
+    ): CopyRemovalOutcome {
+        if (track.imported)
+            return CopyRemovalOutcome(false, LocalRemovalReason.UNSUPPORTED, tr(R.string.file_unavailable))
+        val out = runCatching { app.cancelPendingDownloadsFor(listOf(track.id)) }
+        if (out.isFailure) {
+            val error = out.exceptionOrNull()
+            if (error is CancellationException) throw error
+        }
+        val known = knownFile(track)
+        val key =
+            known?.key?.takeIf { it.isNotEmpty() }
+                ?: track.fileKey.takeIf { it.isNotEmpty() }
+                ?: "legacy:${track.id}"
+        val effectiveKey = track.fileKey.ifBlank { known?.key.orEmpty() }
+        val effectivePath = track.path.ifBlank { known?.path.orEmpty() }
+        val paths =
+            listOf(track.path, known?.path.orEmpty(), effectivePath)
+                .filter { it.isNotBlank() }
+                .distinct()
+        val candidateId =
+            known?.id ?: track.fileId.takeIf { it > 0 && app.telegram.files.containsKey(it) }
+        val removed =
+            cleanup.withLock {
+                gated(key) {
+                    if (!awaitUnprotected(key, paths, candidateId)) {
+                        return@gated CopyRemovalOutcome(
+                            false,
+                            LocalRemovalReason.FILE_IN_USE,
+                            tr(R.string.audio_in_use),
+                        )
+                    }
+                    // Best-effort TDLib cancellation/deletion; never required for success.
+                    if (candidateId != null && candidateId > 0) {
+                        if (known?.active == true)
+                            safeTelegramRequest(
+                                json(
+                                    "cancelDownloadFile",
+                                    "file_id" to candidateId,
+                                    "only_if_pending" to false,
+                                )
+                            )
+                        if (
+                            app.telegram.files.containsKey(candidateId) ||
+                                known?.complete == true ||
+                                (known?.downloaded ?: 0L) > 0L ||
+                                known?.path?.isNotEmpty() == true
+                        ) {
+                            safeTelegramRequest(json("deleteFile", "file_id" to candidateId))
+                        }
+                    }
+                    app.noteLocalCopyRemoved(track, candidateId, paths)
+                    for (path in paths) {
+                        val file = File(path)
+                        if (!file.exists()) continue
+                        if (!file.delete()) {
+                            return@gated CopyRemovalOutcome(
+                                false,
+                                LocalRemovalReason.FILE_DELETE_FAILED,
+                                tr(R.string.file_unavailable),
+                            )
+                        }
+                    }
+                    val cleanupResult =
+                        runCatching {
+                            app.library.clearLocalCopy(
+                                track.copy(
+                                    fileKey = effectiveKey,
+                                    path = effectivePath,
+                                )
+                            )
+                            if (reload) app.library.reload()
+                        }
+                    cleanupResult.exceptionOrNull()?.let { error ->
+                        if (error is CancellationException) throw error
+                        return@gated CopyRemovalOutcome(
+                            false,
+                            LocalRemovalReason.DELETE_FAILED,
+                            friendly(error),
+                        )
+                    }
+                    CopyRemovalOutcome(true)
+                }
+            }
         signal()
+        return removed
+    }
+
+    private fun knownFile(track: Track): FileState? {
+        val files = app.telegram.files
+        val pathHint = track.path
+        val match =
+            files.values.firstOrNull { file ->
+                (track.fileKey.isNotEmpty() && file.key == track.fileKey) ||
+                    (pathHint.isNotEmpty() && file.path == pathHint)
+            }
+        if (match != null) return match
+        val id = track.fileId
+        if (id > 0) {
+            val file = files[id] ?: return null
+            if (track.fileKey.isEmpty() || file.key.isEmpty() || file.key == track.fileKey)
+                return file
+        }
+        return null
+    }
+
+    private fun protectedFor(
+        key: String,
+        paths: Collection<String>,
+        fileId: Int?,
+    ): Boolean {
+        if (paths.any { isProtected(key, it) }) return true
+        return synchronized(guard) {
+            readers.any { reader ->
+                (fileId != null && fileId > 0 && reader.fileId == fileId) ||
+                    (reader.key.isNotEmpty() && reader.key == key) ||
+                    (reader.path.isNotEmpty() && reader.path in paths)
+            } ||
+                window.any { id ->
+                    val track = app.track(id)
+                    track != null &&
+                        ((fileId != null && fileId > 0 && track.fileId == fileId) ||
+                            (key.isNotEmpty() &&
+                                !key.startsWith("legacy:") &&
+                                track.fileKey == key) ||
+                            (track.path.isNotEmpty() && track.path in paths))
+                } ||
+                pendingPins.keys.any { id ->
+                    val track = app.track(id)
+                    track != null &&
+                        ((key.isNotEmpty() &&
+                            !key.startsWith("legacy:") &&
+                            track.fileKey == key) ||
+                            (track.path.isNotEmpty() && track.path in paths))
+                }
+        }
+    }
+
+    private suspend fun awaitUnprotected(
+        key: String,
+        paths: Collection<String>,
+        fileId: Int?,
+        timeoutMs: Long = 2_000L,
+    ): Boolean {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        while (true) {
+            if (!protectedFor(key, paths, fileId)) return true
+            if (System.nanoTime() >= deadline) return false
+            delay(10)
+        }
+    }
+
+    private suspend fun safeTelegramRequest(request: JSONObject) {
+        try {
+            if (app.telegram.auth.value.type != "authorizationStateReady") return
+            withTimeoutOrNull(1_000L) { app.telegram.request(request, timeout = 800L) }
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException) return
+            throw e
+        } catch (_: Exception) {
+        }
     }
 
     private fun allowed(): Boolean =

@@ -2376,51 +2376,271 @@ class Library(private val platform: Platform) : AutoCloseable {
             Unit
         }
 
-    suspend fun removeLocal(track: Track) =
+    /**
+     * Deletes imported tracks (including ghost/empty-path synced copies) and removes their
+     * local rows/tombstones in one transaction. Audio paths are only deleted when they
+     * canonically resolve inside the app-owned imports directory. Audio deletion failures
+     * leave the row untouched; artwork deletion is best effort and never strands a row.
+     */
+    suspend fun removeImportedBatch(
+        tracks: List<Track>,
+        reloadAfter: Boolean = true,
+    ): LocalRemovalSummary =
         withContext(Dispatchers.IO) {
-            if (track.imported) {
-                val audio = File(track.path)
-                check(!audio.exists() || audio.delete()) { tr(R.string.file_unavailable) }
-                if (track.art.isNotEmpty()) {
-                    val artwork = File(track.art)
-                    check(!artwork.exists() || artwork.delete()) { tr(R.string.file_unavailable) }
+            if (tracks.isEmpty()) return@withContext LocalRemovalSummary()
+            val failures = mutableListOf<LocalRemovalFailure>()
+            val skipped = mutableListOf<LocalRemovalSkip>()
+            val unique = LinkedHashMap<String, Track>()
+            for (track in tracks) {
+                if (track.id.isBlank()) {
+                    skipped += TrackDeletion.skip(track, LocalRemovalReason.INVALID_TRACK)
+                    continue
                 }
-                writableDatabase.transaction {
-                    val values = linkedMapOf<String, Any?>("favorite/${track.id}" to false)
-                    sync.descriptor(this, track.id)?.let {
-                        values["track/${track.id}"] = it.put("deleted", true)
-                    }
-                    rawQuery(
-                            "SELECT playlists.sync_id FROM playlists JOIN playlist_tracks ON playlists.id=playlist_tracks.playlist WHERE playlist_tracks.track=? AND playlists.account=?",
-                            arrayOf(track.id, sync.account.toString()),
+                if (!track.imported) {
+                    skipped += TrackDeletion.skip(track, LocalRemovalReason.UNSUPPORTED)
+                    continue
+                }
+                unique.putIfAbsent(track.id, track)
+            }
+            val successful = mutableListOf<Track>()
+            val importsDir = platform.importsDir
+            for (track in unique.values) {
+                val path = track.path
+                if (path.isNotBlank() && File(path).exists()) {
+                    val owned = TrackDeletion.ownedImportFile(path, importsDir)
+                    if (owned == null) {
+                        failures += TrackDeletion.failure(
+                            listOf(track),
+                            LocalRemovalReason.PATH_OUTSIDE_IMPORTS,
+                            "Imported audio path is outside the app imports directory",
                         )
-                        .use { c ->
-                            while (c.moveToNext()) values[
-                                "playlist/${c.getString(0)}/member/${track.id}"] = false
-                        }
-                    delete("playlist_tracks", "track=?", arrayOf(track.id))
-                    rawQuery("SELECT album_id FROM album_tracks WHERE track=?", arrayOf(track.id)).use { c ->
-                        while (c.moveToNext()) values["album/${c.getString(0)}/member/${track.id}"] = false
+                        continue
                     }
-                    delete("album_tracks", "track=?", arrayOf(track.id))
-                    delete("tracks", "id=?", arrayOf(track.id))
+                    if (!File(path).delete()) {
+                        failures += TrackDeletion.failure(
+                            listOf(track),
+                            LocalRemovalReason.AUDIO_DELETE_FAILED,
+                            tr(R.string.file_unavailable),
+                        )
+                        continue
+                    }
+                }
+                if (track.art.isNotBlank()) {
+                    val ownedArt = TrackDeletion.ownedImportFile(track.art, importsDir)
+                    if (ownedArt != null) runCatching { File(track.art).delete() }
+                }
+                successful += track
+            }
+            if (successful.isNotEmpty()) {
+                val ids = successful.map { it.id }.distinct()
+                writableDatabase.transaction {
+                    val values = linkedMapOf<String, Any?>()
+                    sync.references(this, ids, values)
+                    for (id in ids) {
+                        (values["track/$id"] as? JSONObject)?.put("deleted", true)
+                        values["favorite/$id"] = false
+                    }
+                    cleanupRemovedImportedRows(this, successful, ids, values)
                     sync.edit(this, values)
                 }
-            } else
-                writableDatabase.transaction {
-                    update(
-                        "tracks",
-                        Values().apply {
-                            put("path", "")
-                            put("saved", 0)
-                        },
-                        "(path!='' AND path=?) OR (file_key!='' AND file_key=?)",
-                        arrayOf(track.path, track.fileKey),
-                    )
-                    delete("temporary_audio", "file_key=?", arrayOf(track.fileKey))
+            }
+            if (reloadAfter && successful.isNotEmpty()) reload()
+            LocalRemovalSummary(
+                importedDeleted = successful.size,
+                copiesRemoved = 0,
+                failed = failures,
+                skipped = skipped,
+            )
+        }
+
+    private fun cleanupRemovedImportedRows(
+        db: SqlDatabase,
+        tracks: List<Track>,
+        ids: List<String>,
+        values: MutableMap<String, Any?>,
+    ) {
+        val affectedPlaylists = LinkedHashMap<Long, String>()
+        val removedPlaylistMembers = LinkedHashMap<Long, MutableSet<String>>()
+        val affectedAlbums = LinkedHashMap<String, MutableSet<String>>()
+        for (chunk in ids.chunked(400)) {
+            val args = chunk.toTypedArray()
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.rawQuery(
+                    "SELECT DISTINCT p.id,p.sync_id FROM playlists p JOIN playlist_tracks pt ON p.id=pt.playlist WHERE pt.track IN($placeholders)",
+                    args,
+                )
+                .use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getLong(0)
+                        if (id !in affectedPlaylists) affectedPlaylists[id] = c.getString(1)
+                    }
                 }
+            db.rawQuery(
+                    "SELECT playlist,track FROM playlist_tracks WHERE track IN($placeholders)",
+                    args,
+                )
+                .use { c ->
+                    while (c.moveToNext())
+                        removedPlaylistMembers.getOrPut(c.getLong(0)) { mutableSetOf() }
+                            .add(c.getString(1))
+                }
+            db.rawQuery(
+                    "SELECT album_id,track FROM album_tracks WHERE track IN($placeholders)",
+                    args,
+                )
+                .use { c ->
+                    while (c.moveToNext())
+                        affectedAlbums.getOrPut(c.getString(0)) { mutableSetOf() }
+                            .add(c.getString(1))
+                }
+        }
+        for (chunk in ids.chunked(400)) {
+            val args = chunk.toTypedArray()
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.delete("playlist_tracks", "track IN($placeholders)", args)
+            db.delete("album_tracks", "track IN($placeholders)", args)
+        }
+        for ((playlistId, syncId) in affectedPlaylists) {
+            if (syncId.isBlank()) continue
+            val remaining =
+                db.rawQuery(
+                        "SELECT track FROM playlist_tracks WHERE playlist=? ORDER BY position",
+                        arrayOf(playlistId.toString()),
+                    )
+                    .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+            values["playlist/$syncId/order"] = JSONArray(remaining)
+            removedPlaylistMembers[playlistId].orEmpty().forEach {
+                values["playlist/$syncId/member/$it"] = false
+            }
+        }
+        for ((albumId, removed) in affectedAlbums) {
+            val remaining =
+                db.rawQuery(
+                        "SELECT track FROM album_tracks WHERE album_id=? ORDER BY position",
+                        arrayOf(albumId),
+                    )
+                    .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+            values["album/$albumId/order"] = JSONArray(remaining)
+            removed.forEach { values["album/$albumId/member/$it"] = false }
+        }
+        val contentKeys = mutableSetOf<String>()
+        for (chunk in ids.chunked(400)) {
+            val args = chunk.toTypedArray()
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.rawQuery(
+                    "SELECT DISTINCT content_key FROM loudness_links WHERE track_id IN($placeholders)",
+                    args,
+                )
+                .use { c -> while (c.moveToNext()) contentKeys += c.getString(0) }
+            db.delete("downloads", "track IN($placeholders)", args)
+            db.delete("playback_progress", "track IN($placeholders)", args)
+            db.delete("crossfade_envelopes", "track_id IN($placeholders)", args)
+            db.delete("mix_analyses", "track_id IN($placeholders)", args)
+            db.delete("metadata_changes", "track IN($placeholders)", args)
+            db.delete("loudness_links", "track_id IN($placeholders)", args)
+            db.delete("tracks", "id IN($placeholders)", args)
+        }
+        for (chunk in contentKeys.toList().chunked(400)) {
+            val args = chunk.toTypedArray()
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.execSQL(
+                "DELETE FROM loudness_tracks WHERE content_key IN($placeholders) AND NOT EXISTS(SELECT 1 FROM loudness_links WHERE loudness_links.content_key=loudness_tracks.content_key)",
+                args,
+            )
+        }
+        val tempKeys = tracks.map { it.fileKey }.filter { it.isNotBlank() }.distinct()
+        val tempPaths = tracks.map { it.path }.filter { it.isNotBlank() }.distinct()
+        for (chunk in tempKeys.chunked(400))
+            db.delete(
+                "temporary_audio",
+                "file_key IN(${chunk.joinToString(",") { "?" }})",
+                chunk.toTypedArray(),
+            )
+        for (chunk in tempPaths.chunked(400))
+            db.delete(
+                "temporary_audio",
+                "path IN(${chunk.joinToString(",") { "?" }})",
+                chunk.toTypedArray(),
+            )
+    }
+
+    /**
+     * Clears local path/saved/file bindings for every alias row sharing the same physical
+     * copy (path or file key), and removes pending download/temporary queue rows. The
+     * Telegram-backed track remains in the library without tombstones or membership edits.
+     */
+    internal suspend fun clearLocalCopy(track: Track) =
+        withContext(Dispatchers.IO) {
+            writableDatabase.transaction {
+                val parts = mutableListOf("id=?")
+                val args = mutableListOf(track.id)
+                if (track.path.isNotEmpty()) {
+                    parts += "(path!='' AND path=?)"
+                    args += track.path
+                }
+                if (track.fileKey.isNotEmpty()) {
+                    parts += "(file_key!='' AND file_key=?)"
+                    args += track.fileKey
+                }
+                val where = "(chat!=0 OR profile_user!=0) AND (${parts.joinToString(" OR ")})"
+                val ids = linkedSetOf(track.id)
+                val keys = linkedSetOf<String>()
+                if (track.fileKey.isNotEmpty()) keys += track.fileKey
+                val paths = linkedSetOf<String>()
+                if (track.path.isNotEmpty()) paths += track.path
+                rawQuery(
+                        "SELECT id,file_key,path FROM tracks WHERE $where",
+                        args.toTypedArray(),
+                    )
+                    .use { c ->
+                        while (c.moveToNext()) {
+                            ids += c.getString(0)
+                            c.getString(1).takeIf { it.isNotEmpty() }?.let { keys += it }
+                            c.getString(2).takeIf { it.isNotEmpty() }?.let { paths += it }
+                        }
+                    }
+                update(
+                    "tracks",
+                    Values().apply {
+                        put("path", "")
+                        put("saved", 0)
+                        put("file", 0)
+                    },
+                    where,
+                    args.toTypedArray(),
+                )
+                for (chunk in ids.toList().chunked(400))
+                    delete(
+                        "downloads",
+                        "track IN(${chunk.joinToString(",") { "?" }})",
+                        chunk.toTypedArray(),
+                    )
+                for (chunk in keys.toList().chunked(400))
+                    delete(
+                        "temporary_audio",
+                        "file_key IN(${chunk.joinToString(",") { "?" }})",
+                        chunk.toTypedArray(),
+                    )
+                for (chunk in paths.toList().chunked(400))
+                    delete(
+                        "temporary_audio",
+                        "path IN(${chunk.joinToString(",") { "?" }})",
+                        chunk.toTypedArray(),
+                    )
+            }
+        }
+
+    suspend fun removeLocal(track: Track) {
+        if (track.imported) {
+            val summary = removeImportedBatch(listOf(track), reloadAfter = true)
+            val failure = summary.failed.firstOrNull()
+            if (failure != null)
+                error(failure.message.ifBlank { tr(R.string.file_unavailable) })
+        } else {
+            clearLocalCopy(track)
             reload()
         }
+    }
 
     suspend fun verifyFiles() =
         withContext(Dispatchers.IO) {
