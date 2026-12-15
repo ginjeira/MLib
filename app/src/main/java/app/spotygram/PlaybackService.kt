@@ -2312,7 +2312,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun androidx.media3.common.MediaItem.sourcePlaylistIdExtra(): Long? {
-        val bundle = requestMetadata.extras
+        val bundle = requestMetadata.extras ?: return null
         if (!bundle.containsKey(EXTRA_SOURCE_PLAYLIST_ID)) return null
         return AutoPlaybackProvenance.normalizePlaylistId(
             bundle.getLong(EXTRA_SOURCE_PLAYLIST_ID, 0L)
