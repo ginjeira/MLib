@@ -21,11 +21,13 @@ private const val MIX_ANALYSIS_WAIT_STEP_MS = 1_000L
 
 const val DEFAULT_MIX_CROSSFADE_SECONDS = 8
 
-private const val MOOD_MAX_EXTENSIONS = 4
-private const val MOOD_MAX_APPENDED_TRACKS = 100
+private const val MOOD_MIN_UPCOMING_TRACKS = 3
+private const val MOOD_MAX_EXTENSIONS = 20
+private const val MOOD_MAX_APPENDED_TRACKS = 400
 private const val MOOD_CONTINUATION_LIMIT = 20
 private const val MOOD_MAX_PER_ARTIST = 2
 private const val MOOD_SEED_TRACKS = 4
+private const val ANALYSIS_LOOKAHEAD_TRACKS = 5
 
 private enum class MoodTrigger {
     AUTO,
@@ -255,6 +257,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private var moodPendingStart: Job? = null
     private var moodPaused = false
     private var moodInternalStart = false
+    private var crossfadeStateJob: Job? = null
+    private var lastPrefetchKey: String? = null
     private val progress = mutableMapOf<String, PlaybackProgress>()
     private val progressUpdates = mutableMapOf<String, PlaybackProgress?>()
     private var observedDuration = 0L
@@ -366,6 +370,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             replayGainJob = null
                             nextReplayGainJob?.cancel()
                             nextReplayGainJob = null
+                            lastPrefetchKey = null
+                            prefetchUpcomingAnalysis()
                             // While a composite owns the engines, never clear or re-apply the
                             // incoming gain; defer the whole refresh until the handoff.
                             if (crossfadeActive()) {
@@ -385,15 +391,37 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             exo.setNormalization(app.normalizeVolume.value, app.normalizePreampDb.value)
             normalizationJob =
                 scope.launch {
-                    combine(app.normalizeVolume, app.normalizePreampDb) { enabled, preamp ->
-                            enabled to preamp
+                    combine(
+                            app.normalizeVolume,
+                            app.normalizePreampDb,
+                            app.loudnessMode,
+                        ) { enabled, preamp, _ -> enabled to preamp }
+                        .collect { (enabled, preamp) ->
+                            exo.setNormalization(enabled, preamp)
+                            lastPrefetchKey = null
+                            prefetchUpcomingAnalysis()
                         }
-                        .collect { (enabled, preamp) -> exo.setNormalization(enabled, preamp) }
                 }
         }
         crossfadeJob =
             scope.launch {
-                app.crossfadeSeconds.collect { cancelCrossfadeTransition() }
+                app.crossfadeSeconds.collect {
+                    lastPrefetchKey = null
+                    cancelCrossfadeTransition()
+                    prefetchUpcomingAnalysis()
+                }
+            }
+        crossfadeStateJob =
+            scope.launch {
+                var previous = app.crossfadeState.value
+                app.crossfadeState.collect { state ->
+                    val was = previous
+                    previous = state
+                    if (was != CrossfadeUiState.IDLE && state == CrossfadeUiState.IDLE) {
+                        requestMoodCheck()
+                        prefetchUpcomingAnalysis()
+                    }
+                }
             }
         mixContextJob =
             scope.launch {
@@ -527,6 +555,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         scheduleCrossfade(exo.duration)
                         requestMoodCheck()
                     }
+                    prefetchUpcomingAnalysis()
                     save()
                 }
 
@@ -580,6 +609,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         cancelCrossfadeTransition()
                     // PLAYLIST_CHANGED is queue maintenance (window/preserve) and must not
                     // interrupt an automatic transition; explicit edits cancel it before editing.
+                    prefetchUpcomingAnalysis()
                 }
 
                 override fun onCrossfadeHandoff(item: MediaItem?) {
@@ -601,6 +631,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     crossfadeSchedule = null
                     crossfadeStartKey = null
                     app.crossfadeState.value = CrossfadeUiState.IDLE
+                    requestMoodCheck()
+                    prefetchUpcomingAnalysis()
                 }
 
                 override fun onPositionDiscontinuity(
@@ -677,6 +709,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             }
                         }
                     }
+                    prefetchUpcomingAnalysis()
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -718,6 +751,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     cursor = restored.cursor
                     sourcePlaylistIdState.value = restored.sourcePlaylistId
                     mixOverrideState.value = restored.mixOverride
+                    lastPrefetchKey = null
                     if (restored.mode.order != mode.order) resetOrder(current)
                     // An active radio stream owns the engine; keep the restored queue in memory
                     // without replacing the stream. A radio last-kind also keeps the saved queue
@@ -740,14 +774,16 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 restoring = false
                 syncMixContextBaseline()
                 changed()
+                prefetchUpcomingAnalysis()
                 app.listeningCache.ready()
                 if (
-                    pendingMoodCheck &&
-                        !pendingStartWaiting &&
+                    !pendingStartWaiting &&
                         !hasPendingQueueStart() &&
                         !exo.isExternalMode()
-                )
-                    evaluateMoodContinuation()
+                ) {
+                    if (pendingMoodCheck) evaluateMoodContinuation()
+                    else requestMoodCheck()
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 cancelPendingStart()
@@ -755,6 +791,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 moodPendingStart = null
                 resetMoodQueueState()
                 restoring = false
+                lastPrefetchKey = null
                 syncMixContextBaseline()
                 app.notices.emit(friendly(e))
             }
@@ -897,9 +934,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             transientMode = desiredMode
         }
         resetOrder(index)
+        lastPrefetchKey = null
         window()
         applyFallbackTrackGain()
         ids.getOrNull(current)?.let { app.requestTrackLoudness(it) }
+        prefetchUpcomingAnalysis()
         moodInternalStart = true
         try {
             exo.prepare()
@@ -928,7 +967,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         moodPromptShown = true
         moodCancelled = false
         syncMoodState()
-        if (!moodBaseEligible() || !moodAtFinalTrack() || moodExhausted) return
+        if (!moodMutationEligible() || !moodNeedsUpcomingTopUp() || moodExhausted) return
         if (moodBusy || moodJob?.isActive == true) {
             val ended = exo.playbackState == Player.STATE_ENDED
             val paused =
@@ -958,7 +997,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     }
 
     fun continueMoodNow() {
-        if (!moodBaseEligible() || moodExhausted) return
+        if (!moodMutationEligible() || moodExhausted) return
         if (moodBusy || moodJob?.isActive == true) return
         if (moodCapReached()) {
             moodExhausted = true
@@ -1038,6 +1077,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private fun window(preserve: Boolean = false, position: Long? = null) {
         handler.removeCallbacks(slide)
         if (ids.isEmpty()) {
+            lastPrefetchKey = null
             app.listeningCache.setWindow(emptyList())
             editing = true
             exo.clearMediaItems()
@@ -1100,6 +1140,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             editing = false
         }
         preloadNextReplayGain(next)
+        prefetchUpcomingAnalysis()
     }
 
     /**
@@ -1126,7 +1167,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             app.platform.logCrossfade("next gain preload cleared (no next track)")
             return
         }
-        if (effectiveCrossfadeSeconds() > 0) app.requestCrossfadeEnvelope(item.mediaId)
+        if (
+            mode.repeat != Player.REPEAT_MODE_ONE &&
+                effectiveCrossfadeSeconds() > 0
+        )
+            app.requestCrossfadeEnvelope(item.mediaId)
         app.platform.logCrossfade("next gain preload start id=${item.mediaId}")
         nextReplayGainJob =
             scope.launch {
@@ -1223,6 +1268,85 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         return if (configured <= 0) DEFAULT_MIX_CROSSFADE_SECONDS else configured
     }
 
+    private fun queueIdAt(pathPosition: Int): String? =
+        path.getOrNull(pathPosition)?.let { ids.getOrNull(it) }
+
+    private fun prefetchPlayableId(id: String?): String? {
+        if (id.isNullOrBlank()) return null
+        if (AutoRecommendations.isRadio(id) || AutoPodcasts.isPodcastMediaId(id)) return null
+        val track = app.track(id) ?: return null
+        if (!track.local && !track.available) return null
+        return id
+    }
+
+    /**
+     * Warms normalization, adaptive crossfade and true-mix analysis for the current track and the
+     * next [ANALYSIS_LOOKAHEAD_TRACKS] upcoming playable tracks. All requests are fire-and-forget
+     * and idempotent in [SpotygramApp]; [lastPrefetchKey] suppresses duplicate work per event.
+     */
+    private fun prefetchUpcomingAnalysis() {
+        if (closed) return
+        if (exo.isExternalMode()) {
+            lastPrefetchKey = null
+            return
+        }
+        if (ids.isEmpty() || path.isEmpty() || cursor !in path.indices || current !in ids.indices) {
+            lastPrefetchKey = null
+            return
+        }
+        val currentId = prefetchPlayableId(ids.getOrNull(current))
+        val upcoming = ArrayList<String>(ANALYSIS_LOOKAHEAD_TRACKS)
+        val seen = HashSet<String>()
+        if (currentId != null) seen.add(currentId)
+        val endExclusive =
+            if (mode.random) {
+                path.size
+            } else {
+                val cycleStart = (cursor / ids.size) * ids.size
+                minOf(path.size, cycleStart + ids.size)
+            }
+        var position = cursor + 1
+        while (position < endExclusive && upcoming.size < ANALYSIS_LOOKAHEAD_TRACKS) {
+            val id = prefetchPlayableId(queueIdAt(position))
+            if (id != null && seen.add(id)) upcoming += id
+            position++
+        }
+        val mix = isMixQueueActive()
+        val fade = effectiveCrossfadeSeconds()
+        val loudnessMode = app.loudnessSettings().mode
+        val repeatOne = mode.repeat == Player.REPEAT_MODE_ONE
+        val key =
+            buildString {
+                append(currentId.orEmpty())
+                append('|')
+                append(upcoming.joinToString(","))
+                append('|')
+                append(fade)
+                append('|')
+                append(if (mix) 1 else 0)
+                append('|')
+                append(loudnessMode.name)
+                append('|')
+                append(if (repeatOne) 1 else 0)
+            }
+        if (key == lastPrefetchKey) return
+        lastPrefetchKey = key
+        // Envelopes claim the shared loudness decode with requireEnvelope=true, so request
+        // them before plain loudness warming; the following loudness requests then no-op
+        // while those tracks are in flight or reuse the saved records.
+        if (fade > 0 && !repeatOne) {
+            for (id in upcoming.take(2)) app.requestCrossfadeEnvelope(id)
+        }
+        if (currentId != null) app.requestTrackLoudness(currentId)
+        for (id in upcoming) app.requestTrackLoudness(id)
+        if (mix && !repeatOne) {
+            val mixIds = LinkedHashSet<String>()
+            if (currentId != null) mixIds += currentId
+            mixIds += upcoming.take(3)
+            for (id in mixIds) app.requestMixAnalysis(id)
+        }
+    }
+
     private fun syncMixContextBaseline() {
         lastMixContext = currentMixContext()
     }
@@ -1256,10 +1380,12 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     }
 
     private fun handleMixToggled(mixEnabled: Boolean) {
+        lastPrefetchKey = null
         cancelCrossfadeTransition()
         if (mixEnabled) {
             requestMixAnalyses(exo.currentMediaItem?.mediaId, nextQueueItem()?.mediaId)
         }
+        prefetchUpcomingAnalysis()
         app.queueRevision.value++
         if (exo.isPlaying) scheduleCrossfade(exo.duration)
     }
@@ -1271,18 +1397,21 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         if (closed || sourcePlaylistIdState.value == null) return
         sourcePlaylistIdState.value = null
         syncMixContextBaseline()
+        lastPrefetchKey = null
         if (mixActiveBefore != mixActiveAfter) {
             cancelCrossfadeTransition()
             if (mixActiveAfter) {
                 requestMixAnalyses(exo.currentMediaItem?.mediaId, nextQueueItem()?.mediaId)
             }
         }
+        prefetchUpcomingAnalysis()
         changed(structural = false)
         if (mixActiveBefore != mixActiveAfter && exo.isPlaying) scheduleCrossfade(exo.duration)
     }
 
     /** Requests cached/background mix analyses only while a Mix queue is active. */
     private fun requestMixAnalyses(outgoingId: String?, incomingId: String?) {
+        if (mode.repeat == Player.REPEAT_MODE_ONE) return
         if (effectiveCrossfadeSeconds() <= 0) return
         if (!isMixQueueActive()) return
         outgoingId?.takeIf { it.isNotBlank() }?.let { app.requestMixAnalysis(it) }
@@ -1346,6 +1475,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
      */
     fun onFileReady(fileId: Int) {
         if (exo.isExternalMode()) return
+        prefetchUpcomingAnalysis()
         gainResolver.invalidate()
         // The active composite owns the incoming engine's level; let the next
         // transition/handoff re-resolve from the fresh record instead of clearing it.
@@ -1370,6 +1500,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
      */
     fun onGainDataChanged() {
         if (exo.isExternalMode()) return
+        prefetchUpcomingAnalysis()
         gainResolver.invalidate()
         if (crossfadeActive()) {
             deferredGainRefresh = true
@@ -1472,6 +1603,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         // A cancelled transition must not reuse a target resolved for an older decision.
         gainResolver.invalidate()
         app.crossfadeState.value = CrossfadeUiState.IDLE
+        requestMoodCheck()
         // The engines are ours again; apply any refresh that was deferred during the fade.
         // onGainDataChanged never calls back into this method, so this cannot recurse.
         if (deferredGainRefresh) {
@@ -1502,6 +1634,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private fun resetMoodQueueState() {
         handler.removeCallbacks(moodCheck)
         cancelMoodJob()
+        lastPrefetchKey = null
         moodForced = false
         moodCancelled = false
         moodPromptShown = false
@@ -1637,7 +1770,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             moodPendingCheck = true
             return
         }
-        if (!moodBaseEligible() || !moodAtFinalTrack()) return
+        if (!moodBaseEligible() || !moodNeedsUpcomingTopUp()) return
         evaluateMoodContinuation()
     }
 
@@ -1653,7 +1786,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             moodPendingCheck = true
             return
         }
-        if (moodBaseEligible() && moodAtFinalTrack()) requestMoodCheck()
+        if (moodBaseEligible() && moodNeedsUpcomingTopUp()) requestMoodCheck()
     }
 
     private fun hasPendingQueueStart(): Boolean =
@@ -1684,9 +1817,14 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         for (index in path) {
             if (index !in ids.indices || !seen.add(index)) return false
         }
-        if (crossfadeActive()) return false
         return true
     }
+
+    private fun moodMutationEligible(): Boolean = moodBaseEligible() && !crossfadeActive()
+
+    private fun moodNeedsUpcomingTopUp(): Boolean =
+        cursor in path.indices &&
+            path.lastIndex - cursor < MOOD_MIN_UPCOMING_TRACKS
 
     private fun moodAtFinalTrack(): Boolean =
         cursor == path.lastIndex && nextQueueItem() == null
@@ -1702,7 +1840,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         if (!moodBaseEligible()) return
         if (moodCancelled || moodPromptDismissed || moodExhausted) return
         if (moodBusy || moodJob?.isActive == true) return
-        if (!moodAtFinalTrack()) return
+        if (!moodNeedsUpcomingTopUp()) return
         val mode = effectiveMoodMode()
         if (mode == MoodContinuationMode.OFF) {
             if (moodPromptVisible) {
@@ -1727,6 +1865,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             }
             return
         }
+        if (crossfadeActive()) return
         launchMoodGeneration(MoodTrigger.AUTO, startWhenEnded = false)
     }
 
@@ -1749,8 +1888,41 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         return true
     }
 
+    private fun moodSeedTracks(
+        state: LibraryState,
+        snapshotIds: List<String>,
+        snapshotPath: List<Int>,
+        snapshotCursor: Int,
+    ): List<Track> {
+        if (moodAnchorIds.isNotEmpty()) {
+            val resolved = ArrayList<Track>(MOOD_SEED_TRACKS)
+            var missing = false
+            for (id in moodAnchorIds) {
+                val track = state.byId[id] ?: app.track(id)
+                if (track == null) {
+                    missing = true
+                    break
+                }
+                if (resolved.size < MOOD_SEED_TRACKS) resolved += track
+            }
+            if (!missing && resolved.isNotEmpty()) return resolved
+        }
+        val seeds = ArrayList<Track>(MOOD_SEED_TRACKS)
+        val seenSeeds = HashSet<String>()
+        var pathIndex = snapshotCursor.coerceIn(0, snapshotPath.lastIndex)
+        while (pathIndex >= 0 && seeds.size < MOOD_SEED_TRACKS) {
+            val trackIndex = snapshotPath.getOrNull(pathIndex)
+            val trackId = trackIndex?.let { snapshotIds.getOrNull(it) }
+            val track = trackId?.let { state.byId[it] ?: app.track(it) }
+            if (track != null && seenSeeds.add(track.id)) seeds += track
+            pathIndex--
+        }
+        moodAnchorIds = seeds.map { it.id }
+        return seeds
+    }
+
     private fun launchMoodGeneration(trigger: MoodTrigger, startWhenEnded: Boolean) {
-        if (!moodBaseEligible() || closed || restoring) return
+        if (!moodMutationEligible() || closed || restoring) return
         if (moodBusy || moodJob?.isActive == true || moodExhausted) return
         if (moodCapReached()) {
             moodExhausted = true
@@ -1758,22 +1930,12 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             return
         }
         val launchWasFinal = moodAtFinalTrack()
-        if (trigger != MoodTrigger.MANUAL && !launchWasFinal) return
+        if (trigger != MoodTrigger.MANUAL && !moodNeedsUpcomingTopUp()) return
         val state = app.library.state.value
         val snapshotIds = ids
         val snapshotPath = path
         val snapshotCursor = cursor
-        val seedTracks = ArrayList<Track>(MOOD_SEED_TRACKS)
-        val seenSeeds = HashSet<String>()
-        var pathIndex = snapshotCursor.coerceIn(0, snapshotPath.lastIndex)
-        while (pathIndex >= 0 && seedTracks.size < MOOD_SEED_TRACKS) {
-            val trackIndex = snapshotPath.getOrNull(pathIndex)
-            val trackId = trackIndex?.let { snapshotIds.getOrNull(it) }
-            val track = trackId?.let { state.byId[it] ?: app.track(it) }
-            if (track != null && seenSeeds.add(track.id)) seedTracks += track
-            pathIndex--
-        }
-        moodAnchorIds = seedTracks.map { it.id }
+        val seedTracks = moodSeedTracks(state, snapshotIds, snapshotPath, snapshotCursor)
         val excludedIds = snapshotIds.toSet()
         val options =
             MoodContinuationOptions(
@@ -1789,6 +1951,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         syncMoodState()
         moodJob =
             scope.launch {
+                var recheck = false
                 try {
                     val result =
                         withContext(Dispatchers.Default) {
@@ -1810,6 +1973,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     ) {
                         moodActive = false
                         syncMoodState()
+                        recheck = true
                         return@launch
                     }
                     val extensionIds = result.tracks.map { it.id }
@@ -1845,7 +2009,9 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             moodCapReached()
                     window(preserve = true)
                     changed()
+                    prefetchUpcomingAnalysis()
                     syncMoodState()
+                    recheck = !moodExhausted && moodNeedsUpcomingTopUp()
                     val ended = exo.playbackState == Player.STATE_ENDED
                     val pausedAtFinal =
                         !ended &&
@@ -1854,12 +2020,13 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             !exo.playWhenReady &&
                             (moodPaused || exo.playbackState == Player.STATE_READY)
                     val shouldStart =
-                        when {
-                            moodPendingUserStart -> ended || pausedAtFinal
-                            trigger == MoodTrigger.AUTO ->
-                                ended && exo.playWhenReady && sleepUntilState.value <= 0L
-                            else -> startWhenEnded && (ended || pausedAtFinal)
-                        }
+                        launchWasFinal &&
+                            when {
+                                moodPendingUserStart -> ended || pausedAtFinal
+                                trigger == MoodTrigger.AUTO ->
+                                    ended && exo.playWhenReady && sleepUntilState.value <= 0L
+                                else -> startWhenEnded && (ended || pausedAtFinal)
+                            }
                     moodPendingUserStart = false
                     if (shouldStart) {
                         selectTrack(append.appendedIndices.first(), structural = true)
@@ -1875,6 +2042,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         moodJob = null
                         moodBusy = false
                         syncMoodState()
+                        if (recheck && !closed) requestMoodCheck()
                     }
                 }
             }
@@ -2588,6 +2756,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             resetPrompt = true,
             clearActive = true,
             resetSuppression = true,
+            markCancelled = !requestMood,
         )
         cancelCrossfadeTransition()
         cancelPendingStart()
@@ -2658,6 +2827,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         sourcePlaylistIdState.value = null
         mixOverrideState.value = false
         syncMixContextBaseline()
+        lastPrefetchKey = null
         cursor = 0
         exo.stop()
         window()
@@ -2699,6 +2869,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             return
         }
         interruptMoodContinuation(clearActive = true, resetPrompt = true, markCancelled = false)
+        lastPrefetchKey = null
         cancelCrossfadeTransition()
         savePosition()
         cleanupPosition = exo.currentPosition.coerceAtLeast(0)
@@ -2721,6 +2892,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         cleanupPosition = null
         val missing = ids.indices.filter { app.track(ids[it]) == null }.toSet()
         if (missing.isNotEmpty()) removeIndices(missing)
+        lastPrefetchKey = null
         window(position = if (selected == ids.getOrNull(current)) position else null)
         changed(false)
     }
@@ -2955,6 +3127,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         crossfadeJob?.cancel()
         automixJob?.cancel()
         mixContextJob?.cancel()
+        crossfadeStateJob?.cancel()
+        lastPrefetchKey = null
         // Teardown must not launch a fresh gain resolve from the cancel path.
         deferredGainRefresh = false
         cancelCrossfadeTransition()

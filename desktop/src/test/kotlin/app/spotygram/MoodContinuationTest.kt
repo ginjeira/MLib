@@ -80,6 +80,13 @@ class MoodContinuationTest {
         }
     }
 
+    @Suppress("UNCHECKED_CAST")
+    private fun moodAnchors(queue: PlaybackQueue): List<String> {
+        val field = PlaybackQueue::class.java.getDeclaredField("moodAnchorIds")
+        field.isAccessible = true
+        return field.get(queue) as List<String>
+    }
+
     @Test
     fun moodContinuationModeKeysDefaultsAndCorruptValuesAreExplicit() {
         assertEquals("off", MoodContinuationMode.OFF.key)
@@ -1199,7 +1206,7 @@ class MoodContinuationTest {
         app.library = Library(platform)
         val seed = track("seed", genre = "Rock", artist = "Seed")
         val candidates =
-            (1..120).map { track("c$it", genre = "Rock", artist = "Artist $it") }
+            (1..430).map { track("c$it", genre = "Rock", artist = "Artist $it") }
         app.library.state.value = LibraryState(tracks = candidates + seed)
         app.changeMoodContinuationMode(MoodContinuationMode.ALWAYS)
         val player = MoodTestPlayer()
@@ -1219,7 +1226,7 @@ class MoodContinuationTest {
                         queue.moodContinuation.value.appendedCount == 20
                 }
             }
-            for (extension in 2..4) {
+            for (extension in 2..20) {
                 queue.continueMoodNow()
                 val expected = extension * 20
                 runBlocking {
@@ -1230,11 +1237,11 @@ class MoodContinuationTest {
                 }
             }
             assertTrue(queue.moodContinuation.value.exhausted)
-            assertEquals(80, queue.moodContinuation.value.appendedCount)
+            assertEquals(400, queue.moodContinuation.value.appendedCount)
             queue.continueMoodNow()
             runBlocking { delay(100) }
-            assertEquals(80, queue.moodContinuation.value.appendedCount)
-            assertEquals(81, queue.snapshot().ids.size)
+            assertEquals(400, queue.moodContinuation.value.appendedCount)
+            assertEquals(401, queue.snapshot().ids.size)
         } finally {
             runBlocking { queue.close().join() }
             app.scope.cancel()
@@ -1289,6 +1296,548 @@ class MoodContinuationTest {
             }
         } finally {
             if (!firstClosed) runBlocking { first.close().join() }
+            app.scope.cancel()
+            app.library.close()
+            root.deleteRecursively()
+        }
+    }
+    @Test
+    fun queueAlwaysProactivelyTopsUpSingleTrackBeforeEndAndNextIsReady() {
+        val root = Files.createTempDirectory("mlib-mood-proactive-single").toFile()
+        val platform = MoodTestPlatform(root)
+        val app = SpotygramApp(platform)
+        app.library = Library(platform)
+        val seed = track("seed", genre = "Rock", artist = "Seed")
+        val candidates = (1..3).map { track("c$it", genre = "Rock", artist = "Artist $it") }
+        app.library.state.value = LibraryState(tracks = candidates + seed)
+        app.changeMoodContinuationMode(MoodContinuationMode.ALWAYS)
+        val player = MoodTestPlayer()
+        val queue = PlaybackQueue(app, player)
+        try {
+            runBlocking { delay(100) }
+            queue.start(
+                listOf(seed),
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+            )
+            assertTrue(queue.moodContinuation.value.busy)
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        queue.moodContinuation.value.appendedCount == 3
+                }
+            }
+            val mood = queue.moodContinuation.value
+            assertTrue(mood.continuationActive)
+            assertTrue(mood.exhausted)
+            assertFalse(mood.promptVisible)
+            assertEquals(listOf("seed", "c1", "c2", "c3"), queue.snapshot().ids)
+            assertEquals(Player.STATE_READY, player.playbackState)
+            assertTrue(player.isPlaying)
+            assertTrue(player.autoAdvance())
+            runBlocking {
+                awaitCondition {
+                    val snapshot = queue.snapshot()
+                    snapshot.ids.getOrNull(snapshot.current) == "c1"
+                }
+            }
+        } finally {
+            runBlocking { queue.close().join() }
+            app.scope.cancel()
+            app.library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun queueProactiveTopUpStartsAtSecondOfFourTracksAndRepeatsAtLaterThreshold() {
+        val root = Files.createTempDirectory("mlib-mood-proactive-playlist").toFile()
+        val platform = MoodTestPlatform(root)
+        val app = SpotygramApp(platform)
+        app.library = Library(platform)
+        val playlist = (1..4).map { track("q$it", genre = "Rock", artist = "Queue $it") }
+        val candidates =
+            (1..30).map { track("m$it", genre = "Rock", artist = "Artist $it") }
+        app.library.state.value = LibraryState(tracks = playlist + candidates)
+        app.changeMoodContinuationMode(MoodContinuationMode.ALWAYS)
+        val player = MoodTestPlayer()
+        val queue = PlaybackQueue(app, player)
+        try {
+            runBlocking { delay(100) }
+            queue.start(
+                playlist,
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+            )
+            runBlocking { delay(150) }
+            assertEquals(0, queue.moodContinuation.value.appendedCount)
+            assertEquals(4, queue.snapshot().ids.size)
+
+            assertTrue(player.autoAdvance())
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        queue.moodContinuation.value.appendedCount == 20
+                }
+            }
+            val snapshotAfterFirst = queue.snapshot()
+            assertEquals(24, snapshotAfterFirst.ids.size)
+            val firstCursor = snapshotAfterFirst.order.indexOf(snapshotAfterFirst.current)
+            assertTrue(snapshotAfterFirst.order.size - 1 - firstCursor >= 3)
+
+            queue.select(22)
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        queue.moodContinuation.value.appendedCount == 30
+                }
+            }
+            val finalSnapshot = queue.snapshot()
+            assertEquals(34, finalSnapshot.ids.size)
+            assertEquals(finalSnapshot.ids.size, finalSnapshot.ids.toSet().size)
+            assertTrue(queue.moodContinuation.value.exhausted)
+        } finally {
+            runBlocking { queue.close().join() }
+            app.scope.cancel()
+            app.library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun queuePromptModeAppearsEarlyOnceAndConfirmStillWorks() {
+        val root = Files.createTempDirectory("mlib-mood-proactive-prompt").toFile()
+        val platform = MoodTestPlatform(root)
+        val app = SpotygramApp(platform)
+        app.library = Library(platform)
+        val playlist = (1..4).map { track("q$it", genre = "Rock", artist = "Queue $it") }
+        val candidates = (1..3).map { track("m$it", genre = "Rock", artist = "Artist $it") }
+        app.library.state.value = LibraryState(tracks = playlist + candidates)
+        app.changeMoodContinuationMode(MoodContinuationMode.PROMPT)
+        val player = MoodTestPlayer()
+        val queue = PlaybackQueue(app, player)
+        try {
+            runBlocking { delay(100) }
+            queue.start(
+                playlist,
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+            )
+            runBlocking { delay(150) }
+            assertFalse(queue.moodContinuation.value.promptVisible)
+            assertEquals(4, queue.snapshot().ids.size)
+
+            assertTrue(player.autoAdvance())
+            runBlocking { awaitCondition { queue.moodContinuation.value.promptVisible } }
+            assertFalse(queue.moodContinuation.value.busy)
+            assertEquals(4, queue.snapshot().ids.size)
+
+            runBlocking { delay(100) }
+            assertTrue(player.autoAdvance())
+            runBlocking { delay(150) }
+            assertTrue(queue.moodContinuation.value.promptVisible)
+            assertEquals(4, queue.snapshot().ids.size)
+
+            queue.confirmMoodContinuation()
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        queue.moodContinuation.value.appendedCount == 3
+                }
+            }
+            assertFalse(queue.moodContinuation.value.promptVisible)
+            assertEquals(7, queue.snapshot().ids.size)
+            assertTrue(queue.moodContinuation.value.exhausted)
+        } finally {
+            runBlocking { queue.close().join() }
+            app.scope.cancel()
+            app.library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun queueOffModeDoesNoWorkDuringEarlyPlaybackOrTransitions() {
+        val root = Files.createTempDirectory("mlib-mood-proactive-off").toFile()
+        val platform = MoodTestPlatform(root)
+        val app = SpotygramApp(platform)
+        app.library = Library(platform)
+        val playlist = (1..4).map { track("q$it", genre = "Rock", artist = "Queue $it") }
+        val candidates = (1..4).map { track("m$it", genre = "Rock", artist = "Artist $it") }
+        app.library.state.value = LibraryState(tracks = playlist + candidates)
+        app.changeMoodContinuationMode(MoodContinuationMode.OFF)
+        val player = MoodTestPlayer()
+        val queue = PlaybackQueue(app, player)
+        try {
+            runBlocking { delay(100) }
+            queue.start(
+                playlist,
+                1,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+            )
+            runBlocking { delay(150) }
+            assertFalse(queue.moodContinuation.value.busy)
+            assertFalse(queue.moodContinuation.value.promptVisible)
+            assertEquals(0, queue.moodContinuation.value.appendedCount)
+            assertEquals(4, queue.snapshot().ids.size)
+
+            assertTrue(player.autoAdvance())
+            runBlocking { delay(150) }
+            assertEquals(0, queue.moodContinuation.value.appendedCount)
+            assertEquals(4, queue.snapshot().ids.size)
+        } finally {
+            runBlocking { queue.close().join() }
+            app.scope.cancel()
+            app.library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun queuePlaylistGuardsBlockProactiveTopUp() {
+        val root = Files.createTempDirectory("mlib-mood-proactive-guards").toFile()
+        val platform = MoodTestPlatform(root)
+        val app = SpotygramApp(platform)
+        app.library = Library(platform)
+        val playlist = (1..4).map { track("q$it", genre = "Rock", artist = "Queue $it") }
+        val candidates = (1..4).map { track("m$it", genre = "Rock", artist = "Artist $it") }
+        app.library.state.value = LibraryState(tracks = playlist + candidates)
+        app.changeMoodContinuationMode(MoodContinuationMode.ALWAYS)
+        val player = MoodTestPlayer()
+        val queue = PlaybackQueue(app, player)
+        try {
+            runBlocking { delay(100) }
+            queue.start(
+                playlist,
+                1,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_ONE,
+                persistMode = false,
+            )
+            runBlocking { delay(150) }
+            assertEquals(0, queue.moodContinuation.value.appendedCount)
+
+            queue.setMode(PlaybackOrder.ORDERED, Player.REPEAT_MODE_ALL)
+            runBlocking { delay(150) }
+            assertEquals(0, queue.moodContinuation.value.appendedCount)
+
+            queue.setMode(PlaybackOrder.RANDOM, Player.REPEAT_MODE_OFF)
+            runBlocking { delay(150) }
+            assertEquals(0, queue.moodContinuation.value.appendedCount)
+
+            player.externalMode = true
+            queue.setMode(PlaybackOrder.ORDERED, Player.REPEAT_MODE_OFF)
+            runBlocking { delay(150) }
+            assertEquals(0, queue.moodContinuation.value.appendedCount)
+
+            player.externalMode = false
+            queue.select(1)
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        queue.moodContinuation.value.appendedCount == 4
+                }
+            }
+            assertEquals(8, queue.snapshot().ids.size)
+        } finally {
+            runBlocking { queue.close().join() }
+            app.scope.cancel()
+            app.library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun queueForcedContinuationTopsUpMixPlaylistAndDjMixOverride() {
+        val root = Files.createTempDirectory("mlib-mood-proactive-forced-mix").toFile()
+        val platform = MoodTestPlatform(root)
+        val app = SpotygramApp(platform)
+        app.library = Library(platform)
+        val seed = track("seed", genre = "Rock", artist = "Seed")
+        val candidates = (1..3).map { track("c$it", genre = "Rock", artist = "Artist $it") }
+        app.library.state.value =
+            LibraryState(
+                tracks = candidates + seed,
+                playlists = listOf(Playlist(id = 1L, name = "Mix", tracks = emptyList(), mixEnabled = true)),
+            )
+        app.changeMoodContinuationMode(MoodContinuationMode.OFF)
+        val firstPlayer = MoodTestPlayer()
+        val first = PlaybackQueue(app, firstPlayer)
+        var firstClosed = false
+        try {
+            runBlocking { delay(100) }
+            assertTrue(first.startWithMoodContinuation(listOf(seed), sourcePlaylistId = 1L))
+            assertTrue(first.isMixQueueActive())
+            runBlocking {
+                awaitCondition {
+                    !first.moodContinuation.value.busy &&
+                        first.moodContinuation.value.appendedCount == 3
+                }
+            }
+            assertEquals(listOf("seed", "c1", "c2", "c3"), first.snapshot().ids)
+            runBlocking { first.close().join() }
+            firstClosed = true
+
+            val seed2 = track("seed2", genre = "Jazz", artist = "Seed Two")
+            val djs = (1..3).map { track("d$it", genre = "Jazz", artist = "DJ $it") }
+            app.library.state.value = LibraryState(tracks = djs + seed2)
+            val secondPlayer = MoodTestPlayer()
+            val second = PlaybackQueue(app, secondPlayer)
+            try {
+                runBlocking { delay(100) }
+                assertTrue(
+                    second.startWithMoodContinuation(
+                        listOf(seed2),
+                        mixOverride = true,
+                    )
+                )
+                assertTrue(second.mixOverride)
+                assertTrue(second.isMixQueueActive())
+                runBlocking {
+                    awaitCondition {
+                        !second.moodContinuation.value.busy &&
+                            second.moodContinuation.value.appendedCount == 3
+                    }
+                }
+                assertEquals(listOf("seed2", "d1", "d2", "d3"), second.snapshot().ids)
+            } finally {
+                runBlocking { second.close().join() }
+            }
+        } finally {
+            if (!firstClosed) runBlocking { first.close().join() }
+            app.scope.cancel()
+            app.library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun queueAnchorsAreReusedAcrossGenerationsResetOnNewQueueAndFallBackWhenMissing() {
+        val root = Files.createTempDirectory("mlib-mood-anchors").toFile()
+        val platform = MoodTestPlatform(root)
+        val app = SpotygramApp(platform)
+        app.library = Library(platform)
+        val seed = track("seed", genre = "Rock", artist = "Seed")
+        val candidates =
+            (1..45).map { track("m$it", genre = "Rock", artist = "Artist $it") }
+        val newSeed = track("newSeed", genre = "Jazz", artist = "New Seed")
+        app.library.state.value = LibraryState(tracks = candidates + seed + newSeed)
+        app.changeMoodContinuationMode(MoodContinuationMode.ALWAYS)
+        val player = MoodTestPlayer()
+        val queue = PlaybackQueue(app, player)
+        try {
+            runBlocking { delay(100) }
+            queue.start(
+                listOf(seed),
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+            )
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        queue.moodContinuation.value.appendedCount == 20
+                }
+            }
+            assertEquals(listOf("seed"), moodAnchors(queue))
+
+            val currentCandidate = queue.snapshot().ids[1]
+            queue.select(1)
+            queue.continueMoodNow()
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        queue.moodContinuation.value.appendedCount == 40
+                }
+            }
+            assertEquals(listOf("seed"), moodAnchors(queue))
+
+            app.library.state.value =
+                LibraryState(tracks = app.library.state.value.tracks.filter { it.id != "seed" })
+            queue.continueMoodNow()
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        queue.moodContinuation.value.appendedCount > 40
+                }
+            }
+            assertEquals(listOf(currentCandidate), moodAnchors(queue))
+
+            queue.start(
+                listOf(newSeed),
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+            )
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        queue.moodContinuation.value.appendedCount > 0
+                }
+            }
+            assertEquals(listOf("newSeed"), moodAnchors(queue))
+        } finally {
+            runBlocking { queue.close().join() }
+            app.scope.cancel()
+            app.library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun queueCrossfadeActiveDefersResultAndRetriesAfterTransition() {
+        val root = Files.createTempDirectory("mlib-mood-crossfade-retry").toFile()
+        val platform = MoodTestPlatform(root)
+        val app = SpotygramApp(platform)
+        app.library = Library(platform)
+        val seed = track("seed", genre = "Rock", artist = "Seed")
+        val candidates =
+            (1..500).map { track("m$it", genre = "Rock", artist = "Artist $it") }
+        app.library.state.value = LibraryState(tracks = candidates + seed)
+        app.changeMoodContinuationMode(MoodContinuationMode.ALWAYS)
+        val player = MoodTestPlayer()
+        val queue = PlaybackQueue(app, player)
+        try {
+            runBlocking { delay(100) }
+            queue.start(
+                listOf(seed),
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+            )
+            assertTrue(queue.moodContinuation.value.busy)
+            app.crossfadeState.value = CrossfadeUiState(active = true)
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        !queue.moodContinuation.value.continuationActive
+                }
+            }
+            assertEquals(0, queue.moodContinuation.value.appendedCount)
+            assertFalse(queue.moodContinuation.value.exhausted)
+
+            app.crossfadeState.value = CrossfadeUiState.IDLE
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        queue.moodContinuation.value.appendedCount == 20
+                }
+            }
+            assertEquals(21, queue.snapshot().ids.size)
+        } finally {
+            runBlocking { queue.close().join() }
+            app.scope.cancel()
+            app.library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun queuePausedEarlyTopUpCancelsStaleResultRetainsAppendAndResumes() {
+        val root = Files.createTempDirectory("mlib-mood-pause-early").toFile()
+        val platform = MoodTestPlatform(root)
+        val app = SpotygramApp(platform)
+        app.library = Library(platform)
+        val seed = track("seed", genre = "Rock", artist = "Seed")
+        val candidates =
+            (1..500).map { track("m$it", genre = "Rock", artist = "Artist $it") }
+        app.library.state.value = LibraryState(tracks = candidates + seed)
+        app.changeMoodContinuationMode(MoodContinuationMode.ALWAYS)
+        val player = MoodTestPlayer()
+        val queue = PlaybackQueue(app, player)
+        try {
+            runBlocking { delay(100) }
+            queue.start(
+                listOf(seed),
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+            )
+            assertTrue(queue.moodContinuation.value.busy)
+            player.simulatePause()
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        !queue.moodContinuation.value.continuationActive
+                }
+            }
+            runBlocking { delay(100) }
+            assertEquals(0, queue.moodContinuation.value.appendedCount)
+            assertEquals(1, queue.snapshot().ids.size)
+
+            player.simulateResume()
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        queue.moodContinuation.value.appendedCount == 20
+                }
+            }
+            assertEquals(21, queue.snapshot().ids.size)
+
+            player.simulatePause()
+            runBlocking { delay(100) }
+            assertEquals(20, queue.moodContinuation.value.appendedCount)
+            assertEquals(21, queue.snapshot().ids.size)
+            player.simulateResume()
+            runBlocking { delay(150) }
+            assertEquals(20, queue.moodContinuation.value.appendedCount)
+            assertEquals(21, queue.snapshot().ids.size)
+        } finally {
+            runBlocking { queue.close().join() }
+            app.scope.cancel()
+            app.library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun queueEndedAlwaysStartsFirstAppendedTrackCleanly() {
+        val root = Files.createTempDirectory("mlib-mood-ended-always").toFile()
+        val platform = MoodTestPlatform(root)
+        val app = SpotygramApp(platform)
+        app.library = Library(platform)
+        val seed = track("seed", genre = "Rock", artist = "Seed")
+        val candidates = (1..3).map { track("c$it", genre = "Rock", artist = "Artist $it") }
+        app.library.state.value = LibraryState(tracks = candidates + seed)
+        app.changeMoodContinuationMode(MoodContinuationMode.OFF)
+        val player = MoodTestPlayer()
+        val queue = PlaybackQueue(app, player)
+        try {
+            runBlocking { delay(100) }
+            queue.start(
+                listOf(seed),
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+            )
+            runBlocking { delay(100) }
+            assertEquals(0, queue.moodContinuation.value.appendedCount)
+            player.finishPlaybackToEnded()
+            app.changeMoodContinuationMode(MoodContinuationMode.ALWAYS)
+            runBlocking {
+                awaitCondition {
+                    !queue.moodContinuation.value.busy &&
+                        queue.moodContinuation.value.appendedCount == 3 &&
+                        queue.snapshot().ids.getOrNull(queue.snapshot().current) == "c1"
+                }
+            }
+            assertEquals("c1", player.currentMediaItem?.mediaId)
+            assertEquals(Player.STATE_READY, player.playbackState)
+        } finally {
+            runBlocking { queue.close().join() }
             app.scope.cancel()
             app.library.close()
             root.deleteRecursively()
@@ -1375,12 +1924,27 @@ private class MoodTestPlayer : Player {
 
     override fun removeMediaItems(from: Int, to: Int) {
         if (from !in 0..items.size || to < from || to > items.size) return
+        val removed = to - from
+        val oldIndex = index
         items.subList(from, to).clear()
-        if (items.isEmpty()) index = 0 else index = index.coerceIn(0, items.lastIndex)
+        if (items.isEmpty()) {
+            index = 0
+            return
+        }
+        index =
+            when {
+                oldIndex < from -> oldIndex
+                oldIndex < to -> from.coerceAtMost(items.lastIndex)
+                else -> (oldIndex - removed).coerceAtMost(items.lastIndex)
+            }
     }
 
     override fun addMediaItem(index: Int, item: MediaItem) {
-        items.add(index.coerceIn(0, items.size), item)
+        val at = index.coerceIn(0, items.size)
+        val wasEmpty = items.isEmpty()
+        items.add(at, item)
+        if (wasEmpty) this.index = 0 else if (at <= this.index) this.index++
+        this.index = this.index.coerceIn(0, items.lastIndex)
     }
 
     override fun isExternalMode(): Boolean = externalMode
@@ -1420,6 +1984,21 @@ private class MoodTestPlayer : Player {
         state = Player.STATE_READY
         notifyPlaying(true)
         notifyEvents(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED)
+    }
+
+    fun autoAdvance(): Boolean {
+        val next = index + 1
+        if (next !in items.indices) return false
+        index = next
+        position = 0
+        state = Player.STATE_READY
+        ready = true
+        playing = true
+        whenReady = true
+        listeners.toList().forEach {
+            it.onMediaItemTransition(items[index], Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        }
+        return true
     }
 
     private fun notifyPlaying(value: Boolean) {

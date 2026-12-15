@@ -247,13 +247,18 @@ O ponto 1 do `LMGL.md` está correto, mas **são dois problemas separados**:
 
 ## 10. Estado após a 0.1.60 (09-12-2026)
 
+> **Nota 0.1.98 (em preparação):** o estado da 0.1.60 abaixo é histórico. Desde a 0.1.98 o
+> alvo por omissão é **-18 LUFS** (opções -14/-16/-18/-20/-23), o modo `MEASURED` é sempre por
+> faixa e ignora tags/registos de álbum (apenas `REPLAYGAIN` legado usa tags de álbum), e há
+> lookahead de pré-carregamento de loudness/envelopes/Mix. Ver `LOUDNESS-NORMALIZATION.md` §18.
+
 **P1 — normalização de loudness medida: IMPLEMENTADA ao nível da faixa no Android.**
 
 - **Análise:** EBU R128 / ITU-R BS.1770 integrated LUFS com K-weighting, blocos de 400 ms e hops
   de 100 ms, gating absoluto (-70 LUFS) e relativo (-10 LU), mais true peak a 4x. Aceita
   44,1/48 kHz e 1/2/6 canais; outros layouts devolvem `null`.
-- **Ganho/target:** alvo por omissão -16 LUFS (opções -14/-16/-18/-23); teto de true peak por
-  omissão -1 dBTP (opções -1/-2/-3/-4/-6); preamp configurável. Fórmula
+- **Ganho/target:** alvo por omissão -18 LUFS (opções -14/-16/-18/-20/-23; histórico 0.1.60: -16);
+  teto de true peak por omissão -1 dBTP (opções -1/-2/-3/-4/-6); preamp configurável. Fórmula
   `min(alvo+preamp-LUFS, teto-truePeak)`, clamp `[-30, +12] dB`.
 - **Aplicação:** ganho positivo via `LoudnessEnhancer`; ganho negativo via volume do motor
   (não depende de boost negativo do OEM); desktop mantém o caminho ReplayGain do mpv.

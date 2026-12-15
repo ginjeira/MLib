@@ -29,6 +29,12 @@ sealed interface PlaybackGainLookup {
  * record must match its size and modification time; for a stream (no usable file) the record
  * is accepted when the catalog size is unknown or matches the recorded source size.
  *
+ * Measured mode is always per-track and independent, even when [load] is called with
+ * `albumMode = true`: album ReplayGain tags and measured album records are ignored, and a
+ * current READY per-track measurement is preferred, then per-track ReplayGain tags, then a
+ * pending fallback. Only legacy [LoudnessMode.REPLAYGAIN] may select album tags in album
+ * queues.
+ *
  * The record is looked up by the track link first and then by `fk:<fileKey>`, so a stream
  * without [Track.path] still resolves. Every known track always yields a [PlaybackGainLookup.Ready]
  * result: [fallbackGainTarget] provides a real non-boosting level when no measured or tag data
@@ -64,10 +70,15 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
         val size = file?.length() ?: track.size.toLong().takeIf { it > 0 } ?: 0L
         val mtime = file?.lastModified() ?: 0L
 
-        val settings = app.loudnessSettings().copy(albumMode = albumMode)
-        val albumId = if (albumMode) app.library.state.value.albumIdByTrack[trackId] else null
+        val baseSettings = app.loudnessSettings()
+        // Measured normalization is per-track independent even in album queues.
+        val effectiveAlbumMode =
+            albumMode && baseSettings.mode != LoudnessMode.MEASURED
+        val settings = baseSettings.copy(albumMode = effectiveAlbumMode)
+        val albumId =
+            if (effectiveAlbumMode) app.library.state.value.albumIdByTrack[trackId] else null
         val albumRecord =
-            if (albumMode) {
+            if (effectiveAlbumMode) {
                 albumId?.let { runCatching { app.library.loudnessAlbum(it) }.getOrNull() }
             } else {
                 null
@@ -89,7 +100,7 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
                 )
             if (key == cacheKey) cacheValue?.let { return it }
 
-            val lookup = resolve(track, file, size, mtime, settings, albumRecord)
+            val lookup = resolve(track, file, size, mtime, settings)
             // A pending fallback can become usable once analysis finishes, so it is not cached.
             val cacheable =
                 lookup is PlaybackGainLookup.Ready &&
@@ -123,29 +134,16 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
         size: Long,
         mtime: Long,
         settings: LoudnessSettings,
-        albumRecord: LoudnessAlbumRecord?,
     ): PlaybackGainLookup {
         val replayInfo = file?.let { ReplayGain.read(it) }
-        if (settings.albumMode) {
-            // Album tags win over any measurement, matching the tag semantics of album mode.
+        if (settings.mode != LoudnessMode.MEASURED && settings.albumMode) {
+            // Legacy REPLAYGAIN album tags win over track tags in sequential album queues.
             if (replayInfo?.albumGainDb != null) {
                 return PlaybackGainLookup.Ready(
                     replayGainTarget(replayInfo, settings),
                     replayInfo,
                     pending = false,
                 )
-            }
-            // Without album tags the measured album target outranks the track measurement.
-            // Measured album gain is only a MEASURED-mode target; REPLAYGAIN stays tag-driven.
-            if (settings.mode == LoudnessMode.MEASURED && albumRecord != null) {
-                val albumLufs = albumRecord.lufs
-                if (albumLufs != null && albumRecord.isCurrentAnalysis() && albumLufs.isFinite()) {
-                    return PlaybackGainLookup.Ready(
-                        measuredGainTarget(albumLufs, albumRecord.truePeakDbtp, settings),
-                        replayInfo,
-                        pending = false,
-                    )
-                }
             }
         }
 
@@ -190,9 +188,6 @@ private fun LoudnessTrackRecord.isCurrentFor(file: File?, track: Track): Boolean
         } else {
             track.size <= 0 || sourceSize == track.size.toLong()
         }
-
-private fun LoudnessAlbumRecord.isCurrentAnalysis(): Boolean =
-    status == LoudnessStatus.READY && analysisVersion == LOUDNESS_ANALYSIS_VERSION
 
 private fun LoudnessTrackRecord.toAnalysis(): LoudnessAnalysis =
     LoudnessAnalysis(

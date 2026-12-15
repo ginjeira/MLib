@@ -103,6 +103,161 @@ class SmartMixTest {
     }
 
     @Test
+    fun parsesPortugueseAndEnglishNaturalLanguagePhrases() {
+        val fimDoDia = SmartMix.parseQuery("música para o fim do dia")
+        assertEquals(setOf(SmartIntent.NIGHT), fimDoDia.intents)
+        assertTrue(fimDoDia.keywords.isEmpty())
+        assertTrue(fimDoDia.excludedKeywords.isEmpty())
+
+        val lerNoite = SmartMix.parseQuery("para ler à noite")
+        assertEquals(setOf(SmartIntent.FOCUS, SmartIntent.NIGHT), lerNoite.intents)
+        assertTrue(lerNoite.keywords.isEmpty())
+
+        val chuvaVerao = SmartMix.parseQuery("chuva de verão")
+        assertEquals(setOf(SmartIntent.RAINY, SmartIntent.HAPPY), chuvaVerao.intents)
+        assertTrue(chuvaVerao.keywords.isEmpty())
+
+        val cafeManha = SmartMix.parseQuery("café da manhã")
+        assertEquals(setOf(SmartIntent.MORNING), cafeManha.intents)
+        assertTrue(cafeManha.keywords.isEmpty())
+
+        val roadTripSunset = SmartMix.parseQuery("road trip ao sunset")
+        assertEquals(setOf(SmartIntent.DRIVE, SmartIntent.NIGHT), roadTripSunset.intents)
+        assertTrue(roadTripSunset.keywords.isEmpty())
+
+        val nascerSol = SmartMix.parseQuery("nascer do sol")
+        assertEquals(setOf(SmartIntent.MORNING), nascerSol.intents)
+        assertTrue(nascerSol.keywords.isEmpty())
+
+        val endOfDay = SmartMix.parseQuery("music for the end of the day")
+        assertEquals(setOf(SmartIntent.NIGHT), endOfDay.intents)
+        assertTrue(endOfDay.keywords.isEmpty())
+
+        val readAtNight = SmartMix.parseQuery("to read at night")
+        assertEquals(setOf(SmartIntent.FOCUS, SmartIntent.NIGHT), readAtNight.intents)
+        assertTrue(readAtNight.keywords.isEmpty())
+
+        val summerRain = SmartMix.parseQuery("summer rain")
+        assertEquals(setOf(SmartIntent.HAPPY, SmartIntent.RAINY), summerRain.intents)
+        assertTrue(summerRain.keywords.isEmpty())
+
+        val breakfast = SmartMix.parseQuery("breakfast")
+        assertEquals(setOf(SmartIntent.MORNING), breakfast.intents)
+        assertTrue(breakfast.keywords.isEmpty())
+
+        val afterWork = SmartMix.parseQuery("after work")
+        assertEquals(setOf(SmartIntent.NIGHT), afterWork.intents)
+        assertTrue(afterWork.keywords.isEmpty())
+
+        val englishRoadTrip = SmartMix.parseQuery("road trip at sunset")
+        assertEquals(setOf(SmartIntent.DRIVE, SmartIntent.NIGHT), englishRoadTrip.intents)
+        assertTrue(englishRoadTrip.keywords.isEmpty())
+    }
+
+    @Test
+    fun parsesNegationWithExpandedPhrases() {
+        val semFimDoDia = SmartMix.parseQuery("sem fim do dia")
+        assertTrue(semFimDoDia.intents.isEmpty())
+        assertEquals(setOf(SmartIntent.NIGHT), semFimDoDia.excludedIntents)
+        assertTrue(semFimDoDia.keywords.isEmpty())
+        assertTrue(semFimDoDia.excludedKeywords.isEmpty())
+
+        val semCafe = SmartMix.parseQuery("sem café da manhã")
+        assertTrue(semCafe.intents.isEmpty())
+        assertEquals(setOf(SmartIntent.MORNING), semCafe.excludedIntents)
+        assertTrue(semCafe.keywords.isEmpty())
+
+        val semVerao = SmartMix.parseQuery("sem verão")
+        assertTrue(semVerao.intents.isEmpty())
+        assertEquals(setOf(SmartIntent.HAPPY), semVerao.excludedIntents)
+        assertTrue(semVerao.keywords.isEmpty())
+
+        val withoutEndOfDay = SmartMix.parseQuery("without end of day")
+        assertTrue(withoutEndOfDay.intents.isEmpty())
+        assertEquals(setOf(SmartIntent.NIGHT), withoutEndOfDay.excludedIntents)
+        assertTrue(withoutEndOfDay.keywords.isEmpty())
+
+        val rockSemFim = SmartMix.parseQuery("rock sem fim do dia")
+        assertEquals(listOf("rock"), rockSemFim.genres)
+        assertEquals(setOf(SmartIntent.NIGHT), rockSemFim.excludedIntents)
+        assertTrue(rockSemFim.keywords.isEmpty())
+        assertTrue(rockSemFim.excludedKeywords.isEmpty())
+
+        val semRoadTrip = SmartMix.parseQuery("sem road trip")
+        assertTrue(semRoadTrip.intents.isEmpty())
+        assertEquals(setOf(SmartIntent.DRIVE), semRoadTrip.excludedIntents)
+        assertTrue(semRoadTrip.keywords.isEmpty())
+    }
+
+    @Test
+    fun expandsGenreAliasesAndUsesLongestPhraseMatch() {
+        assertEquals("funk", normalizeSmartGenre("funk"))
+        assertEquals("hip-hop", normalizeSmartGenre("hip hop"))
+        assertEquals("hip-hop", normalizeSmartGenre("trap"))
+        assertEquals("house", normalizeSmartGenre("house"))
+        assertEquals("techno", normalizeSmartGenre("techno"))
+        assertEquals("trance", normalizeSmartGenre("trance"))
+        assertEquals("dance", normalizeSmartGenre("dance"))
+        assertEquals("indie", normalizeSmartGenre("indie"))
+        assertEquals("alternative", normalizeSmartGenre("alternative"))
+        assertEquals("rock", normalizeSmartGenre("pop rock"))
+        assertEquals("rock", normalizeSmartGenre("hard rock"))
+        assertEquals("metal", normalizeSmartGenre("heavy metal"))
+        assertEquals("punk", normalizeSmartGenre("punk"))
+        assertEquals("jazz", normalizeSmartGenre("jazz"))
+        assertEquals("blues", normalizeSmartGenre("blues"))
+        assertEquals("soul", normalizeSmartGenre("soul"))
+        assertEquals("rnb", normalizeSmartGenre("r&b"))
+        assertEquals("reggae", normalizeSmartGenre("reggae"))
+        assertEquals("reggaeton", normalizeSmartGenre("reggaeton"))
+        assertEquals("latin", normalizeSmartGenre("latin"))
+        assertEquals("world", normalizeSmartGenre("world"))
+        assertEquals("classical", normalizeSmartGenre("classical"))
+        assertEquals("soundtrack", normalizeSmartGenre("soundtrack"))
+        assertEquals("folk", normalizeSmartGenre("folk"))
+        assertEquals("country", normalizeSmartGenre("country"))
+        assertEquals("fado", normalizeSmartGenre("fado"))
+        assertEquals("samba", normalizeSmartGenre("samba"))
+        assertEquals("pagode", normalizeSmartGenre("pagode"))
+        assertEquals("bossa nova", normalizeSmartGenre("bossa nova"))
+        assertEquals("mpb", normalizeSmartGenre("mpb"))
+        assertEquals("kizomba", normalizeSmartGenre("kizomba"))
+        assertEquals("sertanejo", normalizeSmartGenre("sertanejo"))
+        assertEquals("axe", normalizeSmartGenre("axé"))
+        assertEquals("gospel", normalizeSmartGenre("gospel"))
+        assertEquals("k-pop", normalizeSmartGenre("k-pop"))
+        assertEquals("j-pop", normalizeSmartGenre("j-pop"))
+        assertEquals("anime", normalizeSmartGenre("anime"))
+        assertEquals("lofi", normalizeSmartGenre("lo-fi"))
+        assertEquals("lofi", normalizeSmartGenre("chillhop"))
+        assertEquals("ambient", normalizeSmartGenre("ambient"))
+        assertEquals("ambient", normalizeSmartGenre("new age"))
+        assertEquals("disco", normalizeSmartGenre("disco"))
+        assertEquals("electronic", normalizeSmartGenre("synthwave"))
+        assertEquals("electronic", normalizeSmartGenre("retrowave"))
+
+        val loFiHipHop = SmartMix.parseQuery("lo fi hip hop")
+        assertEquals(listOf("lofi"), loFiHipHop.genres)
+        assertTrue(loFiHipHop.keywords.isEmpty())
+
+        val kPop = SmartMix.parseQuery("k-pop")
+        assertEquals(listOf("k-pop"), kPop.genres)
+        assertTrue(kPop.keywords.isEmpty())
+
+        val hardRock = SmartMix.parseQuery("hard rock")
+        assertEquals(listOf("rock"), hardRock.genres)
+        assertTrue(hardRock.keywords.isEmpty())
+
+        val newAge = SmartMix.parseQuery("new age")
+        assertEquals(listOf("ambient"), newAge.genres)
+        assertTrue(newAge.keywords.isEmpty())
+
+        val funkCarioca = SmartMix.parseQuery("funk carioca")
+        assertEquals(listOf("funk"), funkCarioca.genres)
+        assertTrue(funkCarioca.keywords.isEmpty())
+    }
+
+    @Test
     fun parsesDurationsBoundsAndShorts() {
         val lessThanFour = SmartMix.parseQuery("menos de 4 minutos")
         assertEquals(240, lessThanFour.durationMaxSec)
@@ -161,11 +316,11 @@ class SmartMixTest {
 
     @Test
     fun parserTreatsNoAsNegationOnlyBeforeRecognizedGenreOrIntent() {
-        val ptRockNoSummer = SmartMix.parseQuery("rock no verao")
-        assertEquals(listOf("rock"), ptRockNoSummer.genres)
-        assertTrue(ptRockNoSummer.excludedGenres.isEmpty())
-        assertTrue(ptRockNoSummer.keywords.contains("verao"))
-        assertTrue(ptRockNoSummer.excludedKeywords.isEmpty())
+        val ptRockNoKeyword = SmartMix.parseQuery("rock no zumbi")
+        assertEquals(listOf("rock"), ptRockNoKeyword.genres)
+        assertTrue(ptRockNoKeyword.excludedGenres.isEmpty())
+        assertTrue(ptRockNoKeyword.keywords.contains("zumbi"))
+        assertTrue(ptRockNoKeyword.excludedKeywords.isEmpty())
 
         val ptNoStyleRock = SmartMix.parseQuery("no estilo rock")
         assertEquals(listOf("rock"), ptNoStyleRock.genres)
@@ -220,10 +375,11 @@ class SmartMixTest {
         assertTrue(noUnderFive.excludedKeywords.isEmpty())
 
         val ptSummer = SmartMix.parseQuery("no verao")
-        assertTrue(ptSummer.keywords.contains("verao"))
+        assertEquals(setOf(SmartIntent.HAPPY), ptSummer.excludedIntents)
+        assertFalse(ptSummer.keywords.contains("verao"))
         assertTrue(ptSummer.excludedKeywords.isEmpty())
         assertTrue(ptSummer.excludedGenres.isEmpty())
-        assertTrue(ptSummer.excludedIntents.isEmpty())
+        assertTrue(ptSummer.intents.isEmpty())
 
         val ptStyle = SmartMix.parseQuery("no estilo rock")
         assertTrue(ptStyle.keywords.contains("estilo"))
@@ -305,10 +461,11 @@ class SmartMixTest {
         val pop = track("pop", title = "Pop Song", genre = "Pop")
         val state = LibraryState(tracks = listOf(rock, pop))
 
-        val noSummer = SmartMix.search(state, "rock no verao")
-        assertEquals(listOf("rock"), ids(noSummer))
-        assertEquals(listOf("rock"), noSummer.parsed.genres)
-        assertTrue(noSummer.parsed.excludedGenres.isEmpty())
+        val noKeyword = SmartMix.search(state, "rock no zumbi")
+        assertEquals(listOf("rock"), ids(noKeyword))
+        assertEquals(listOf("rock"), noKeyword.parsed.genres)
+        assertTrue(noKeyword.parsed.excludedGenres.isEmpty())
+        assertTrue(noKeyword.parsed.excludedKeywords.isEmpty())
 
         val noStyle = SmartMix.search(state, "no estilo rock")
         assertEquals(listOf("rock"), ids(noStyle))
@@ -352,7 +509,9 @@ class SmartMixTest {
     fun parsesKeywordsAndArtistNames() {
         assertEquals(listOf("radiohead"), SmartMix.parseQuery("radiohead").keywords)
         assertEquals(listOf("massive", "attack"), SmartMix.parseQuery("massive attack").keywords)
-        assertEquals(listOf("midnight", "city"), SmartMix.parseQuery("midnight city").keywords)
+        val midnightCity = SmartMix.parseQuery("midnight city")
+        assertEquals(listOf("midnight"), midnightCity.keywords)
+        assertEquals(setOf(SmartIntent.DRIVE), midnightCity.intents)
         val rockArtist = SmartMix.parseQuery("rock radiohead")
         assertEquals(listOf("rock"), rockArtist.genres)
         assertEquals(listOf("radiohead"), rockArtist.keywords)
@@ -517,20 +676,257 @@ class SmartMixTest {
         assertEquals(listOf("artist"), ids(SmartMix.search(state, "radiohead")))
         assertEquals(listOf("artist"), ids(SmartMix.search(state, "creep")))
 
-        val anyKeyword = SmartMix.search(state, "midnight radiohead")
-        assertEquals(setOf("title", "albumTrack", "artist"), ids(anyKeyword).toSet())
-        assertEquals(SmartMixFallback.NONE, anyKeyword.fallback)
-        assertFalse(anyKeyword.relaxed)
+        val multiKeyword = SmartMix.search(state, "midnight radiohead")
+        assertTrue(multiKeyword.tracks.isEmpty())
+        assertEquals(SmartMixFallback.NO_MATCH, multiKeyword.fallback)
+        assertFalse(multiKeyword.relaxed)
+    }
+
+    @Test
+    fun searchTreatsKeywordsAsBoostOnlyWithSemanticConstraints() {
+        val ambient = track("ambient", title = "Soft Light", genre = "Ambient")
+        val sofa = track("sofa", title = "Sofa Song", genre = "Pop")
+        val rock = track("rock", title = "Highway", genre = "Rock")
+        val metal = track("metal", title = "Loud", genre = "Metal")
+        val state = LibraryState(tracks = listOf(ambient, sofa, rock, metal))
+
+        val matched = SmartMix.search(state, "calmas para o meu sofá")
+        assertEquals(setOf("ambient", "sofa", "rock", "metal"), ids(matched).toSet())
+        assertTrue(ids(matched).indexOf("ambient") < ids(matched).indexOf("metal"))
+        assertEquals(SmartMixFallback.NONE, matched.fallback)
+        assertFalse(matched.relaxed)
+
+        val relaxed = SmartMix.search(state, "calmas para o meu zumbi")
+        assertEquals(setOf("ambient", "sofa", "rock", "metal"), ids(relaxed).toSet())
+        assertTrue(ids(relaxed).indexOf("ambient") < ids(relaxed).indexOf("metal"))
+        assertEquals(SmartMixFallback.RELAXED_KEYWORDS, relaxed.fallback)
+        assertTrue(relaxed.relaxed)
+
+        val rockOnly = SmartMix.search(state, "rock para uma viagem ao fim do dia")
+        assertEquals(listOf("rock"), ids(rockOnly))
+        assertEquals(SmartMixFallback.NONE, rockOnly.fallback)
+        assertFalse(rockOnly.relaxed)
+    }
+
+    @Test
+    fun searchBroadensSmallIncidentalKeywordMatchesButKeepsIdentityAndGibberishBehavior() {
+        val incidental = track("incidental", title = "Poeira do Deserto", artist = "Banda A")
+        val neutral = track("neutral", title = "Neutral Song", artist = "Banda B")
+        val ambient =
+            track("ambient", title = "Soft Light", artist = "Banda C", genre = "Ambient")
+        val rock = track("rock", title = "Highway", artist = "Banda D", genre = "Rock")
+        val extra = track("extra", title = "Another Song", artist = "Banda E")
+        val state =
+            LibraryState(tracks = listOf(neutral, ambient, incidental, rock, extra))
+
+        val broadened = SmartMix.search(state, "deserto sozinho")
+        assertEquals(
+            setOf("incidental", "neutral", "ambient", "rock", "extra"),
+            ids(broadened).toSet(),
+        )
+        assertEquals("incidental", ids(broadened).first())
+        assertEquals(SmartMixFallback.RELAXED_KEYWORDS, broadened.fallback)
+        assertTrue(broadened.relaxed)
+
+        val queen1 = track("queen1", title = "Bohemian Rhapsody", artist = "Queen")
+        val queen2 = track("queen2", title = "We Will Rock You", artist = "Queen")
+        val other = track("other", title = "Other Song", artist = "Other")
+        val queenState = LibraryState(tracks = listOf(queen1, other, queen2))
+
+        val identity = SmartMix.search(queenState, "Queen")
+        assertEquals(setOf("queen1", "queen2"), ids(identity).toSet())
+        assertEquals(SmartMixFallback.NONE, identity.fallback)
+        assertFalse(identity.relaxed)
+
+        val gibberish = SmartMix.search(queenState, "zxcvbn")
+        assertEquals(setOf("queen1", "queen2", "other"), ids(gibberish).toSet())
+        assertEquals(SmartMixFallback.RELAXED_KEYWORDS, gibberish.fallback)
+        assertTrue(gibberish.relaxed)
+    }
+
+    @Test
+    fun searchRequiresStrictRawIdentityForTitlesAndArtistTokens() {
+        val midnight = track("midnight", title = "Midnight City", artist = "M83")
+        val midnightOnly = track("midnightOnly", title = "Midnight", artist = "Other")
+        val cityOnly = track("cityOnly", title = "City Lights", artist = "Other Two")
+        val bohemian = track("bohemian", title = "Bohemian Rhapsody", artist = "Queen")
+        val partialBohemian = track("partialBohemian", title = "Bohemian", artist = "Other")
+        val partialRhapsody = track("partialRhapsody", title = "Rhapsody", artist = "Other")
+        val beatles = track("beatles", title = "Hey Jude", artist = "The Beatles")
+        val beatleTribute = track("beatleTribute", title = "Yesterday", artist = "Beatle Mania")
+        val floyd = track("floyd", title = "Wish You Were Here", artist = "Pink Floyd")
+        val pinkOnly = track("pinkOnly", title = "Wish You Were Here", artist = "Pink")
+        val state =
+            LibraryState(
+                tracks =
+                    listOf(
+                        midnight,
+                        midnightOnly,
+                        cityOnly,
+                        bohemian,
+                        partialBohemian,
+                        partialRhapsody,
+                        beatles,
+                        beatleTribute,
+                        floyd,
+                        pinkOnly,
+                    )
+            )
+
+        val midnightResult = SmartMix.search(state, "Midnight City")
+        assertEquals(listOf("midnight"), ids(midnightResult))
+        assertEquals(SmartMixFallback.NONE, midnightResult.fallback)
+        assertFalse(midnightResult.relaxed)
+
+        val rhapsodyResult = SmartMix.search(state, "Bohemian Rhapsody")
+        assertEquals(listOf("bohemian"), ids(rhapsodyResult))
+        assertEquals(SmartMixFallback.NONE, rhapsodyResult.fallback)
+        assertFalse(rhapsodyResult.relaxed)
+
+        assertEquals(listOf("beatles"), ids(SmartMix.search(state, "Beatles")))
+        assertEquals(listOf("floyd"), ids(SmartMix.search(state, "Floyd")))
+    }
+
+    @Test
+    fun searchKeepsAliasQueriesStrictWhenTitlesMatch() {
+        val work = track("work", title = "Work", artist = "Rihanna", genre = "Pop")
+        val home = track("home", title = "Home", artist = "Edward Sharpe", genre = "Pop")
+        val car = track("car", title = "Car", artist = "Built to Spill", genre = "Pop")
+        val road = track("road", title = "Road", artist = "Band", genre = "Pop")
+        val read = track("read", title = "Read", artist = "Band", genre = "Pop")
+        val code = track("code", title = "Code", artist = "Band", genre = "Pop")
+        val sol = track("sol", title = "Sol", artist = "Band", genre = "Pop")
+        val mar = track("mar", title = "Mar", artist = "Band", genre = "Pop")
+        val casa = track("casa", title = "Casa", artist = "Band", genre = "Pop")
+        val anime = track("anime", title = "Anime", artist = "Band", genre = "Pop")
+        val animeGenre = track("animeGenre", title = "Other Song", artist = "Band", genre = "Anime")
+        val calmDecoy = track("calmDecoy", title = "Soft Light", artist = "Band", genre = "Ambient")
+        val focusDecoy = track("focusDecoy", title = "Study", artist = "Band", genre = "Ambient")
+        val driveDecoy = track("driveDecoy", title = "Highway", artist = "Band", genre = "Rock")
+        val happyDecoy = track("happyDecoy", title = "Sunshine", artist = "Band", genre = "Pop")
+        val state =
+            LibraryState(
+                tracks =
+                    listOf(
+                        work,
+                        home,
+                        car,
+                        road,
+                        read,
+                        code,
+                        sol,
+                        mar,
+                        casa,
+                        anime,
+                        animeGenre,
+                        calmDecoy,
+                        focusDecoy,
+                        driveDecoy,
+                        happyDecoy,
+                    )
+            )
+
+        val expected =
+            listOf(
+                "Work" to "work",
+                "Home" to "home",
+                "Car" to "car",
+                "Road" to "road",
+                "Read" to "read",
+                "Code" to "code",
+                "Sol" to "sol",
+                "Mar" to "mar",
+                "Casa" to "casa",
+                "Anime" to "anime",
+            )
+        for ((query, id) in expected) {
+            val result = SmartMix.search(state, query)
+            assertEquals(listOf(id), ids(result))
+            assertEquals(SmartMixFallback.NONE, result.fallback)
+            assertFalse(result.relaxed)
+        }
+    }
+
+    @Test
+    fun searchRockRadioheadReturnsOnlyRadioheadRock() {
+        val radioheadRock = track("radioheadRock", title = "Rock Song", artist = "Radiohead", genre = "Rock")
+        val radioheadPop = track("radioheadPop", title = "Pop Song", artist = "Radiohead", genre = "Pop")
+        val unrelatedRock = track("unrelatedRock", title = "Rock Song", artist = "Other Band", genre = "Rock")
+        val state = LibraryState(tracks = listOf(radioheadPop, unrelatedRock, radioheadRock))
+
+        val result = SmartMix.search(state, "rock radiohead")
+        assertEquals(listOf("radioheadRock"), ids(result))
+        assertEquals(SmartMixFallback.NONE, result.fallback)
+        assertFalse(result.relaxed)
+    }
+
+    @Test
+    fun searchRadioheadSemAoVivoExcludesLiveTracks() {
+        val studio = track("studio", title = "Creep", artist = "Radiohead", genre = "Alternative")
+        val live = track("live", title = "Ao Vivo em Lisboa", artist = "Radiohead", genre = "Alternative")
+        val studio2 = track("studio2", title = "Karma Police", artist = "Radiohead", genre = "Alternative")
+        val state = LibraryState(tracks = listOf(studio, live, studio2))
+
+        val result = SmartMix.search(state, "radiohead sem ao vivo")
+        assertEquals(setOf("studio", "studio2"), ids(result).toSet())
+        assertFalse(ids(result).contains("live"))
+        assertEquals(SmartMixFallback.NONE, result.fallback)
+        assertFalse(result.relaxed)
+    }
+
+    @Test
+    fun searchSemanticDescriptiveKeywordsWithoutTitleHitsStayBroad() {
+        val rock1 = track("rock1", title = "Highway", artist = "Band A", genre = "Rock")
+        val rock2 = track("rock2", title = "Thunder", artist = "Band B", genre = "Rock")
+        val pop = track("pop", title = "Sunshine", artist = "Band C", genre = "Pop")
+        val state = LibraryState(tracks = listOf(rock1, pop, rock2))
+
+        val rockResult = SmartMix.search(state, "rock epico")
+        assertEquals(setOf("rock1", "rock2"), ids(rockResult).toSet())
+        assertEquals(SmartMixFallback.RELAXED_KEYWORDS, rockResult.fallback)
+        assertTrue(rockResult.relaxed)
+
+        val calmResult = SmartMix.search(state, "calmas com violino")
+        assertEquals(setOf("rock1", "pop", "rock2"), ids(calmResult).toSet())
+        assertEquals(SmartMixFallback.RELAXED_KEYWORDS, calmResult.fallback)
+        assertTrue(calmResult.relaxed)
+    }
+
+    @Test
+    fun searchReportsFallbackFlagsAndRelaxedState() {
+        val exact = track("exact", title = "Target", artist = "Band", genre = "Rock")
+        val other = track("other", title = "Other", artist = "Band", genre = "Rock")
+        val state = LibraryState(tracks = listOf(exact, other))
+
+        val identity = SmartMix.search(state, "Target")
+        assertEquals(listOf("exact"), ids(identity))
+        assertEquals(SmartMixFallback.NONE, identity.fallback)
+        assertFalse(identity.relaxed)
+
+        val relaxedKeywords = SmartMix.search(state, "rock zzz")
+        assertEquals(setOf("exact", "other"), ids(relaxedKeywords).toSet())
+        assertEquals(SmartMixFallback.RELAXED_KEYWORDS, relaxedKeywords.fallback)
+        assertTrue(relaxedKeywords.relaxed)
+
+        val noMatch = SmartMix.search(state, "rock sem rock")
+        assertTrue(noMatch.tracks.isEmpty())
+        assertEquals(SmartMixFallback.NO_MATCH, noMatch.fallback)
+        assertFalse(noMatch.relaxed)
+
+        val contradictoryIdentity = SmartMix.search(state, "Target Other")
+        assertTrue(contradictoryIdentity.tracks.isEmpty())
+        assertEquals(SmartMixFallback.NO_MATCH, contradictoryIdentity.fallback)
+        assertFalse(contradictoryIdentity.relaxed)
     }
 
     @Test
     fun searchTextScoringPrefersExactTitleOverSubstring() {
-        val exact = track("exact", title = "Sun", artist = "Zed")
-        val substring = track("substring", title = "Sunshine", artist = "Alpha")
-        val artistToken = track("artistToken", title = "Other", artist = "Sun Band")
+        val exact = track("exact", title = "Star", artist = "Zed")
+        val substring = track("substring", title = "Starshine", artist = "Alpha")
+        val artistToken = track("artistToken", title = "Other", artist = "Star Band")
         val state = LibraryState(tracks = listOf(substring, artistToken, exact))
 
-        assertEquals(listOf("exact", "artistToken", "substring"), ids(SmartMix.search(state, "sun")))
+        assertEquals(listOf("exact", "artistToken"), ids(SmartMix.search(state, "star")))
     }
 
     @Test

@@ -1,21 +1,25 @@
 # MLib — Normalização de loudness medida (P1)
 
-**Data:** 11-12-2026
-**Versão:** 0.1.65 (v2 publicada em 11-12-2026) — normalização automática
+**Data:** 11-12-2026 (atualizado na 0.1.98: normalização medida por faixa, alvo -18 LUFS e lookahead)
+**Versão:** 0.1.98 (em preparação); v2 publicada em 11-12-2026 (0.1.65) — normalização automática
 **Âmbito:** normalização de loudness medida por faixa no Android, para ficheiros locais e
 para ficheiros em cache TDLib **completos**, com tags ReplayGain como fallback. A Fase 1a
 acrescenta tags de álbum (ID3v2/FLAC) e modo álbum automático; a Fase 1c acrescenta o **álbum
 medido** (agregado energy-weighted + fingerprint); a Fase 2 acrescenta a **rampa de ganho**
 (250 ms lineares em dB); a Fase 3 acrescenta um **limiter de segurança** inter-sample
 (`DynamicsProcessing`, API 28+); a Fase 4 documenta o **CTA-2075 automático** no Android 15
-(via Media3 1.8.0), **sem alteração de código**. Não cobre um limiter true-peak sample-accurate,
-ganho medido no desktop, análise remota no servidor nem validação em dispositivo.
+(via Media3 1.8.0), **sem alteração de código**. Desde a **0.1.98**, o modo `MEASURED` é
+**sempre por faixa e independente**, mesmo em filas de álbum (registos/LUFS/peak de álbum e tags
+de álbum ReplayGain são ignorados em `MEASURED`); apenas o modo legado `REPLAYGAIN` pode usar
+tags de álbum. O alvo por omissão é **-18 LUFS** (opções -14/-16/-18/-20/-23) e as faixas
+seguintes são pré-analisadas em lookahead (ver §18). Não cobre um limiter true-peak
+sample-accurate, ganho medido no desktop, análise remota no servidor nem validação em dispositivo.
 
-> **Natureza:** este documento descreve o que a 0.1.65 (publicada) **realmente** faz,
-> mantendo o histórico da 0.1.64/0.1.60. O que não está implementado está listado explicitamente em
-> [Limitações](#9-limitações-e-follow-ups) e na secção [10](#10-normalização-de-streams-e-cache-0164).
-> O histórico da auditoria e os achados NR-01..NR-08 permanecem em
-> [`CROSSFADE-NORMALIZATION-AUDIT.md`](CROSSFADE-NORMALIZATION-AUDIT.md).
+> **Natureza:** este documento descreve o comportamento atual (0.1.98 em preparação),
+> mantendo o histórico da 0.1.65/0.1.64/0.1.60. O que não está implementado está listado
+> explicitamente em [Limitações](#9-limitações-e-follow-ups) e na secção
+> [10](#10-normalização-de-streams-e-cache-0164). O histórico da auditoria e os achados
+> NR-01..NR-08 permanecem em [`CROSSFADE-NORMALIZATION-AUDIT.md`](CROSSFADE-NORMALIZATION-AUDIT.md).
 
 ---
 
@@ -27,22 +31,23 @@ definição **local por dispositivo** (fora de `LibrarySync.settings`) e não é
 | Modo | Comportamento |
 |---|---|
 | **Desligado** | Ganho neutro (0 dB). O caminho Legacy/ReplayGain também fica inativo. |
-| **Automático** (omissão em Android novo) | `MEASURED`: tags ReplayGain quando presentes; medição on-demand do ficheiro completo quando faltam. |
-| **Tags ReplayGain** | Usa apenas as tags ReplayGain locais (MP3/FLAC) e a pré-amplificação. |
-| **Loudness medida** | Usa a medição em cache; se faltar, recua para as tags ReplayGain; se também faltar, ganho neutro. |
+| **Automático** (omissão em Android novo) | `MEASURED`: medição por faixa on-demand do ficheiro completo; tags ReplayGain **por faixa** como fallback quando falta a medição. |
+| **Tags ReplayGain** | Usa apenas as tags ReplayGain locais (MP3/FLAC) e a pré-amplificação; em filas de álbum sequenciais pode usar tags de álbum legadas. |
+| **Loudness medida** | Usa a medição por faixa em cache; se faltar, recua para as tags ReplayGain **por faixa** (ignora tags/registos de álbum); se também faltar, ganho neutro/pending. |
 
 | Definição | Omissão | Opções / intervalo |
 |---|---|---|
-| Alvo de loudness | **-16 LUFS** | -14 / -16 / -18 / -23 LUFS |
+| Alvo de loudness | **-18 LUFS** | -14 / -16 / -18 / -20 / -23 LUFS |
 | Teto de true peak | **-1 dBTP** | -1 / -2 / -3 / -4 / -6 dBTP |
 | Pré-amplificação | **0 dB** | -12 a +12 dB, passos de 0,5 dB |
 | Análise de loudness | — | Automática (Android), sem tarefa manual |
 
 O modo medido só aparece no Android; no desktop a linha mostra o modo efetivo como ReplayGain
 ("Android only"). A normalização é **automática** quando ligada: em Android o modo efetivo é
-`MEASURED`, que usa as tags ReplayGain quando existem e mede ficheiros locais/cache completos
-on-demand em segundo plano; não é necessário correr uma tarefa de análise para toda a
-biblioteca.
+`MEASURED`, que mede ficheiros locais/cache completos por faixa on-demand em segundo plano e
+usa tags ReplayGain por faixa como fallback; não é necessário correr uma tarefa de análise para
+toda a biblioteca. Em `MEASURED`, mesmo em filas de álbum, cada faixa é normalizada de forma
+independente: o modo álbum só se aplica a tags ReplayGain no modo legado `REPLAYGAIN`.
 
 **Default-on (0.1.65, publicada):** numa **instalação Android nova**, sem `loudness_mode`
 gravado e sem escolha `normalize_volume`, o modo efetivo é `MEASURED`/Automático —
@@ -208,7 +213,9 @@ podem mostrar o impulso habitual do filtro.
   0.1.65 a UI deixa de o arrancar pelo botão de análise em massa.
 - **`SpotygramApp.requestTrackLoudness`/`ensureTrackLoudness`** medem on-demand, em
   `Dispatchers.IO`, o ficheiro local ou a cache TDLib **completa** de uma faixa em reprodução
-  ou pré-carga, colapsando pedidos repetidos.
+  ou pré-carga, colapsando pedidos repetidos. Desde a **0.1.98**, o `PlaybackQueue` também
+  pré-quece a faixa atual e as 5 seguintes (loudness), 2 seguintes (envelopes) e atual + 3
+  seguintes (Mix, quando ativa), com pedidos idempotentes e retry limitado de envelope (ver §18).
 - **`LoudnessJob.selectLoudnessCandidates`** continua a escolher faixas com caminho não vazio
   cujo ficheiro existe, deduplicando por payload (`fk:<fileKey>` ou caminho canónico) e
   ignorando medições `READY` atuais e correspondentes ao ficheiro; é manutenção opcional.
@@ -225,7 +232,8 @@ podem mostrar o impulso habitual do filtro.
 | `LoudnessPolicyTest` | Fórmula de ganho, teto, preamp, clamps, fallback, modo Off. |
 | `LoudnessStoreTest` | Upsert/leitura, links por faixa, contagem por estado, invalidação por versão. |
 | `LoudnessJobSelectionTest` | Seleção/deduplicação de candidatos e skip de registos atuais. |
-| `PlaybackGainResolverTest` | Medido → ReplayGain → neutro, validação de tamanho/mtime/versão. |
+| `PlaybackGainResolverTest` | Medido → ReplayGain → neutro, validação de tamanho/mtime/versão; modo medido por faixa ignora álbum. |
+| `PlaybackQueuePrefetchTest` | Lookahead atual+5 loudness, 2 envelopes, atual+3 Mix, modo/fade/repeat-one, retry de envelope e exclusões. |
 | `ReplayGainReadinessTest` | Contrato de prontidão de ganho no crossfade com o novo resolver. |
 | `LimiterConfigTest` | `limiterConfig(ceilingDbtp)`: validação, clamp e relação limite/threshold. |
 
@@ -267,8 +275,22 @@ por estes testes. A lista de suites da normalização está na secção
    aplicado por OEM, Bluetooth e Android Auto/DHU. Checklist: [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md).
 5. **Instrumentation Android** (NR-06) continua pendente.
 
-O **ganho de álbum medido** deixou de estar pendente: foi implementado na Fase 1c (§14), com o
-residual de staleness de membership até ao refresh.
+O **ganho de álbum medido** foi implementado na Fase 1c (§14), mas desde a **0.1.98** deixou de
+ser aplicado no modo `MEASURED` (o modo medido é sempre por faixa); o agregado/cache mantém-se
+para compatibilidade e o residual de staleness de membership só relevante ao legado permanece.
+
+**Limitações da 0.1.98 (normalização por faixa e lookahead):**
+
+- A normalização por faixa não elimina grandes diferenças dinâmicas/crest entre faixas sem
+  compressão/limitação; faixas dinâmicas ou limitadas em pico podem ficar mais baixas que o alvo.
+- O alvo -18 LUFS reduz o nível de faixas limitadas em pico face ao anterior -16 em alguns
+  casos; -14/-16/-20/-23 continuam disponíveis nas Definições.
+- O pré-carregamento de loudness/envelope/Mix é **best-effort** e só aquece ficheiros locais ou
+  caches TDLib completas/prontas; uma primeira faixa nunca analisada ou um salto rápido pode
+  usar brevemente o fallback não positivo até a análise chegar e a rampa de 250 ms atuar.
+- O pré-carregamento não bloqueia a reprodução nem corre na thread principal; os caches
+  (`loudness_*`, `crossfade_envelopes`, `mix_analyses`) permanecem apenas locais e não
+  sincronizados (schema 23 sem alteração).
 
 Estas limitações devem ser refletidas no changelog e na documentação de estado até serem
 fechadas.
@@ -442,6 +464,9 @@ reprodução. Não altera o medidor BS.1770, a fórmula de ganho medida nem a ca
   **diferido** (`deferredGainRefresh`) até ao handoff/cancelamento, como na 0.1.64.
 - O resultado entra na chave de memoização do `PlaybackGainResolver` (`albumMode`), pelo que
   alternar entre modo álbum e faixa não devolve um alvo estale.
+- **Atualização 0.1.98:** esta seleção de ganho de álbum aplica-se apenas ao modo legado
+  `REPLAYGAIN` em filas de álbum sequenciais; em `MEASURED`, `albumMode` é efetivamente
+  ignorado e cada faixa usa a sua medição/tags por faixa (ver §18).
 
 ### 12.3 Motores
 
@@ -555,7 +580,8 @@ faixa nem a cache de faixas; escreve apenas em `loudness_albums`.
 
 ### 14.3 Prioridade no resolver
 
-`PlaybackGainResolver` em modo álbum resolve por esta ordem:
+`PlaybackGainResolver` em modo álbum resolve por esta ordem **no comportamento 0.1.65
+(histórico, substituído na 0.1.98 para `MEASURED`)**:
 
 1. **Tags de álbum** (`REPLAYGAIN_ALBUM_*`) — vencem qualquer medição.
 2. **Álbum medido** (`loudness_albums`, `READY`/versão atual) — só quando não há tags de álbum.
@@ -564,6 +590,11 @@ faixa nem a cache de faixas; escreve apenas em `loudness_albums`.
 A chave de memoização inclui `albumMode`, `albumId`, `albumAnalyzedAt` e `memberFingerprint`,
 pelo que um novo registo de álbum (ou mudança de membros) invalida o alvo em cache. Fora do modo
 álbum o registo de álbum é ignorado e resolve-se pela faixa.
+
+**Atualização 0.1.98:** em `MEASURED` o resolver **não usa** tags de álbum nem registos
+`loudness_albums`; resolve por ordem: medição `READY` atual por faixa → tags ReplayGain por faixa
+→ fallback não positivo/pending. Apenas o modo legado `REPLAYGAIN` mantém a prioridade de tags
+de álbum em filas de álbum sequenciais.
 
 ### 14.4 Testes
 
@@ -785,3 +816,55 @@ herda apenas por usar o caminho padrão de renderers.
   API 26–34 e comportamento em crossfade A/B por confirmar (ver
   [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md)).
 - **Sem controlo a nível da app** sobre o CTA-2075 sem um `RenderersFactory` personalizado.
+
+---
+
+## 18. 0.1.98 — normalização medida por faixa e lookahead (em preparação)
+
+A 0.1.98 corrige a inconsistência entre faixas em filas de álbum/playlists e antecipa a
+análise das faixas seguintes para reduzir o fallback inicial e manter transições prontas. Não
+altera o medidor BS.1770, a fórmula de ganho, a rampa, o limiter, o CTA-2075 nem o schema.
+
+### 18.1 Normalização medida sempre por faixa
+
+- `LoudnessPolicy` define `DEFAULT_LOUDNESS_TARGET_LUFS = -18f` e
+  `LOUDNESS_TARGET_OPTIONS = [-14, -16, -18, -20, -23]`; valores persistidos fora da lista
+  caem no alvo por omissão. A UI de Definições lista as cinco opções.
+- Em `MEASURED`, `PlaybackGainResolver` ignora `albumMode`, tags ReplayGain de álbum e
+  registos `loudness_albums`; cada faixa resolve pela sua medição `READY` atual, depois pelas
+  suas tags ReplayGain **por faixa**, depois pelo fallback não positivo/pending.
+- O modo legado `REPLAYGAIN` mantém as tags de álbum em filas sequenciais de álbum
+  (`LoudnessPolicy.replayGainTarget` só seleciona álbum quando o modo é `REPLAYGAIN`).
+- O texto das Definições e do manual EN/PT explica o comportamento por faixa, o alvo -18 LUFS,
+  a opção -20 e a análise antecipada das faixas seguintes.
+
+### 18.2 Lookahead e pré-carregamento
+
+- `PlaybackQueue` calcula uma chave de pré-carregamento com faixa atual, até **5** seguintes
+  reproduzíveis, fade efetivo, Mix ativo, modo de loudness e repetir-uma; a mesma chave não
+  repete pedidos. É reavaliado em início/transição/handoff/skip/edições/mood/append, mudanças de
+  definições de normalização/crossfade/Mix e eventos de cursor/posição.
+- Pedidos: **loudness** para atual + 5 seguintes; **envelopes** para as 2 seguintes quando o
+  crossfade efetivo é > 0 e repetir-uma está desligado; **Mix** para atual + 3 seguintes quando
+  a fila Mix está ativa e repetir-uma está desligado. Em repetir-uma a loudness continua a ser
+  aquecida e crossfade/Mix são saltados.
+- Os envelopes são pedidos **antes** da loudness simples (o pedido de envelope reivindica a
+  descodificação partilhada com `requireEnvelope=true`); o `SpotygramApp` tem um **retry
+  limitado/deduplicado** (120 tentativas × 25 ms) quando `loudnessInFlight` já está ocupado,
+  incluindo o caso de um registo `READY` em cache sem envelope, para não perder o pedido de
+  envelope.
+- Entram apenas faixas reproduzíveis locais/disponíveis: modo externo, rádio, podcasts e
+  entradas não reproduzíveis são ignorados. Os pedidos correm fora da thread principal, são
+  fire-and-forget/idempotentes e nunca bloqueiam a reprodução.
+- Caches usados (`loudness_tracks`/`loudness_links`/`loudness_albums`, `crossfade_envelopes`,
+  `mix_analyses`) já existem e continuam **apenas locais**, não sincronizados nem exportados;
+  **schema 23** sem alteração.
+
+### 18.3 Testes e limitações
+
+A suite desktop tem **1386 testes, 0 falhas** (inclui `PlaybackQueuePrefetchTest`,
+`LoudnessPolicyTest`, `LoudnessOnDemandTest` e `PlaybackGainResolverTest`). A análise/build
+Android e a validação em dispositivo/Android Auto/DHU continuam pendentes. Limitações de
+desempenho/qualidade: o lookahead é best-effort para ficheiros prontos; a primeira reprodução
+de uma faixa nunca analisada ou saltos rápidos podem mostrar brevemente o fallback até a
+medição/rampa atuar; a normalização por faixa não comprime faixas com grande crest/dinâmica.

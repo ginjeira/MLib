@@ -486,6 +486,49 @@ class LoudnessOnDemandTest {
     }
 
     @Test
+    fun envelopeRequestRetriesAfterBusyLoudnessFinishesWithoutEnvelope() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val envelope =
+            TrackEnvelopeSummary(
+                tailSilenceMs = 350L,
+                tailFadeMs = 750L,
+                bodyRmsDbfs = -17.0,
+                durationMs = 180_000L,
+            )
+        withApp(
+            analyzer = {
+                val call = calls.incrementAndGet()
+                if (call == 1) {
+                    started.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    analysis()
+                } else {
+                    analysis().copy(envelope = envelope)
+                }
+            }
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val cached = File(root, "retry.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val track = track(fileId = 7, fileKey = "retry").copy(size = cached.length())
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, cached, complete = true)
+
+            app.requestTrackLoudness(track.id)
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            app.requestCrossfadeEnvelope(track.id)
+            app.requestCrossfadeEnvelope(track.id)
+            release.countDown()
+
+            awaitReady(app.library.loudnessStore(), "fk:retry")
+            assertEquals(envelope, awaitEnvelope(app, track.id))
+            delay(100)
+            assertEquals(2, calls.get())
+        }
+    }
+
+    @Test
     fun nonMeasuredEnvelopeRequestUsesEnvelopeAnalyzerWithoutLoudnessRecords() {
         val loudnessCalls = AtomicInteger()
         val envelopeCalls = AtomicInteger()

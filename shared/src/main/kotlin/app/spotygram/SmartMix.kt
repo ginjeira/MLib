@@ -148,50 +148,135 @@ private val smartGenreAliases: Map<String, String> =
         "rock" to "rock",
         "pop" to "pop",
         "jazz" to "jazz",
+        "bebop" to "jazz",
         "blues" to "blues",
         "soul" to "soul",
+        "motown" to "soul",
         "rnb" to "rnb",
         "funk" to "funk",
         "disco" to "disco",
+        "italodisco" to "disco",
         "dance" to "dance",
         "danca" to "dance",
+        "eurodance" to "dance",
         "electronic" to "electronic",
         "electronica" to "electronic",
         "eletronica" to "electronic",
         "eletronico" to "electronic",
         "edm" to "electronic",
+        "electro" to "electronic",
+        "synthwave" to "electronic",
+        "retrowave" to "electronic",
+        "vaporwave" to "electronic",
+        "outrun" to "electronic",
+        "darkwave" to "electronic",
+        "industrial" to "electronic",
+        "chiptune" to "electronic",
         "house" to "house",
         "techno" to "techno",
         "trance" to "trance",
+        "psytrance" to "trance",
+        "hardstyle" to "electronic",
+        "dubstep" to "electronic",
+        "dnb" to "electronic",
+        "jungle" to "electronic",
+        "breakbeat" to "electronic",
+        "idm" to "electronic",
         "ambient" to "ambient",
+        "ambiental" to "ambient",
+        "chillout" to "ambient",
+        "newage" to "ambient",
         "lofi" to "lofi",
+        "chillhop" to "lofi",
         "hiphop" to "hip-hop",
         "rap" to "hip-hop",
+        "trap" to "hip-hop",
+        "drill" to "hip-hop",
+        "grime" to "hip-hop",
         "reggae" to "reggae",
+        "dub" to "reggae",
+        "ska" to "reggae",
+        "dancehall" to "reggae",
+        "reggaeton" to "reggaeton",
+        "latin" to "latin",
+        "latino" to "latin",
+        "latina" to "latin",
+        "salsa" to "latin",
+        "bachata" to "latin",
+        "merengue" to "latin",
+        "cumbia" to "latin",
+        "tango" to "latin",
+        "world" to "world",
+        "etnica" to "world",
+        "etnico" to "world",
+        "ethnic" to "world",
+        "afrobeat" to "world",
+        "afrobeats" to "world",
+        "amapiano" to "world",
+        "kuduro" to "world",
         "classical" to "classical",
         "classica" to "classical",
         "classico" to "classical",
+        "orchestral" to "classical",
+        "orquestral" to "classical",
+        "baroque" to "classical",
+        "barroco" to "classical",
+        "opera" to "classical",
         "instrumental" to "instrumental",
+        "instrumentais" to "instrumental",
         "folk" to "folk",
+        "acoustic" to "folk",
+        "acustico" to "folk",
+        "acustica" to "folk",
         "country" to "country",
+        "americana" to "country",
         "punk" to "punk",
+        "hardcore" to "punk",
         "metal" to "metal",
+        "metalcore" to "metal",
+        "deathcore" to "metal",
+        "heavymetal" to "metal",
         "indie" to "indie",
         "alternative" to "alternative",
         "alternativo" to "alternative",
         "alternativa" to "alternative",
+        "grunge" to "alternative",
+        "shoegaze" to "alternative",
+        "britpop" to "alternative",
+        "emo" to "alternative",
+        "rockabilly" to "rock",
+        "hardrock" to "rock",
+        "poprock" to "rock",
         "soundtrack" to "soundtrack",
         "trilha" to "soundtrack",
         "trilhas" to "soundtrack",
+        "ost" to "soundtrack",
         "fado" to "fado",
         "samba" to "samba",
         "mpb" to "mpb",
+        "tropicalia" to "mpb",
+        "tropicalismo" to "mpb",
         "bossa" to "bossa nova",
         "kizomba" to "kizomba",
+        "semba" to "kizomba",
+        "zouk" to "kizomba",
         "sertanejo" to "sertanejo",
         "sertaneja" to "sertanejo",
         "pagode" to "pagode",
         "axe" to "axe",
+        "forro" to "forro",
+        "baiao" to "forro",
+        "piseiro" to "forro",
+        "gospel" to "gospel",
+        "cristao" to "gospel",
+        "crista" to "gospel",
+        "christian" to "gospel",
+        "worship" to "gospel",
+        "kpop" to "k-pop",
+        "jpop" to "j-pop",
+        "anime" to "anime",
+        "synthpop" to "pop",
+        "electropop" to "pop",
     )
 
 private val smartGenrePhrases: List<Pair<List<String>, String>> =
@@ -200,11 +285,101 @@ private val smartGenrePhrases: List<Pair<List<String>, String>> =
         listOf("hip", "hop") to "hip-hop",
         listOf("lo", "fi") to "lofi",
         listOf("r", "b") to "rnb",
+        listOf("r", "and", "b") to "rnb",
+        listOf("rhythm", "and", "blues") to "rnb",
         listOf("trilha", "sonora") to "soundtrack",
         listOf("banda", "sonora") to "soundtrack",
+        listOf("trilha", "de", "filme") to "soundtrack",
+        listOf("movie", "soundtrack") to "soundtrack",
+        listOf("film", "soundtrack") to "soundtrack",
+        listOf("game", "music") to "soundtrack",
+        listOf("video", "game", "music") to "soundtrack",
         listOf("rock", "and", "roll") to "rock",
         listOf("rock", "n", "roll") to "rock",
         listOf("rock", "roll") to "rock",
+        listOf("pop", "rock") to "rock",
+        listOf("hard", "rock") to "rock",
+        listOf("soft", "rock") to "rock",
+        listOf("classic", "rock") to "rock",
+        listOf("prog", "rock") to "rock",
+        listOf("progressive", "rock") to "rock",
+        listOf("psychedelic", "rock") to "rock",
+        listOf("rock", "psicodelico") to "rock",
+        listOf("garage", "rock") to "rock",
+        listOf("j", "rock") to "rock",
+        listOf("heavy", "metal") to "metal",
+        listOf("metal", "pesado") to "metal",
+        listOf("death", "metal") to "metal",
+        listOf("black", "metal") to "metal",
+        listOf("thrash", "metal") to "metal",
+        listOf("power", "metal") to "metal",
+        listOf("doom", "metal") to "metal",
+        listOf("nu", "metal") to "metal",
+        listOf("symphonic", "metal") to "metal",
+        listOf("punk", "rock") to "punk",
+        listOf("pop", "punk") to "punk",
+        listOf("hardcore", "punk") to "punk",
+        listOf("post", "punk") to "punk",
+        listOf("alternative", "rock") to "alternative",
+        listOf("alt", "rock") to "alternative",
+        listOf("rock", "alternativo") to "alternative",
+        listOf("indie", "rock") to "indie",
+        listOf("indie", "pop") to "indie",
+        listOf("indie", "folk") to "indie",
+        listOf("smooth", "jazz") to "jazz",
+        listOf("jazz", "fusion") to "jazz",
+        listOf("blues", "rock") to "blues",
+        listOf("neo", "soul") to "soul",
+        listOf("funk", "carioca") to "funk",
+        listOf("funk", "brasileiro") to "funk",
+        listOf("brazilian", "funk") to "funk",
+        listOf("old", "school", "funk") to "funk",
+        listOf("deep", "house") to "house",
+        listOf("tech", "house") to "house",
+        listOf("acid", "house") to "house",
+        listOf("progressive", "house") to "house",
+        listOf("hard", "techno") to "techno",
+        listOf("minimal", "techno") to "techno",
+        listOf("psy", "trance") to "trance",
+        listOf("progressive", "trance") to "trance",
+        listOf("drum", "and", "bass") to "electronic",
+        listOf("drum", "bass") to "electronic",
+        listOf("drum", "n", "bass") to "electronic",
+        listOf("future", "bass") to "electronic",
+        listOf("electronic", "dance", "music") to "electronic",
+        listOf("lo", "fi", "hip", "hop") to "lofi",
+        listOf("lofi", "hip", "hop") to "lofi",
+        listOf("lo", "fi", "beats") to "lofi",
+        listOf("lofi", "beats") to "lofi",
+        listOf("chill", "hop") to "lofi",
+        listOf("chill", "beats") to "lofi",
+        listOf("boom", "bap") to "hip-hop",
+        listOf("samba", "enredo") to "samba",
+        listOf("pagode", "baiano") to "pagode",
+        listOf("sertanejo", "universitario") to "sertanejo",
+        listOf("sertanejo", "raiz") to "sertanejo",
+        listOf("musica", "popular", "brasileira") to "mpb",
+        listOf("classical", "music") to "classical",
+        listOf("musica", "classica") to "classical",
+        listOf("chamber", "music") to "classical",
+        listOf("folk", "rock") to "folk",
+        listOf("country", "rock") to "country",
+        listOf("country", "music") to "country",
+        listOf("musica", "country") to "country",
+        listOf("new", "age") to "ambient",
+        listOf("nova", "era") to "ambient",
+        listOf("nu", "disco") to "disco",
+        listOf("italo", "disco") to "disco",
+        listOf("dance", "pop") to "dance",
+        listOf("euro", "dance") to "dance",
+        listOf("synth", "pop") to "pop",
+        listOf("dream", "pop") to "pop",
+        listOf("k", "pop") to "k-pop",
+        listOf("j", "pop") to "j-pop",
+        listOf("anime", "ost") to "anime",
+        listOf("latin", "pop") to "latin",
+        listOf("world", "music") to "world",
+        listOf("musica", "do", "mundo") to "world",
     )
 
 fun normalizeSmartGenre(value: String): String {
@@ -226,8 +401,11 @@ private val smartIntentAliases: Map<String, SmartIntent> =
         putAll(
             SmartIntent.CALM,
             "calm", "calmo", "calma", "calmos", "calmas", "relaxar", "relaxa", "relaxante",
-            "relaxado", "relaxada", "relax", "relaxing", "relaxed", "chill", "suave", "suaves",
-            "leve", "leves", "tranquilo", "tranquila", "tranquilos", "tranquilas", "peaceful",
+            "relaxado", "relaxada", "relax", "relaxing", "relaxed", "chill",
+            "suave", "suaves", "leve", "leves", "tranquilo", "tranquila", "tranquilos",
+            "tranquilas", "peaceful", "inverno", "winter", "campo", "countryside", "casa", "home",
+            "cozinha", "jantar", "cooking", "cozinhar", "yoga", "meditacao", "neve", "snow",
+            "frio", "cold",
         )
         putAll(
             SmartIntent.ENERGETIC,
@@ -237,17 +415,20 @@ private val smartIntentAliases: Map<String, SmartIntent> =
         putAll(
             SmartIntent.HAPPY,
             "happy", "feliz", "felizes", "animado", "animada", "animados", "animadas",
-            "alegre", "alegres",
+            "alegre", "alegres", "verao", "summer", "primavera", "spring", "praia", "beach",
+            "mar", "sol", "sun", "calor", "hot", "friends", "amigos", "familia", "family",
+            "natal", "christmas",
         )
         putAll(
             SmartIntent.SAD,
             "sad", "triste", "tristes", "melancolia", "melancolico", "melancolica",
             "melancolicos", "melancolicas", "sadness", "melancholy", "deprimido", "deprimida",
+            "saudade", "saudades", "tristeza", "outono", "autumn",
         )
         putAll(
             SmartIntent.ROMANTIC,
             "romantic", "romantico", "romantica", "romanticos", "romanticas", "romance",
-            "romances", "amor", "love", "apaixonado", "apaixonada",
+            "romances", "amor", "love", "apaixonado", "apaixonada", "namorar", "coracao",
         )
         putAll(
             SmartIntent.AGGRESSIVE,
@@ -257,7 +438,9 @@ private val smartIntentAliases: Map<String, SmartIntent> =
         putAll(
             SmartIntent.FOCUS,
             "focus", "foco", "focar", "estudar", "estudo", "estudos", "studying", "study",
-            "concentracao", "concentrar", "concentrado", "concentrada", "leitura", "reading", "ler",
+            "concentracao", "concentrar", "concentrado", "concentrada", "leitura", "reading",
+            "ler", "read", "programar", "coding", "code", "escrever", "writing", "work",
+            "trabalho", "escritorio", "office", "working",
         )
         putAll(
             SmartIntent.PARTY,
@@ -268,29 +451,32 @@ private val smartIntentAliases: Map<String, SmartIntent> =
             SmartIntent.WORKOUT,
             "workout", "workouts", "treinar", "treino", "treinos", "academia", "academias",
             "ginasio", "ginasios", "corrida", "corridas", "correr", "running", "run", "gym",
-            "fitness", "training",
+            "fitness", "training", "caminhada", "caminhadas", "walking",
         )
         putAll(
             SmartIntent.SLEEP,
             "sleep", "sleeping", "sleepy", "dormir", "dorme", "sono", "sonolento", "sonolenta",
-            "bedtime",
+            "bedtime", "descansar", "descanso",
         )
         putAll(
             SmartIntent.DRIVE,
             "drive", "driving", "viagem", "viagens", "viajar", "viajando", "estrada", "estradas",
-            "roadtrip",
+            "roadtrip", "road", "estrada", "carro", "carros", "car", "conduzir", "cidade", "city",
         )
         putAll(
             SmartIntent.RAINY,
-            "rainy", "rain", "raining", "chuva", "chuvas", "chuvoso", "chuvosa",
+            "rainy", "rain", "raining", "chuva", "chuvas", "chuvoso", "chuvosa", "trovoada",
+            "trovoadas", "storm", "stormy",
         )
         putAll(
             SmartIntent.NIGHT,
             "night", "nights", "noite", "noites", "noturno", "noturna", "noturnos", "noturnas",
+            "sunset", "entardecer", "afterwork", "fimdetarde",
         )
         putAll(
             SmartIntent.MORNING,
-            "morning", "mornings", "manha", "manhas", "amanhecer", "cafe",
+            "morning", "mornings", "manha", "manhas", "amanhecer", "cafe", "acordar", "sunrise",
+            "breakfast",
         )
     }
 
@@ -301,6 +487,7 @@ private val smartIntentPhrases: List<Pair<List<String>, SmartIntent?>> =
         listOf("working", "out") to SmartIntent.WORKOUT,
         listOf("to", "dance") to SmartIntent.PARTY,
         listOf("para", "dance") to SmartIntent.PARTY,
+        listOf("para", "dancar") to SmartIntent.PARTY,
         listOf("let", "s", "dance") to SmartIntent.PARTY,
         listOf("lets", "dance") to SmartIntent.PARTY,
         listOf("up", "beat") to SmartIntent.PARTY,
@@ -316,6 +503,14 @@ private val smartIntentPhrases: List<Pair<List<String>, SmartIntent?>> =
         listOf("energia", "media") to null,
         listOf("good", "morning") to SmartIntent.MORNING,
         listOf("good", "night") to SmartIntent.NIGHT,
+        listOf("after", "work") to SmartIntent.NIGHT,
+        listOf("fim", "do", "dia") to SmartIntent.NIGHT,
+        listOf("fim", "de", "tarde") to SmartIntent.NIGHT,
+        listOf("end", "of", "day") to SmartIntent.NIGHT,
+        listOf("end", "of", "the", "day") to SmartIntent.NIGHT,
+        listOf("por", "do", "sol") to SmartIntent.NIGHT,
+        listOf("nascer", "do", "sol") to SmartIntent.MORNING,
+        listOf("cafe", "da", "manha") to SmartIntent.MORNING,
     )
 
 private val smartEnergyAliases: Map<String, SmartIntent?> =
@@ -339,6 +534,26 @@ private val smartOfflinePhrases: List<List<String>> =
         listOf("on", "device"),
         listOf("no", "dispositivo"),
     )
+
+private data class SmartPhraseRule(
+    val type: SmartMatchType,
+    val tokens: List<String>,
+    val text: String = "",
+    val intent: SmartIntent? = null,
+)
+
+private val smartPhraseRules: List<SmartPhraseRule> =
+    buildList {
+        for (phrase in smartOfflinePhrases) {
+            add(SmartPhraseRule(SmartMatchType.OFFLINE, phrase))
+        }
+        for ((phrase, canonical) in smartGenrePhrases) {
+            add(SmartPhraseRule(SmartMatchType.GENRE, phrase, text = canonical))
+        }
+        for ((phrase, intent) in smartIntentPhrases) {
+            add(SmartPhraseRule(SmartMatchType.INTENT, phrase, intent = intent))
+        }
+    }.sortedByDescending { it.tokens.size }
 
 private val smartLikedTokens: Set<String> =
     setOf(
@@ -648,23 +863,18 @@ private fun matchSmartSingle(tokens: List<String>, index: Int): SmartMatch? {
 }
 
 private fun matchSmartAt(tokens: List<String>, index: Int): SmartMatch? {
-    for (phrase in smartOfflinePhrases) {
-        if (matchesSmartPhrase(tokens, index, phrase)) {
-            return SmartMatch(SmartMatchType.OFFLINE, phrase.size)
+    for (rule in smartPhraseRules) {
+        if (matchesSmartPhrase(tokens, index, rule.tokens)) {
+            return SmartMatch(
+                type = rule.type,
+                length = rule.tokens.size,
+                text = rule.text,
+                intent = rule.intent,
+            )
         }
     }
     matchSmartDuration(tokens, index)?.let { return it }
     matchSmartDecade(tokens, index)?.let { return it }
-    for ((phrase, canonical) in smartGenrePhrases) {
-        if (matchesSmartPhrase(tokens, index, phrase)) {
-            return SmartMatch(SmartMatchType.GENRE, phrase.size, text = canonical)
-        }
-    }
-    for ((phrase, intent) in smartIntentPhrases) {
-        if (matchesSmartPhrase(tokens, index, phrase)) {
-            return SmartMatch(SmartMatchType.INTENT, phrase.size, intent = intent)
-        }
-    }
     return matchSmartSingle(tokens, index)
 }
 
@@ -1224,6 +1434,78 @@ object SmartMix {
             return true
         }
 
+        fun rankTracks(tracks: List<Track>): List<Track> =
+            tracks
+                .map { track -> track to smartTrackScore(state, track, parsed) }
+                .sortedWith(
+                    compareByDescending<Pair<Track, Double>> { it.second }
+                        .thenBy { ArtistCatalog.normalize(it.first.artist) }
+                        .thenBy { normalizeSmartText(it.first.title) }
+                        .thenBy { it.first.id }
+                )
+                .map { it.first }
+
+        val rawTokens =
+            smartTokens(rawQuery)
+                .filter { it !in smartStopwords && it !in smartNegations }
+                .distinct()
+        if (rawTokens.isNotEmpty()) {
+            val identityTracks = ArrayList<Track>()
+            val excludedGenres =
+                parsed.excludedGenres.map { normalizeSmartGenre(it) }.filter { it.isNotEmpty() }.toSet()
+            for (track in base) {
+                if (parsed.offlineOnly && !(track.local && !track.temporary)) continue
+                if (parsed.likedOnly && !track.liked) continue
+                val facets = state.facets(track)
+                if (parsed.excludedYears.isNotEmpty() && facets.year in parsed.excludedYears) continue
+                if (parsed.excludedDecades.isNotEmpty()) {
+                    val decade = decadeStart(facets.year)
+                    if (decade != null && decade in parsed.excludedDecades) continue
+                }
+                if (excludedGenres.isNotEmpty()) {
+                    val trackGenres = smartGenreTokens(facets.genre)
+                    if (trackGenres.any { it in excludedGenres }) continue
+                }
+                val fields = smartTrackFields(state, track, facets)
+                if (
+                    parsed.excludedKeywords.isNotEmpty() &&
+                    parsed.excludedKeywords.any { smartMatchesAnyField(fields, it) }
+                ) {
+                    continue
+                }
+                if (parsed.excludedIntents.isNotEmpty()) {
+                    val intents = smartGenreProfile(facets.genre).intents
+                    if (parsed.excludedIntents.any { it in intents }) continue
+                }
+                if (
+                    rawTokens.all { token ->
+                        token in fields.titleTokens ||
+                            token in fields.artistTokens ||
+                            token in fields.albumTokens
+                    }
+                ) {
+                    identityTracks.add(track)
+                }
+            }
+            if (identityTracks.isNotEmpty()) {
+                val identityCollapsed =
+                    if (options.hideDuplicates) {
+                        smartCollapseDuplicates(state, identityTracks)
+                    } else {
+                        identityTracks
+                    }
+                val ranked = rankTracks(identityCollapsed)
+                val limit = options.limit.coerceAtLeast(0)
+                return SmartMixResult(
+                    tracks = if (limit == 0) emptyList() else ranked.take(limit),
+                    mixTracks = smartMixTracks(ranked, options),
+                    parsed = parsed,
+                    fallback = SmartMixFallback.NONE,
+                    relaxed = false,
+                )
+            }
+        }
+
         val filtered = base.filter(::matchesQuery)
         val collapsed =
             if (options.hideDuplicates) smartCollapseDuplicates(state, filtered) else filtered
@@ -1233,32 +1515,65 @@ object SmartMix {
         var fallback = SmartMixFallback.NONE
         var relaxed = false
         if (parsed.keywords.isNotEmpty()) {
+            fun fieldsFor(track: Track) =
+                smartTrackFields(state, track, state.facets(track))
+
             val keywordMatched =
                 collapsed.filter { track ->
-                    val fields = smartTrackFields(state, track, state.facets(track))
+                    val fields = fieldsFor(track)
                     parsed.keywords.any { smartMatchesAnyField(fields, it) }
                 }
-            if (keywordMatched.isNotEmpty()) {
-                candidates = keywordMatched
-            } else {
+            val positiveSemantic =
+                parsed.genres.isNotEmpty() ||
+                    parsed.intents.isNotEmpty() ||
+                    parsed.years.isNotEmpty() ||
+                    parsed.decades.isNotEmpty() ||
+                    parsed.durationMinSec != null ||
+                    parsed.durationMaxSec != null ||
+                    parsed.offlineOnly ||
+                    parsed.likedOnly
+            val identityKeywords =
+                parsed.keywords.filter { keyword ->
+                    collapsed.any { track ->
+                        val fields = fieldsFor(track)
+                        keyword in fields.artistTokens ||
+                            fields.title == keyword ||
+                            fields.album == keyword
+                    }
+                }
+            if (identityKeywords.isNotEmpty()) {
+                candidates =
+                    collapsed.filter { track ->
+                        val fields = fieldsFor(track)
+                        identityKeywords.all { smartMatchesAnyField(fields, it) }
+                    }
+                if (candidates.isEmpty()) return noMatch()
+                fallback = SmartMixFallback.NONE
+            } else if (positiveSemantic) {
+                candidates = collapsed
+                if (keywordMatched.isEmpty()) {
+                    fallback = SmartMixFallback.RELAXED_KEYWORDS
+                    relaxed = true
+                }
+            } else if (keywordMatched.isEmpty()) {
                 candidates = collapsed
                 fallback = SmartMixFallback.RELAXED_KEYWORDS
                 relaxed = true
+            } else if (
+                (keywordMatched.size < 5 && collapsed.size > keywordMatched.size) ||
+                    keywordMatched.size * 2 < collapsed.size
+            ) {
+                candidates = collapsed
+                fallback = SmartMixFallback.RELAXED_KEYWORDS
+                relaxed = true
+            } else {
+                candidates = keywordMatched
             }
         } else {
             candidates = collapsed
         }
 
-        val ranked =
-            candidates
-                .map { track -> track to smartTrackScore(state, track, parsed) }
-                .sortedWith(
-                    compareByDescending<Pair<Track, Double>> { it.second }
-                        .thenBy { ArtistCatalog.normalize(it.first.artist) }
-                        .thenBy { normalizeSmartText(it.first.title) }
-                        .thenBy { it.first.id }
-                )
-                .map { it.first }
+        val ranked = rankTracks(candidates)
         val limit = options.limit.coerceAtLeast(0)
         return SmartMixResult(
             tracks = if (limit == 0) emptyList() else ranked.take(limit),

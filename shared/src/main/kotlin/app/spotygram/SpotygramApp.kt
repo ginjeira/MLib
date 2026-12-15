@@ -23,6 +23,8 @@ private const val PODCAST_TRANSITION_GRACE_STEPS = 4
 private const val PODCAST_TRANSITION_GRACE_STEP_MS = 500L
 private const val CROSSFADE_ENVELOPE_CACHE_LIMIT = 64
 private const val CROSSFADE_ENVELOPE_REVALIDATE_MS = 10 * 60 * 1000L
+private const val CROSSFADE_ENVELOPE_RETRY_STEP_MS = 25L
+private const val CROSSFADE_ENVELOPE_RETRY_ATTEMPTS = 120
 private const val MIX_ANALYSIS_CACHE_LIMIT = 64
 private const val MIX_ANALYSIS_REVALIDATE_MS = 10 * 60 * 1000L
 
@@ -103,6 +105,7 @@ class SpotygramApp(val platform: Platform) {
             ): Boolean = size > CROSSFADE_ENVELOPE_CACHE_LIMIT * 2
         }
     private val crossfadeEnvelopeInFlight = ConcurrentHashMap.newKeySet<String>()
+    private val crossfadeEnvelopeRetryScheduled = ConcurrentHashMap.newKeySet<String>()
     private data class MixAnalysisValidation(
         val fileKey: String,
         val sourceSize: Long,
@@ -200,7 +203,9 @@ class SpotygramApp(val platform: Platform) {
     }
     val loudnessMode by lazy { MutableStateFlow(storedLoudnessMode()) }
     val loudnessTargetLufs by lazy {
-        MutableStateFlow(loudnessTargetFrom(prefs.getFloat("loudness_target_lufs", -16f)))
+        MutableStateFlow(
+            loudnessTargetFrom(prefs.getFloat("loudness_target_lufs", DEFAULT_LOUDNESS_TARGET_LUFS))
+        )
     }
     val loudnessCeilingDbtp by lazy {
         MutableStateFlow(loudnessCeilingFrom(prefs.getFloat("loudness_ceiling_dbtp", -1f)))
@@ -364,7 +369,9 @@ class SpotygramApp(val platform: Platform) {
         loudnessMode.value = storedLoudnessMode()
         normalizeVolume.value = loudnessMode.value != LoudnessMode.OFF
         loudnessTargetLufs.value =
-            loudnessTargetFrom(prefs.getFloat("loudness_target_lufs", -16f))
+            loudnessTargetFrom(
+                prefs.getFloat("loudness_target_lufs", DEFAULT_LOUDNESS_TARGET_LUFS)
+            )
         loudnessCeilingDbtp.value =
             loudnessCeilingFrom(prefs.getFloat("loudness_ceiling_dbtp", -1f))
         crossfadeSeconds.value =
@@ -2517,7 +2524,10 @@ class SpotygramApp(val platform: Platform) {
         if (!crossfadeEnvelopeNeedsValidation(trackId, track, now)) return
         // The existing loudness request computes both values in one decode and persists the
         // envelope when it passes trackId to measureLoudness; let it handle this track.
-        if (!loudnessInFlight.add(trackId)) return
+        if (!loudnessInFlight.add(trackId)) {
+            scheduleEnvelopeRetry(trackId)
+            return
+        }
         scope.launch(Dispatchers.IO) {
             try {
                 ensureTrackLoudness(trackId, requireEnvelope = true)
@@ -2528,6 +2538,44 @@ class SpotygramApp(val platform: Platform) {
             } catch (_: Exception) {
             } finally {
                 loudnessInFlight.remove(trackId)
+            }
+        }
+    }
+
+    /**
+     * A plain loudness request may already own [loudnessInFlight] without requiring the envelope
+     * (for example reusing a READY record with no envelope). Wait briefly for it to clear so the
+     * envelope request is not silently dropped, then claim the decode once with
+     * requireEnvelope=true. Duplicate retries and cancellation are bounded and isolated per track.
+     */
+    private fun scheduleEnvelopeRetry(trackId: String) {
+        if (!crossfadeEnvelopeRetryScheduled.add(trackId)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                var attempts = 0
+                while (attempts < CROSSFADE_ENVELOPE_RETRY_ATTEMPTS) {
+                    delay(CROSSFADE_ENVELOPE_RETRY_STEP_MS)
+                    attempts++
+                    if (loudnessSettings().mode != LoudnessMode.MEASURED ||
+                        !platform.supportsLoudnessAnalysis) return@launch
+                    val track = runCatching { track(trackId) }.getOrNull() ?: return@launch
+                    if (!crossfadeEnvelopeNeedsValidation(trackId, track, System.currentTimeMillis()))
+                        return@launch
+                    if (!loudnessInFlight.add(trackId)) continue
+                    try {
+                        ensureTrackLoudness(trackId, requireEnvelope = true)
+                        val current = runCatching { track(trackId) }.getOrNull()
+                        if (current != null) markCrossfadeEnvelopeChecked(trackId, current)
+                    } finally {
+                        loudnessInFlight.remove(trackId)
+                    }
+                    return@launch
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            } finally {
+                crossfadeEnvelopeRetryScheduled.remove(trackId)
             }
         }
     }
@@ -3277,7 +3325,6 @@ class SpotygramApp(val platform: Platform) {
     }
 }
 
-/** Supported loudness targets; anything else falls back to the -16 LUFS default. */
 /**
  * Bounded, latest-wins Android Auto browse contexts keyed by parent id. Concurrent or
  * out-of-order onGetChildren callbacks update their own key instead of clobbering a single
@@ -3321,11 +3368,9 @@ internal class AutoBrowseContexts(private val capacity: Int = 8) {
     }
 }
 
+/** Supported loudness targets; anything else falls back to the default target. */
 internal fun loudnessTargetFrom(value: Float): Float =
-    when (value) {
-        -14f, -16f, -18f, -23f -> value
-        else -> -16f
-    }
+    if (value in LOUDNESS_TARGET_OPTIONS) value else DEFAULT_LOUDNESS_TARGET_LUFS
 
 /** True-peak ceiling clamped to the supported -6..0 dBTP range. */
 internal fun loudnessCeilingFrom(value: Float): Float =

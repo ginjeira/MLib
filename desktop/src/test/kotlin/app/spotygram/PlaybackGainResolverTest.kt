@@ -379,7 +379,7 @@ class PlaybackGainResolverTest {
             assertEquals(1f, (resolver.load(track.id) as PlaybackGainLookup.Ready).target.gainDb!!, 0.001f)
 
             resolver.invalidate()
-            assertEquals(-6f, (resolver.load(track.id) as PlaybackGainLookup.Ready).target.gainDb!!, 0.001f)
+            assertEquals(-8f, (resolver.load(track.id) as PlaybackGainLookup.Ready).target.gainDb!!, 0.001f)
         }
     }
 
@@ -416,7 +416,7 @@ class PlaybackGainResolverTest {
     }
 
     @Test
-    fun albumTagGainWinsOverTrackMeasurementInAlbumMode() {
+    fun measuredAlbumQueueIgnoresAlbumTagsAndAlbumRecord() {
         withApp { app, root ->
             val file =
                 File(root, "album-priority.mp3").apply {
@@ -439,17 +439,18 @@ class PlaybackGainResolverTest {
             val resolver = PlaybackGainResolver(app)
             val trackTarget = resolver.load(track.id) as PlaybackGainLookup.Ready
             assertEquals(GainSource.MEASURED, trackTarget.target.source)
-            assertEquals(4f, trackTarget.target.gainDb!!, 0.001f)
+            assertEquals(2f, trackTarget.target.gainDb!!, 0.001f)
 
             val albumTarget =
                 resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
-            assertEquals(GainSource.REPLAYGAIN, albumTarget.target.source)
-            assertEquals(-3f, albumTarget.target.gainDb!!, 0.001f)
+            assertEquals(GainSource.MEASURED, albumTarget.target.source)
+            assertEquals(2f, albumTarget.target.gainDb!!, 0.001f)
+            assertFalse(albumTarget.pending)
         }
     }
 
     @Test
-    fun measuredAlbumIsUsedWhenAlbumTagsAreMissing() {
+    fun measuredAlbumIsIgnoredAndTrackMeasurementIsUsed() {
         withApp { app, root ->
             val file = File(root, "album-measured.mp3").apply { writeBytes(byteArrayOf(1, 2)) }
             app.changeLoudnessMode(LoudnessMode.MEASURED)
@@ -470,11 +471,101 @@ class PlaybackGainResolverTest {
             val albumTarget =
                 resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
             assertEquals(GainSource.MEASURED, albumTarget.target.source)
-            assertEquals(-6f, albumTarget.target.gainDb!!, 0.001f)
+            assertEquals(2f, albumTarget.target.gainDb!!, 0.001f)
 
             val trackTarget = resolver.load(track.id) as PlaybackGainLookup.Ready
             assertEquals(GainSource.MEASURED, trackTarget.target.source)
-            assertEquals(4f, trackTarget.target.gainDb!!, 0.001f)
+            assertEquals(2f, trackTarget.target.gainDb!!, 0.001f)
+        }
+    }
+
+    @Test
+    fun albumQueueMeasuredUsesEachTrackOwnLufsAndPeak() {
+        withApp { app, root ->
+            val quietFile =
+                File(root, "quiet.mp3").apply {
+                    writeBytes(
+                        id3v23(
+                            txxx("REPLAYGAIN_TRACK_GAIN", "-7.00 dB"),
+                            txxx("REPLAYGAIN_TRACK_PEAK", "0.9"),
+                            txxx("REPLAYGAIN_ALBUM_GAIN", "-3.00 dB"),
+                            txxx("REPLAYGAIN_ALBUM_PEAK", "0.5"),
+                        )
+                    )
+                }
+            val loudFile = File(root, "loud.mp3").apply { writeBytes(byteArrayOf(4, 5, 6, 7)) }
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val quiet = track("quiet", quietFile.path, fileKey = "quiet")
+            val loud = track("loud", loudFile.path, fileKey = "loud")
+            app.library.state.value =
+                LibraryState(
+                    tracks = listOf(quiet, loud),
+                    albums = listOf(album("album-mixed", quiet.id, loud.id)),
+                )
+            linkRecord(app, quiet.id, "fk:quiet", quietFile, lufs = -26.0, truePeakDbtp = -4.0)
+            linkRecord(app, loud.id, "fk:loud", loudFile, lufs = -8.0, truePeakDbtp = -1.0)
+            saveAlbum(app, "album-mixed", lufs = -12.0, truePeakDbtp = -1.0, analyzedAt = 1)
+
+            val resolver = PlaybackGainResolver(app)
+            val quietTarget =
+                resolver.load(quiet.id, albumMode = true) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.MEASURED, quietTarget.target.source)
+            assertEquals(3f, quietTarget.target.gainDb!!, 0.001f)
+
+            val loudTarget =
+                resolver.load(loud.id, albumMode = true) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.MEASURED, loudTarget.target.source)
+            assertEquals(-10f, loudTarget.target.gainDb!!, 0.001f)
+        }
+    }
+
+    @Test
+    fun measuredAlbumQueueFallsBackToPerTrackReplayGainTags() {
+        withApp { app, root ->
+            val measuredFile = File(root, "mixed-measured.mp3").apply { writeBytes(byteArrayOf(1, 2)) }
+            val tagsFile =
+                File(root, "mixed-tags.mp3").apply {
+                    writeBytes(
+                        id3v23(
+                            txxx("REPLAYGAIN_TRACK_GAIN", "-9.00 dB"),
+                            txxx("REPLAYGAIN_TRACK_PEAK", "0.8"),
+                            txxx("REPLAYGAIN_ALBUM_GAIN", "-2.00 dB"),
+                            txxx("REPLAYGAIN_ALBUM_PEAK", "0.5"),
+                        )
+                    )
+                }
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val measuredTrack =
+                track("mixed-measured", measuredFile.path, fileKey = "mixed-measured")
+            val tagsTrack = track("mixed-tags", tagsFile.path, fileKey = "mixed-tags")
+            app.library.state.value =
+                LibraryState(
+                    tracks = listOf(measuredTrack, tagsTrack),
+                    albums =
+                        listOf(album("album-fallback", measuredTrack.id, tagsTrack.id)),
+                )
+            linkRecord(
+                app,
+                measuredTrack.id,
+                "fk:mixed-measured",
+                measuredFile,
+                lufs = -20.0,
+                truePeakDbtp = -10.0,
+            )
+            saveAlbum(app, "album-fallback", lufs = -10.0, truePeakDbtp = -10.0, analyzedAt = 1)
+
+            val resolver = PlaybackGainResolver(app)
+            val measuredTarget =
+                resolver.load(measuredTrack.id, albumMode = true)
+                    as PlaybackGainLookup.Ready
+            assertEquals(GainSource.MEASURED, measuredTarget.target.source)
+            assertEquals(2f, measuredTarget.target.gainDb!!, 0.001f)
+
+            val fallbackTarget =
+                resolver.load(tagsTrack.id, albumMode = true) as PlaybackGainLookup.Ready
+            assertEquals(GainSource.REPLAYGAIN, fallbackTarget.target.source)
+            assertEquals(-9f, fallbackTarget.target.gainDb!!, 0.001f)
+            assertFalse(fallbackTarget.pending)
         }
     }
 
@@ -505,7 +596,7 @@ class PlaybackGainResolverTest {
                 PlaybackGainResolver(app).load(track.id, albumMode = true)
                     as PlaybackGainLookup.Ready
             assertEquals(GainSource.MEASURED, lookup.target.source)
-            assertEquals(4f, lookup.target.gainDb!!, 0.001f)
+            assertEquals(2f, lookup.target.gainDb!!, 0.001f)
             assertFalse(lookup.pending)
         }
     }
@@ -531,27 +622,41 @@ class PlaybackGainResolverTest {
     }
 
     @Test
-    fun albumRecordChangeInvalidatesTheMemoizedTarget() {
+    fun measuredAlbumRecordChangesDoNotAffectTrackLevelGain() {
         withApp { app, _ ->
             app.changeLoudnessMode(LoudnessMode.MEASURED)
-            val track = track("album-cache", path = "")
+            val track = track("album-cache", path = "", fileKey = "album-cache")
             app.library.state.value =
                 LibraryState(
                     tracks = listOf(track),
                     albums = listOf(album("album-e", track.id)),
                 )
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:album-cache",
+                    fileKey = "album-cache",
+                    sourceSize = track.size,
+                    lufs = -20.0,
+                    truePeakDbtp = -10.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+            app.library.loudnessStore().linkTrack(track.id, "fk:album-cache")
             saveAlbum(app, "album-e", lufs = -20.0, truePeakDbtp = -10.0, analyzedAt = 1)
 
             val resolver = PlaybackGainResolver(app)
             val first =
                 resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
-            assertEquals(4f, first.target.gainDb!!, 0.001f)
+            assertEquals(GainSource.MEASURED, first.target.source)
+            assertEquals(2f, first.target.gainDb!!, 0.001f)
 
             saveAlbum(app, "album-e", lufs = -10.0, truePeakDbtp = -10.0, analyzedAt = 2)
 
             val second =
                 resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
-            assertEquals(-6f, second.target.gainDb!!, 0.001f)
+            assertEquals(GainSource.MEASURED, second.target.source)
+            assertEquals(2f, second.target.gainDb!!, 0.001f)
         }
     }
 
@@ -582,10 +687,12 @@ class PlaybackGainResolverTest {
             val resolver = PlaybackGainResolver(app)
             val albumTarget =
                 resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
-            assertEquals(-6f, albumTarget.target.gainDb!!, 0.001f)
+            assertEquals(GainSource.MEASURED, albumTarget.target.source)
+            assertEquals(2f, albumTarget.target.gainDb!!, 0.001f)
 
             val trackTarget = resolver.load(track.id) as PlaybackGainLookup.Ready
-            assertEquals(4f, trackTarget.target.gainDb!!, 0.001f)
+            assertEquals(GainSource.MEASURED, trackTarget.target.source)
+            assertEquals(2f, trackTarget.target.gainDb!!, 0.001f)
         }
     }
 
@@ -643,7 +750,7 @@ class PlaybackGainResolverTest {
     }
 
     @Test
-    fun replayGainModeIgnoresMeasuredAlbumButMeasuredModeUsesIt() {
+    fun replayGainAndMeasuredModesIgnoreMeasuredAlbumRecord() {
         withApp { app, _ ->
             app.changeLoudnessMode(LoudnessMode.REPLAYGAIN)
             val track = track("mode-album", path = "", fileKey = "mode-album")
@@ -663,9 +770,9 @@ class PlaybackGainResolverTest {
             app.changeLoudnessMode(LoudnessMode.MEASURED)
             val measured =
                 resolver.load(track.id, albumMode = true) as PlaybackGainLookup.Ready
-            assertEquals(GainSource.MEASURED, measured.target.source)
-            assertEquals(-6f, measured.target.gainDb!!, 0.001f)
-            assertFalse(measured.pending)
+            assertEquals(GainSource.FALLBACK, measured.target.source)
+            assertEquals(0f, measured.target.gainDb!!, 0.001f)
+            assertTrue(measured.pending)
         }
     }
 

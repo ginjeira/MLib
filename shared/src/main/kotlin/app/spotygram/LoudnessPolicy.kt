@@ -34,18 +34,27 @@ fun defaultLoudnessEnabled(
 ): Boolean = measuredSupported && !hasStoredMode && !hasLegacyChoice
 
 /**
- * Loudness policy settings. [albumMode] selects album ReplayGain tags when the queue is a
- * sequential album; measured data stays track-level.
+ * Loudness policy settings.
+ *
+ * Measured normalization is always per-track and independent, even in album queues:
+ * [albumMode] only selects legacy album ReplayGain tags in [LoudnessMode.REPLAYGAIN] and is
+ * ignored in [LoudnessMode.MEASURED]. Only the legacy ReplayGain mode may use album tags.
  *
  * [ceilingDbtp] is the true-peak ceiling. Non-finite values fall back to -1 dBTP.
  */
 data class LoudnessSettings(
     val mode: LoudnessMode = LoudnessMode.OFF,
-    val targetLufs: Float = -16f,
+    val targetLufs: Float = DEFAULT_LOUDNESS_TARGET_LUFS,
     val preampDb: Float = 0f,
     val albumMode: Boolean = false,
     val ceilingDbtp: Float = -1f,
 )
+
+/** Default integrated loudness target, in LUFS. */
+const val DEFAULT_LOUDNESS_TARGET_LUFS = -18f
+
+/** Supported integrated loudness targets, in LUFS. */
+val LOUDNESS_TARGET_OPTIONS = listOf(-14f, -16f, -18f, -20f, -23f)
 
 /**
  * Resolved gain decision.
@@ -113,9 +122,10 @@ fun measuredGainTarget(analysis: LoudnessAnalysis, settings: LoudnessSettings): 
 
 /**
  * ReplayGain fallback. Composes the existing [ReplayGainInfo.gainDb] and linear
- * [ReplayGainInfo.peak] with the preamp and true-peak ceiling policy. In album mode the
- * [ReplayGainInfo.albumGainDb]/[ReplayGainInfo.albumPeak] pair is used when present;
- * otherwise the track pair is used.
+ * [ReplayGainInfo.peak] with the preamp and true-peak ceiling policy. Only legacy
+ * [LoudnessMode.REPLAYGAIN] album mode may use the
+ * [ReplayGainInfo.albumGainDb]/[ReplayGainInfo.albumPeak] pair when present; otherwise the
+ * track pair is used. [LoudnessMode.MEASURED] always uses the per-track pair.
  *
  * A linear peak `p` maps to `20*log10(p)` dBTP. Missing or invalid peak data means
  * the result is not allowed to boost. Missing/invalid gain data is unresolved.
@@ -128,7 +138,7 @@ fun replayGainTarget(info: ReplayGainInfo?, settings: LoudnessSettings): GainTar
     }
     val albumGain = info.albumGainDb
     val selected =
-        if (settings.albumMode && albumGain != null) {
+        if (settings.albumMode && settings.mode == LoudnessMode.REPLAYGAIN && albumGain != null) {
             info.copy(gainDb = albumGain, peak = info.albumPeak)
         } else {
             info
@@ -172,8 +182,9 @@ fun fallbackGainTarget(settings: LoudnessSettings): GainTarget {
 }
 
 /**
- * Chooses a target for [settings.mode]. In measured mode the supplied analysis is
- * preferred; if it cannot be resolved, ReplayGain data is used as a fallback. If
+ * Chooses a target for [settings.mode]. In measured mode the supplied per-track analysis is
+ * preferred; if it cannot be resolved, per-track ReplayGain data is used as a fallback.
+ * Measured mode never uses album data even when [LoudnessSettings.albumMode] is set. If
  * neither is usable the result stays unresolved.
  */
 fun resolveGainTarget(

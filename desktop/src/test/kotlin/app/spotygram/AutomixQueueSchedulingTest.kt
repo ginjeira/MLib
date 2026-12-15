@@ -916,6 +916,7 @@ class AutomixQueueSchedulingTest {
                 playlists = listOf(mixPlaylist(id = 1L, mixEnabled = true)),
             )
         app.changeCrossfadeSeconds(4)
+        app.changeMoodContinuationMode(MoodContinuationMode.OFF)
         val player = TrueMixTestPlayer().apply { durationMs = 20_000L }
         val queue = PlaybackQueue(app, player)
         try {

@@ -212,11 +212,12 @@ dispositivo.
 
 `SettingsSheet.kt`, secção **“Qualidade de reprodução”**: além da linha do equalizador,
 tem um seletor de **modo de normalização** (Desligado / Tags ReplayGain / Loudness medida), as
-linhas **Alvo de loudness** (-16 LUFS por omissão; -14/-16/-18/-23) e **Teto de true peak**
+linhas **Alvo de loudness** (-18 LUFS por omissão; -14/-16/-18/-20/-23) e **Teto de true peak**
 (-1 dBTP por omissão; -1/-2/-3/-4/-6) no modo medido, uma linha **Pré-amplificação** que abre
 um diálogo numérico de `-12` a `+12 dB` (passos de `0.5 dB`) e, no Android, a tarefa
 **Análise de loudness**. O valor da pré-amplificação é validado antes de gravar. As strings
-EN/PT têm as mesmas chaves e placeholders. A linha do equalizador mantém-se.
+EN/PT têm as mesmas chaves e placeholders. A linha do equalizador mantém-se. (Atualizado na
+0.1.98: o alvo por omissão passou de -16 para -18 LUFS e foi acrescentada a opção -20.)
 
 ### 3.7 Chaves de definições
 
@@ -225,7 +226,7 @@ EN/PT têm as mesmas chaves e placeholders. A linha do equalizador mantém-se.
 | `normalize_volume` | boolean | local | Omissão `false`; fora de `LibrarySync.settings`. |
 | `normalize_preamp_db` | float | local | Omissão `0`; limitado a `-12..+12`; fora de `LibrarySync.settings`. |
 | `loudness_mode` | string | local | `OFF` (omissão), `REPLAYGAIN` ou `MEASURED`; fora de `LibrarySync.settings`. |
-| `loudness_target_lufs` | float | local | Omissão `-16`; opções -14/-16/-18/-23. |
+| `loudness_target_lufs` | float | local | Omissão `-18` (0.1.98); opções -14/-16/-18/-20/-23. |
 | `loudness_ceiling_dbtp` | float | local | Omissão `-1`; opções -1/-2/-3/-4/-6. |
 
 ### 3.8 Normalização de loudness medida (P1, Android, 0.1.60)
@@ -247,6 +248,12 @@ O modo **Loudness medida** acrescenta uma análise real por faixa a partir dos f
   true-peak sample-accurate), Android-only (desktop usa ReplayGain), ficheiros locais/cache
   TDLib completa e validação em dispositivo pendente. Detalhe em
   [`LOUDNESS-NORMALIZATION.md`](LOUDNESS-NORMALIZATION.md).
+- **Nota 0.1.98 (em preparação):** o modo `MEASURED` é sempre por faixa e independente (ignora
+  LUFS/peak de álbum e tags ReplayGain de álbum; apenas `REPLAYGAIN` legado usa tags de álbum);
+  o alvo por omissão é **-18 LUFS** (opções -14/-16/-18/-20/-23); o `PlaybackQueue` faz
+  pré-carregamento de loudness (atual+5), envelopes (2 seguintes) e Mix (atual+3) com retry
+  limitado de envelope e sem alterar o schema 23. A normalização por faixa não elimina grandes
+  diferenças dinâmicas sem compressão/limitação.
 
 ---
 

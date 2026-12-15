@@ -27,7 +27,26 @@ class LoudnessPolicyTest {
     @Test
     fun measuredGainCanBeNegative() {
         val target = measuredGainTarget(-10.0, -3.0, settings)
-        assertEquals(-6f, target.gainDb!!, 0.001f)
+        assertEquals(-8f, target.gainDb!!, 0.001f)
+    }
+
+    @Test
+    fun defaultTargetIsMinus18AndMinus20IsAllowed() {
+        assertEquals(-18f, DEFAULT_LOUDNESS_TARGET_LUFS)
+        assertEquals(-18f, LoudnessSettings().targetLufs)
+        assertEquals(listOf(-14f, -16f, -18f, -20f, -23f), LOUDNESS_TARGET_OPTIONS)
+        for (target in LOUDNESS_TARGET_OPTIONS) {
+            assertEquals(target, loudnessTargetFrom(target))
+        }
+        assertEquals(-18f, loudnessTargetFrom(-15f))
+    }
+
+    @Test
+    fun defaultTargetProducesExpectedMeasuredGain() {
+        val target = measuredGainTarget(-24.0, -6.0, settings)
+        assertEquals(5f, target.gainDb!!, 0.001f)
+        val cut = measuredGainTarget(-10.0, -1.0, settings)
+        assertEquals(-8f, cut.gainDb!!, 0.001f)
     }
 
     @Test
@@ -39,7 +58,7 @@ class LoudnessPolicyTest {
             measuredGainTarget(-20.0, Double.NEGATIVE_INFINITY, settings).gainDb!!,
             0.001f,
         )
-        assertEquals(-6f, measuredGainTarget(-10.0, null, settings).gainDb!!, 0.001f)
+        assertEquals(-8f, measuredGainTarget(-10.0, null, settings).gainDb!!, 0.001f)
     }
 
     @Test
@@ -173,13 +192,32 @@ class LoudnessPolicyTest {
     }
 
     @Test
-    fun albumModeUsesAlbumTagsWhenPresent() {
+    fun replayGainAlbumModeUsesAlbumTagsWhenPresent() {
         val info = ReplayGainInfo(-7f, 0.9f, albumGainDb = -3f, albumPeak = 0.5f)
-        for (mode in listOf(LoudnessMode.REPLAYGAIN, LoudnessMode.MEASURED)) {
-            val target = resolveGainTarget(null, info, settings.copy(mode = mode, albumMode = true))
-            assertEquals(GainSource.REPLAYGAIN, target.source)
-            assertEquals(-3f, target.gainDb!!, 0.001f)
-        }
+        val target =
+            resolveGainTarget(
+                null,
+                info,
+                settings.copy(mode = LoudnessMode.REPLAYGAIN, albumMode = true),
+            )
+        assertEquals(GainSource.REPLAYGAIN, target.source)
+        assertEquals(-3f, target.gainDb!!, 0.001f)
+
+        val peakLimited =
+            resolveGainTarget(
+                null,
+                ReplayGainInfo(-7f, 0.1f, albumGainDb = 3f, albumPeak = 0.9f),
+                settings.copy(mode = LoudnessMode.REPLAYGAIN, albumMode = true),
+            )
+        assertEquals(-0.0849f, peakLimited.gainDb!!, 0.01f)
+    }
+
+    @Test
+    fun measuredAlbumModeIgnoresAlbumTags() {
+        val info = ReplayGainInfo(-7f, 0.9f, albumGainDb = -3f, albumPeak = 0.5f)
+        val target = resolveGainTarget(null, info, settings.copy(albumMode = true))
+        assertEquals(GainSource.REPLAYGAIN, target.source)
+        assertEquals(-7f, target.gainDb!!, 0.001f)
 
         val peakLimited =
             resolveGainTarget(
@@ -187,7 +225,7 @@ class LoudnessPolicyTest {
                 ReplayGainInfo(-7f, 0.1f, albumGainDb = 3f, albumPeak = 0.9f),
                 settings.copy(albumMode = true),
             )
-        assertEquals(-0.0849f, peakLimited.gainDb!!, 0.01f)
+        assertEquals(-7f, peakLimited.gainDb!!, 0.001f)
     }
 
     @Test

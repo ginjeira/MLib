@@ -1730,7 +1730,7 @@ fun SettingsSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    listOf(-14f, -16f, -18f, -23f).forEach { target ->
+                    LOUDNESS_TARGET_OPTIONS.forEach { target ->
                         val selected = target == loudnessTargetLufs
                         TextButton(
                             onClick = {
