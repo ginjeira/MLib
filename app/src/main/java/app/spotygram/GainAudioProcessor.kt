@@ -153,7 +153,7 @@ class GainAudioProcessor(
         return AudioFormat(sampleRate, channels, C.ENCODING_PCM_16BIT)
     }
 
-    override fun isActive(): Boolean = activeFormat
+    override fun isActive(): Boolean = super.isActive() && activeFormat
 
     protected override fun onFlush() {
         pendingSize = 0
@@ -214,7 +214,8 @@ class GainAudioProcessor(
     }
 
     /** Ended only after the EOS drain has emitted its final output buffer. */
-    override fun isEnded(): Boolean = eosReceived && eosDrained && !hasPendingOutput()
+    override fun isEnded(): Boolean =
+        super.isEnded() && eosReceived && eosDrained && !hasPendingOutput()
 
     override fun queueInput(input: ByteBuffer) {
         if (!activeFormat) {
