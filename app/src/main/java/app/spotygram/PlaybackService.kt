@@ -2304,13 +2304,15 @@ class PlaybackService : MediaLibraryService() {
         playlistId: Long?,
     ): androidx.media3.common.MediaItem.Builder {
         val normalized = AutoPlaybackProvenance.normalizePlaylistId(playlistId) ?: return builder
-        return builder.setExtras(
-            Bundle().apply { putLong(EXTRA_SOURCE_PLAYLIST_ID, normalized) }
-        )
+        val requestMetadata =
+            androidx.media3.common.MediaItem.RequestMetadata.Builder()
+                .setExtras(Bundle().apply { putLong(EXTRA_SOURCE_PLAYLIST_ID, normalized) })
+                .build()
+        return builder.setRequestMetadata(requestMetadata)
     }
 
     private fun androidx.media3.common.MediaItem.sourcePlaylistIdExtra(): Long? {
-        val bundle = extras ?: return null
+        val bundle = requestMetadata.extras
         if (!bundle.containsKey(EXTRA_SOURCE_PLAYLIST_ID)) return null
         return AutoPlaybackProvenance.normalizePlaylistId(
             bundle.getLong(EXTRA_SOURCE_PLAYLIST_ID, 0L)

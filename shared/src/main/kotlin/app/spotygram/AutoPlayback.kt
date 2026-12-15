@@ -1,6 +1,6 @@
 package app.spotygram
 
-/** MediaItem extras key carrying the playlist that owns a browsed Android Auto track. */
+/** MediaItem request metadata extras key carrying the playlist that owns a browsed Android Auto track. */
 const val EXTRA_SOURCE_PLAYLIST_ID = "app.spotygram.SOURCE_PLAYLIST_ID"
 
 /** Minimal media item shape used by the pure Android Auto start/provenance helpers. */
