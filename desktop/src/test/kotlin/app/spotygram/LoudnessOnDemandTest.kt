@@ -6,6 +6,7 @@ import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -223,7 +224,7 @@ class LoudnessOnDemandTest {
     }
 
     @Test
-    fun currentTerminalRecordIsLinkedWithoutAnalyzing() {
+    fun currentUnsupportedRecordIsTerminalAndLinkedWithoutAnalyzing() {
         val calls = AtomicInteger()
         withApp(
             analyzer = {
@@ -236,31 +237,61 @@ class LoudnessOnDemandTest {
             val track = track(fileId = 7, fileKey = "terminal-key")
             app.library.state.value = LibraryState(tracks = listOf(track))
             app.telegram.files[7] = state(7, cached, complete = true)
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:terminal-key",
+                    fileKey = "terminal-key",
+                    sourceSize = cached.length(),
+                    sourceMtime = cached.lastModified(),
+                    status = LoudnessStatus.UNSUPPORTED,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
 
-            for (status in listOf(LoudnessStatus.UNSUPPORTED, LoudnessStatus.ERROR)) {
-                app.library.saveLoudness(
-                    LoudnessTrackRecord(
-                        contentKey = "fk:terminal-key",
-                        fileKey = "terminal-key",
-                        sourceSize = cached.length(),
-                        sourceMtime = cached.lastModified(),
-                        status = status,
-                        analysisVersion = LOUDNESS_ANALYSIS_VERSION,
-                    ),
-                )
+            assertFalse(app.ensureTrackLoudness(track.id))
 
-                assertFalse(app.ensureTrackLoudness(track.id))
+            assertEquals(0, calls.get())
+            assertEquals(
+                "fk:terminal-key",
+                app.library.loudnessStore().contentKeyForTrack(track.id),
+            )
+            assertEquals(
+                LoudnessStatus.UNSUPPORTED,
+                app.library.loudnessStore().track("fk:terminal-key")!!.status,
+            )
+        }
+    }
 
-                assertEquals(0, calls.get())
-                assertEquals(
-                    "fk:terminal-key",
-                    app.library.loudnessStore().contentKeyForTrack(track.id),
-                )
-                assertEquals(
-                    status,
-                    app.library.loudnessStore().track("fk:terminal-key")!!.status,
-                )
+    @Test
+    fun currentErrorRecordIsRetriedThenUpgradesToReady() {
+        val calls = AtomicInteger()
+        withApp(
+            analyzer = {
+                calls.incrementAndGet()
+                analysis()
             }
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val cached = File(root, "terminal-error.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val track = track(fileId = 7, fileKey = "terminal-error-key")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, cached, complete = true)
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:terminal-error-key",
+                    fileKey = "terminal-error-key",
+                    sourceSize = cached.length(),
+                    sourceMtime = cached.lastModified(),
+                    status = LoudnessStatus.ERROR,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION,
+                ),
+            )
+
+            assertTrue(app.ensureTrackLoudness(track.id))
+            assertEquals(1, calls.get())
+            val record = app.library.loudnessStore().track("fk:terminal-error-key")!!
+            assertEquals(LoudnessStatus.READY, record.status)
+            assertEquals(-20.0, record.lufs!!, 0.001)
         }
     }
 
@@ -666,6 +697,248 @@ class LoudnessOnDemandTest {
         }
     }
 
+    @Test
+    fun streamingMissingFileRetriesUntilCompleteFileAppears() {
+        val calls = AtomicInteger()
+        withApp(
+            analyzer = {
+                calls.incrementAndGet()
+                analysis()
+            }
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val growing = File(root, "partial-stream.mp3").apply { writeBytes(byteArrayOf(1)) }
+            val track = track(fileId = 7, fileKey = "partial-stream-key")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, growing, complete = false)
+
+            app.requestTrackLoudness(track.id)
+            delay(30)
+            assertEquals(0, calls.get())
+            assertNull(app.library.loudnessStore().track("fk:partial-stream-key"))
+
+            val complete = File(root, "complete-stream.mp3").apply {
+                writeBytes(byteArrayOf(1, 2, 3, 4))
+            }
+            app.telegram.files[7] = state(7, complete, complete = true)
+
+            awaitReady(app.library.loudnessStore(), "fk:partial-stream-key")
+            assertEquals(1, calls.get())
+        }
+    }
+
+    @Test
+    fun streamingMissingFileRetriesDoNotTightLoop() {
+        val calls = AtomicInteger()
+        withApp(
+            analyzer = {
+                calls.incrementAndGet()
+                analysis()
+            }
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val growing = File(root, "still-partial.mp3").apply { writeBytes(byteArrayOf(1)) }
+            val track = track(fileId = 7, fileKey = "still-partial-key")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, growing, complete = false)
+
+            app.requestTrackLoudness(track.id)
+            delay(250)
+            assertEquals(0, calls.get())
+            assertNull(app.library.loudnessStore().track("fk:still-partial-key"))
+        }
+    }
+
+    @Test
+    fun handleFileCompleteBindsPathDespiteCatalogSizeMismatchAndAnalyzes() {
+        val calls = AtomicInteger()
+        withApp(
+            analyzer = {
+                calls.incrementAndGet()
+                analysis()
+            }
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val completed = File(root, "completed-download.mp3").apply {
+                writeBytes(byteArrayOf(1, 2, 3, 4))
+            }
+            val track = track(fileId = 7, fileKey = "complete-key").copy(size = 999)
+            app.library.upsert(listOf(track))
+            app.library.reload()
+            app.telegram.files[7] = state(7, completed, complete = true)
+
+            app.handleFileComplete(7, completed.path)
+
+            awaitReady(app.library.loudnessStore(), "fk:complete-key")
+            assertEquals(1, calls.get())
+            val stored = app.library.state.value.byId[track.id]!!
+            assertEquals(completed.path, stored.path)
+            assertEquals(
+                LoudnessStatus.READY,
+                app.library.loudnessStore().track("fk:complete-key")!!.status,
+            )
+        }
+    }
+
+    @Test
+    fun handleFileCompleteRequestsLoudnessEvenWhenRowWasAlreadyBound() {
+        val calls = AtomicInteger()
+        withApp(
+            analyzer = {
+                calls.incrementAndGet()
+                analysis()
+            }
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val completed = File(root, "already-bound.mp3").apply {
+                writeBytes(byteArrayOf(5, 6, 7))
+            }
+            val track =
+                track(fileId = 7, fileKey = "already-bound-key").copy(
+                    path = completed.path,
+                    size = completed.length(),
+                )
+            app.library.upsert(listOf(track))
+            app.library.reload()
+            app.telegram.files[7] = state(7, completed, complete = true)
+
+            app.handleFileComplete(7, completed.path)
+
+            awaitReady(app.library.loudnessStore(), "fk:already-bound-key")
+            assertEquals(1, calls.get())
+        }
+    }
+
+    @Test
+    fun retryableOutcomeIsStoredThenRetriedToReady() {
+        val calls = AtomicInteger()
+        withApp(
+            analyzer = { error("legacy analyzer must not run when outcome is overridden") },
+            outcomeAnalyzer = {
+                val call = calls.incrementAndGet()
+                if (call == 1) {
+                    LoudnessAnalyzeOutcome.Retryable("transient codec error")
+                } else {
+                    LoudnessAnalyzeOutcome.Success(analysis())
+                }
+            },
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val cached = File(root, "retryable.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val track = track(fileId = 7, fileKey = "retryable-key")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, cached, complete = true)
+
+            app.requestTrackLoudness(track.id)
+            awaitReady(app.library.loudnessStore(), "fk:retryable-key")
+            assertEquals(2, calls.get())
+            val record = app.library.loudnessStore().track("fk:retryable-key")!!
+            assertEquals(LoudnessStatus.READY, record.status)
+            assertEquals(-20.0, record.lufs!!, 0.001)
+        }
+    }
+
+    @Test
+    fun retryableOutcomeRetriesAreBounded() {
+        val calls = AtomicInteger()
+        withApp(
+            analyzer = { error("legacy analyzer must not run") },
+            outcomeAnalyzer = {
+                calls.incrementAndGet()
+                LoudnessAnalyzeOutcome.Retryable("persistent codec error")
+            },
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val cached = File(root, "retryable-bounded.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val track = track(fileId = 7, fileKey = "retryable-bounded-key")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, cached, complete = true)
+
+            app.requestTrackLoudness(track.id)
+            withTimeout(5_000) {
+                while (calls.get() < 3) delay(10)
+            }
+            delay(300)
+            assertEquals(3, calls.get())
+            val record = app.library.loudnessStore().track("fk:retryable-bounded-key")!!
+            assertEquals(LoudnessStatus.ERROR, record.status)
+            assertEquals("persistent codec error", record.error)
+            assertFalse(app.ensureTrackLoudness(track.id))
+            assertEquals(3, calls.get())
+        }
+    }
+
+    @Test
+    fun unsupportedOutcomeIsTerminalAndNotRetried() {
+        val calls = AtomicInteger()
+        withApp(
+            analyzer = { error("legacy analyzer must not run") },
+            outcomeAnalyzer = {
+                calls.incrementAndGet()
+                LoudnessAnalyzeOutcome.Unsupported("audio/made-up")
+            },
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val cached = File(root, "unsupported.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val track = track(fileId = 7, fileKey = "unsupported-key")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, cached, complete = true)
+
+            app.requestTrackLoudness(track.id)
+            withTimeout(5_000) {
+                while (app.library.loudnessStore().track("fk:unsupported-key")?.status !=
+                    LoudnessStatus.UNSUPPORTED
+                ) {
+                    delay(10)
+                }
+            }
+            delay(250)
+            assertEquals(1, calls.get())
+            assertFalse(app.ensureTrackLoudness(track.id))
+            assertEquals(1, calls.get())
+            assertEquals(
+                "audio/made-up",
+                app.library.loudnessStore().track("fk:unsupported-key")!!.error,
+            )
+        }
+    }
+
+    @Test
+    fun oldAnalysisVersionReadyRecordIsReanalyzed() {
+        val calls = AtomicInteger()
+        withApp(
+            analyzer = {
+                calls.incrementAndGet()
+                analysis()
+            }
+        ) { app, root ->
+            app.changeLoudnessMode(LoudnessMode.MEASURED)
+            val cached = File(root, "old-version.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val track = track(fileId = 7, fileKey = "old-version-key")
+            app.library.state.value = LibraryState(tracks = listOf(track))
+            app.telegram.files[7] = state(7, cached, complete = true)
+            app.library.saveLoudness(
+                LoudnessTrackRecord(
+                    contentKey = "fk:old-version-key",
+                    fileKey = "old-version-key",
+                    sourceSize = cached.length(),
+                    sourceMtime = cached.lastModified(),
+                    lufs = -12.0,
+                    truePeakDbtp = -1.0,
+                    status = LoudnessStatus.READY,
+                    analysisVersion = LOUDNESS_ANALYSIS_VERSION - 1,
+                ),
+            )
+
+            assertTrue(app.ensureTrackLoudness(track.id))
+            assertEquals(1, calls.get())
+            val record = app.library.loudnessStore().track("fk:old-version-key")!!
+            assertEquals(LOUDNESS_ANALYSIS_VERSION, record.analysisVersion)
+            assertEquals(LOUDNESS_ANALYSIS_VERSION, 2)
+            assertEquals(-20.0, record.lufs!!, 0.001)
+        }
+    }
+
     private suspend fun awaitReady(store: LoudnessStore, key: String) {
         withTimeout(5_000) {
             while (store.track(key)?.status != LoudnessStatus.READY) delay(10)
@@ -737,12 +1010,13 @@ class LoudnessOnDemandTest {
     private fun withApp(
         supported: Boolean = true,
         analyzer: (File) -> LoudnessAnalysis?,
+        outcomeAnalyzer: ((File) -> LoudnessAnalyzeOutcome)? = null,
         envelopeAnalyzer: ((File) -> TrackEnvelopeSummary?)? = null,
         block: suspend (SpotygramApp, File) -> Unit,
     ) = runBlocking {
         val root = Files.createTempDirectory("mlib-loudness-ondemand").toFile()
         val platform =
-            OnDemandLoudnessPlatform(root, supported, analyzer, envelopeAnalyzer)
+            OnDemandLoudnessPlatform(root, supported, analyzer, envelopeAnalyzer, outcomeAnalyzer)
         AppText.initialize(platform)
         val app = SpotygramApp(platform)
         app.library = Library(platform)
@@ -750,6 +1024,7 @@ class LoudnessOnDemandTest {
         try {
             block(app, root)
         } finally {
+            app.scope.cancel()
             app.library.close()
             root.deleteRecursively()
         }
@@ -761,6 +1036,7 @@ private class OnDemandLoudnessPlatform(
     override val supportsLoudnessAnalysis: Boolean,
     private val analyzer: (File) -> LoudnessAnalysis?,
     private val envelopeAnalyzer: ((File) -> TrackEnvelopeSummary?)? = null,
+    private val outcomeAnalyzer: ((File) -> LoudnessAnalyzeOutcome)? = null,
 ) : Platform {
     override val cacheDir = File(filesDir, "cache").apply { mkdirs() }
     override val fullOptics = true
@@ -809,6 +1085,9 @@ private class OnDemandLoudnessPlatform(
     override fun observeNetwork(onType: (String) -> Unit) = AutoCloseable {}
     override fun metadata(path: String, name: String) = AudioMetadata(0)
     override fun analyzeLoudness(file: File): LoudnessAnalysis? = analyzer(file)
+    override fun analyzeLoudnessOutcome(file: File): LoudnessAnalyzeOutcome =
+        outcomeAnalyzer?.invoke(file)
+            ?: super.analyzeLoudnessOutcome(file)
     override val supportsCrossfadeEnvelopeAnalysis: Boolean =
         envelopeAnalyzer != null
     override fun analyzeCrossfadeEnvelope(file: File): TrackEnvelopeSummary? =

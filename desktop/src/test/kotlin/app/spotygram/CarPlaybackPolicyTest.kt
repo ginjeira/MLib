@@ -222,6 +222,17 @@ class CarPlaybackPolicyTest {
         assertEquals(PlaybackOrder.ORDERED to Player.REPEAT_MODE_OFF, autoCollectionStartMode())
     }
 
+    @Test
+    fun autoMusicStartModeIsTransientOrderedRepeatOffForAllAaStarts() {
+        val mode = autoMusicStartMode()
+        assertEquals(PlaybackOrder.ORDERED, mode.order)
+        assertEquals(Player.REPEAT_MODE_OFF, mode.repeat)
+        assertFalse(mode.shuffle)
+        assertFalse(mode.random)
+        assertEquals(autoCollectionStartMode(), mode.order to mode.repeat)
+        assertEquals(recommendationStartMode(), mode)
+    }
+
     private fun station(uuid: String, url: String = "https://stream.example/$uuid") =
         RadioStation(
             uuid = uuid,

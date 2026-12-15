@@ -34,9 +34,11 @@ class CrossfadePlayer(
     private val engineA: ExoPlayer,
     private val engineB: ExoPlayer,
     private val text: CrossfadeText,
+    gainProcessorA: GainAudioProcessor = GainAudioProcessor(),
+    gainProcessorB: GainAudioProcessor = GainAudioProcessor(),
 ) : ForwardingSimpleBasePlayer(engineA) {
-    private val effectsA = AudioEffects(engineA, "A")
-    private val effectsB = AudioEffects(engineB, "B")
+    private val effectsA = AudioEffects(engineA, "A", gainProcessorA)
+    private val effectsB = AudioEffects(engineB, "B", gainProcessorB)
     private val handler = Handler(engineA.applicationLooper)
     private val machine = TrueCrossfadeMachine()
 
@@ -83,8 +85,6 @@ class CrossfadePlayer(
         }
 
     init {
-        effectsA.onVolumeFactorChanged = { applyVolumes() }
-        effectsB.onVolumeFactorChanged = { applyVolumes() }
         engineA.addListener(engineAPlayWhenReadyListener)
         engineB.addListener(engineBPlayWhenReadyListener)
         applyEngineRepeat()
@@ -173,6 +173,11 @@ class CrossfadePlayer(
         effectsB.setNormalizationLimiter(config)
     }
 
+    fun setNormalizationBypass(bypass: Boolean) {
+        effectsA.setNormalizationBypass(bypass)
+        effectsB.setNormalizationBypass(bypass)
+    }
+
     /** Applies to the audible engine; the preloaded next track keeps its own gain. */
     fun setTrackReplayGain(gainDb: Float?, peak: Float?) {
         val engine = if (active === engineA) "A" else "B"
@@ -184,6 +189,7 @@ class CrossfadePlayer(
     }
 
     fun setNextTrackReplayGain(gainDb: Float?, peak: Float?) {
+        if (released || externalMode) return
         val engine = if (active === engineA) "B" else "A"
         if (gainDb == null && peak == null && transitionInProgress() && nextTargetGainDb != null) {
             Log.d(
@@ -240,13 +246,10 @@ class CrossfadePlayer(
 
     /** Applies the resolved final gain to the preloaded engine; never re-applied at handoff. */
     fun setNextTrackGain(gainDb: Float?) {
+        if (released || externalMode) return
         val engine = if (active === engineA) "B" else "A"
-        if (gainDb == null && transitionInProgress() && nextTargetGainDb != null) {
-            Log.d(
-                TAG,
-                "measured next clear ignored during transition engine=$engine " +
-                    "preserved=$nextTargetGainDb",
-            )
+        if (gainDb == null) {
+            clearNextTarget("measured")
             return
         }
         nextTargetGainDb = gainDb
@@ -924,6 +927,13 @@ class CrossfadePlayer(
 
     override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
+        if (repeatMode == logicalRepeatMode) {
+            // PlaybackQueue applies the desired mode on every window/mode change. Reassert
+            // the safe engine mapping without cancelling an adaptive crossfade or prepared
+            // Mix transition when the logical mode itself did not change.
+            applyEngineRepeat()
+            return Futures.immediateVoidFuture()
+        }
         logicalRepeatMode = repeatMode
         if (!externalMode && repeatMode == Player.REPEAT_MODE_ONE) {
             cancelCrossfade()
@@ -943,6 +953,11 @@ class CrossfadePlayer(
         shuffleModeEnabled: Boolean,
     ): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
+        if (shuffleModeEnabled == logicalShuffle) {
+            // The composite exposes logical shuffle only; its engines remain unshuffled so
+            // the queue-managed previous/current/next window can never be reordered.
+            return Futures.immediateVoidFuture()
+        }
         logicalShuffle = shuffleModeEnabled
         invalidateState()
         return Futures.immediateVoidFuture()
@@ -1190,7 +1205,17 @@ class CrossfadePlayer(
         val playlist = listOfNotNull(previous, item)
         val targetIndex = if (previous == null) 0 else 1
         val start = if (positionMs == C.TIME_UNSET) 0L else positionMs.coerceAtLeast(0L)
-        if (target.currentMediaItem?.mediaId != item.mediaId) clearEngineGain(target)
+        if (target.currentMediaItem?.mediaId != item.mediaId) {
+            if (target === active) {
+                clearActiveTarget("load")
+            } else {
+                clearNextTarget("load")
+                // The engine being loaded becomes active with a safe fallback target until
+                // the queue resolves and applies this item's real gain.
+                currentTargetGainDb = null
+                currentTargetPeak = null
+            }
+        }
         runCatching {
             target.setMediaItems(playlist, targetIndex, start)
             target.prepare()
@@ -1238,6 +1263,7 @@ class CrossfadePlayer(
     }
 
     private fun preloadNext() {
+        if (released || externalMode) return
         val next = logicalItems.getOrNull(currentIndex + 1)
         val target = other(active)
         val already =
@@ -1258,7 +1284,10 @@ class CrossfadePlayer(
             return
         }
         if (!already) {
-            clearEngineGain(target)
+            // Route the preloaded engine's old target through the guarded next-clear path so
+            // transition/mix targets are preserved and a fresh preload gets the safe fallback
+            // instead of a raw 0 dB engine. The queue can still overwrite it when resolved.
+            clearNextTarget("preload")
             runCatching {
                 target.setMediaItems(listOf(next), 0, 0)
                 target.prepare()
@@ -1295,6 +1324,7 @@ class CrossfadePlayer(
             transitionKind = CrossfadeTransitionKind.CROSSFADE
             logicalItems = mediaItems
             currentIndex = index
+            neutralizeEngineGain(active, bypass = true)
             if (startPositionMs != C.TIME_UNSET && abs(active.currentPosition - start) > 250) {
                 active.seekTo(start)
                 pendingDiscontinuity =
@@ -1318,7 +1348,7 @@ class CrossfadePlayer(
         lastTickLogProgress = -1
         transitionKind = CrossfadeTransitionKind.CROSSFADE
         clearMetadata(invalidate = false)
-        clearEngineGain(active)
+        neutralizeEngineGain(active, bypass = true)
         currentTargetGainDb = null
         currentTargetPeak = null
         nextTargetGainDb = null
@@ -1357,7 +1387,8 @@ class CrossfadePlayer(
             lastTickLogProgress = -1
             transitionKind = CrossfadeTransitionKind.CROSSFADE
             clearMetadata(invalidate = false)
-            clearEngineGain(active)
+            neutralizeEngineGain(active, bypass = false)
+            effectsOf(other(active)).setNormalizationBypass(false)
             currentTargetGainDb = null
             currentTargetPeak = null
             nextTargetGainDb = null
@@ -1412,6 +1443,8 @@ class CrossfadePlayer(
         }
         applyVolumes()
         externalMode = false
+        effectsA.setNormalizationBypass(false)
+        effectsB.setNormalizationBypass(false)
         invalidateState()
     }
 
@@ -1606,8 +1639,10 @@ class CrossfadePlayer(
     }
 
     private fun applyVolumes() {
-        val a = (userVolume * gainOf(engineA) * effectsA.volumeFactor).coerceIn(0f, 1f)
-        val b = (userVolume * gainOf(engineB) * effectsB.volumeFactor).coerceIn(0f, 1f)
+        // Normalization gain and limiting are owned by each engine's GainAudioProcessor.
+        // Engine volume is only the user volume times the crossfade envelope.
+        val a = (userVolume * gainOf(engineA)).coerceIn(0f, 1f)
+        val b = (userVolume * gainOf(engineB)).coerceIn(0f, 1f)
         runCatching { engineA.volume = a }
         runCatching { engineB.volume = b }
     }
@@ -1662,9 +1697,69 @@ class CrossfadePlayer(
         )
     }
 
-    private fun clearEngineGain(engine: ExoPlayer) {
-        if (engine === engineA) effectsA.setTrackGain(null)
-        else if (engine === engineB) effectsB.setTrackGain(null)
+    private fun effectsOf(engine: ExoPlayer): AudioEffects =
+        if (engine === engineA) effectsA else effectsB
+
+    /**
+     * Clears the inactive/preloaded engine's target to the conservative fallback through the
+     * same transition guard as next-target updates. During a crossfade/handoff/prepared mix the
+     * existing incoming target is preserved (CF-01); otherwise bookkeeping is cleared and the
+     * queue's resolved target can overwrite the fallback at any time.
+     */
+    private fun clearNextTarget(reason: String): Boolean {
+        if (released || externalMode) return false
+        val engine = other(active)
+        if (transitionInProgress() && nextTargetGainDb != null) {
+            Log.d(
+                TAG,
+                "$reason next clear ignored during transition engine=${labelOf(engine)} " +
+                    "preserved=$nextTargetGainDb",
+            )
+            return false
+        }
+        nextTargetGainDb = null
+        nextTargetPeak = null
+        effectsOf(engine).setTrackGain(null)
+        Log.d(TAG, "$reason next target cleared to fallback engine=${labelOf(engine)}")
+        applyVolumes()
+        return true
+    }
+
+    private fun clearActiveTarget(reason: String): Boolean {
+        if (released || externalMode) return false
+        if (transitionInProgress() && currentTargetGainDb != null) {
+            Log.d(
+                TAG,
+                "$reason current clear ignored during transition engine=${labelOf(active)} " +
+                    "preserved=$currentTargetGainDb",
+            )
+            return false
+        }
+        currentTargetGainDb = null
+        currentTargetPeak = null
+        effectsOf(active).setTrackGain(null)
+        Log.d(TAG, "$reason current target cleared to fallback engine=${labelOf(active)}")
+        applyVolumes()
+        return true
+    }
+
+    /**
+     * Explicit neutral (0 dB) reset for external live streams and stop paths. [bypass] also
+     * disables the limiter so radio/podcasts are unclamped and zero-latency while external;
+     * false restores the configured limiter for the next music playback. Gain bookkeeping is
+     * cleared but no conservative fallback attenuation is applied.
+     */
+    private fun neutralizeEngineGain(engine: ExoPlayer, bypass: Boolean) {
+        if (released) return
+        effectsOf(engine).setNormalizationBypass(bypass)
+        if (engine === active) {
+            currentTargetGainDb = null
+            currentTargetPeak = null
+        } else {
+            nextTargetGainDb = null
+            nextTargetPeak = null
+        }
+        Log.d(TAG, "engine=${labelOf(engine)} gain neutralized bypass=$bypass")
     }
 
     private fun other(engine: ExoPlayer): ExoPlayer = if (engine === engineA) engineB else engineA

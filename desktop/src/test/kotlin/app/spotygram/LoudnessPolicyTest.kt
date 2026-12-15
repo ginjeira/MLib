@@ -10,18 +10,20 @@ class LoudnessPolicyTest {
     private val settings = LoudnessSettings(mode = LoudnessMode.MEASURED)
 
     @Test
-    fun measuredGainUsesTargetPreampAndCeiling() {
+    fun measuredGainUsesTargetPreampAndLimiterHeadroom() {
+        assertEquals(LIMITER_HEADROOM_DB, 6f, 0f)
         val target = measuredGainTarget(-20.0, -2.0, settings)
-        assertEquals(1f, target.gainDb!!, 0.001f)
+        assertEquals(2f, target.gainDb!!, 0.001f)
         assertEquals(-1f, target.ceilingDb, 0.001f)
         assertEquals(GainSource.MEASURED, target.source)
         assertTrue(target.resolved)
 
         val withPreamp = measuredGainTarget(-20.0, -2.0, settings.copy(preampDb = 3f))
-        assertEquals(1f, withPreamp.gainDb!!, 0.001f)
+        assertEquals(5f, withPreamp.gainDb!!, 0.001f)
 
-        val ceilingLimited = measuredGainTarget(-20.0, -0.5, settings)
-        assertEquals(-0.5f, ceilingLimited.gainDb!!, 0.001f)
+        // Static peak cap is -1 - (-0.5) = -0.5 dB; limiter headroom allows up to +5.5 dB.
+        val ceilingLimited = measuredGainTarget(-29.0, -0.5, settings)
+        assertEquals(5.5f, ceilingLimited.gainDb!!, 0.001f)
     }
 
     @Test
@@ -44,9 +46,44 @@ class LoudnessPolicyTest {
     @Test
     fun defaultTargetProducesExpectedMeasuredGain() {
         val target = measuredGainTarget(-24.0, -6.0, settings)
-        assertEquals(5f, target.gainDb!!, 0.001f)
+        assertEquals(6f, target.gainDb!!, 0.001f)
         val cut = measuredGainTarget(-10.0, -1.0, settings)
         assertEquals(-8f, cut.gainDb!!, 0.001f)
+    }
+
+    @Test
+    fun limiterHeadroomAllowsUpToSixDbBeyondStaticCap() {
+        val staticCap = -1.0 - (-3.0)
+        // Quiet dynamic track: desired 6 dB, static cap 2 dB, effective cap 8 dB.
+        val quietDynamic = measuredGainTarget(-24.0, -3.0, settings)
+        assertEquals(6f, quietDynamic.gainDb!!, 0.001f)
+
+        // Exact boundary: desired 7 dB == static cap 1 dB + 6 dB headroom.
+        val boundary = measuredGainTarget(-25.0, -2.0, settings)
+        assertEquals(7f, boundary.gainDb!!, 0.001f)
+        val beyond = measuredGainTarget(-25.001, -2.0, settings)
+        assertEquals(7f, beyond.gainDb!!, 0.001f)
+
+        // Very quiet peak-limited track is capped at static cap + LIMITER_HEADROOM_DB.
+        val headroomLimited = measuredGainTarget(-30.0, -3.0, settings).gainDb!!
+        assertEquals(8f, headroomLimited, 0.001f)
+        assertEquals(LIMITER_HEADROOM_DB.toDouble(), headroomLimited - staticCap, 0.001)
+
+        // Loud tracks remain cut exactly as before and missing peak still never boosts.
+        assertEquals(-8f, measuredGainTarget(-10.0, -1.0, settings).gainDb!!, 0.001f)
+        assertEquals(0f, measuredGainTarget(-24.0, null, settings).gainDb!!, 0.001f)
+    }
+
+    @Test
+    fun replayGainLimiterHeadroomCapsAtSixDbBeyondStaticCap() {
+        val staticCap = -1.0 - 20.0 * kotlin.math.log10(0.9)
+        val limited =
+            replayGainTarget(ReplayGainInfo(20f, 0.9f), settings).gainDb!!.toDouble()
+        assertEquals(staticCap + 6.0, limited, 0.001)
+        assertEquals(LIMITER_HEADROOM_DB.toDouble(), limited - staticCap, 0.001)
+        val withinHeadroom = replayGainTarget(ReplayGainInfo(3f, 0.9f), settings)
+        assertEquals(3f, withinHeadroom.gainDb!!, 0.001f)
+        assertEquals(-7f, replayGainTarget(ReplayGainInfo(-7f, 0.9f), settings).gainDb!!, 0.001f)
     }
 
     @Test
@@ -91,8 +128,11 @@ class LoudnessPolicyTest {
         assertEquals(GainSource.REPLAYGAIN, target.source)
         assertTrue(target.resolved)
 
+        // Gain 3 dB is within static cap (-0.0849 dB) + 6 dB limiter headroom.
         val peakLimited = replayGainTarget(ReplayGainInfo(3f, 0.9f), settings)
-        assertEquals(-0.0849f, peakLimited.gainDb!!, 0.01f)
+        assertEquals(3f, peakLimited.gainDb!!, 0.001f)
+        val headroomLimited = replayGainTarget(ReplayGainInfo(10f, 0.9f), settings)
+        assertEquals(5.915f, headroomLimited.gainDb!!, 0.01f)
     }
 
     @Test
@@ -127,20 +167,84 @@ class LoudnessPolicyTest {
 
     @Test
     fun fallbackGainTargetIsResolvedAndNeverBoosts() {
+        assertEquals(-6f, DEFAULT_UNKNOWN_FALLBACK_DB, 0.001f)
+        val default = fallbackGainTarget(settings)
+        assertEquals(-6f, default.gainDb!!, 0.001f)
+        assertEquals(GainSource.FALLBACK, default.source)
+        assertEquals(-1f, default.ceilingDb, 0.001f)
+        assertTrue(default.resolved)
+
         val negative = fallbackGainTarget(settings.copy(preampDb = -4f))
-        assertEquals(-4f, negative.gainDb!!, 0.001f)
+        assertEquals(-10f, negative.gainDb!!, 0.001f)
         assertEquals(GainSource.FALLBACK, negative.source)
         assertEquals(-1f, negative.ceilingDb, 0.001f)
         assertTrue(negative.resolved)
 
         val positive = fallbackGainTarget(settings.copy(preampDb = 6f))
-        assertEquals(0f, positive.gainDb!!, 0.001f)
+        assertEquals(-6f, positive.gainDb!!, 0.001f)
         assertEquals(GainSource.FALLBACK, positive.source)
         assertTrue(positive.resolved)
 
         val nonFinite = fallbackGainTarget(settings.copy(preampDb = Float.NaN))
-        assertEquals(0f, nonFinite.gainDb!!, 0.001f)
+        assertEquals(-6f, nonFinite.gainDb!!, 0.001f)
         assertEquals(GainSource.FALLBACK, nonFinite.source)
+    }
+
+    @Test
+    fun measuredReplayGainFallbackAppliesTargetReferenceCorrection() {
+        val info = ReplayGainInfo(-7f, 0.5f)
+        val target14 = replayGainTarget(info, settings.copy(targetLufs = -14f))
+        assertEquals(-3f, target14.gainDb!!, 0.001f)
+        assertEquals(GainSource.REPLAYGAIN, target14.source)
+        assertTrue(target14.resolved)
+
+        val target20 = replayGainTarget(info, settings.copy(targetLufs = -20f))
+        assertEquals(-9f, target20.gainDb!!, 0.001f)
+
+        val target23 = replayGainTarget(info, settings.copy(targetLufs = -23f))
+        assertEquals(-12f, target23.gainDb!!, 0.001f)
+
+        val legacy = replayGainTarget(info, settings.copy(mode = LoudnessMode.REPLAYGAIN, targetLufs = -14f))
+        assertEquals(-7f, legacy.gainDb!!, 0.001f)
+    }
+
+    @Test
+    fun measuredReplayGainFallbackKeepsPeakClampAfterTargetCorrection() {
+        val info = ReplayGainInfo(0f, 0.9f)
+        val target = replayGainTarget(info, settings.copy(targetLufs = -14f))
+        assertEquals(4f, target.gainDb!!, 0.001f)
+        val capped =
+            replayGainTarget(ReplayGainInfo(10f, 0.9f), settings.copy(targetLufs = -14f))
+        assertEquals(5.915f, capped.gainDb!!, 0.01f)
+    }
+
+    @Test
+    fun albumOnlyReplayGainTagsAreIgnoredInMeasuredFallback() {
+        val albumOnly =
+            ReplayGainInfo(
+                gainDb = -4.5f,
+                peak = null,
+                albumGainDb = -4.5f,
+                albumPeak = 0.75f,
+                trackGainDb = null,
+            )
+        assertUnresolved(replayGainTarget(albumOnly, settings), GainSource.REPLAYGAIN)
+        assertUnresolved(
+            resolveGainTarget(null, albumOnly, settings.copy(albumMode = true)),
+            GainSource.MEASURED,
+        )
+        assertUnresolved(
+            replayGainTarget(albumOnly, settings.copy(mode = LoudnessMode.REPLAYGAIN)),
+            GainSource.REPLAYGAIN,
+        )
+        val legacyAlbum =
+            resolveGainTarget(
+                null,
+                albumOnly,
+                settings.copy(mode = LoudnessMode.REPLAYGAIN, albumMode = true),
+            )
+        assertTrue(legacyAlbum.resolved)
+        assertEquals(-4.5f, legacyAlbum.gainDb!!, 0.001f)
     }
 
     @Test
@@ -209,7 +313,7 @@ class LoudnessPolicyTest {
                 ReplayGainInfo(-7f, 0.1f, albumGainDb = 3f, albumPeak = 0.9f),
                 settings.copy(mode = LoudnessMode.REPLAYGAIN, albumMode = true),
             )
-        assertEquals(-0.0849f, peakLimited.gainDb!!, 0.01f)
+        assertEquals(3f, peakLimited.gainDb!!, 0.001f)
     }
 
     @Test
@@ -250,7 +354,7 @@ class LoudnessPolicyTest {
         val info = ReplayGainInfo(-7f, 0.9f, albumGainDb = -3f, albumPeak = 0.5f)
         val target = resolveGainTarget(analysis, info, settings.copy(albumMode = true))
         assertEquals(GainSource.MEASURED, target.source)
-        assertEquals(1f, target.gainDb!!, 0.001f)
+        assertEquals(2f, target.gainDb!!, 0.001f)
     }
 
     private fun assertUnresolved(target: GainTarget, source: GainSource) {

@@ -27,6 +27,20 @@ private const val CROSSFADE_ENVELOPE_RETRY_STEP_MS = 25L
 private const val CROSSFADE_ENVELOPE_RETRY_ATTEMPTS = 120
 private const val MIX_ANALYSIS_CACHE_LIMIT = 64
 private const val MIX_ANALYSIS_REVALIDATE_MS = 10 * 60 * 1000L
+private const val LOUDNESS_RETRY_BASE_DELAY_MS = 50L
+private const val LOUDNESS_RETRY_MAX_DELAY_MS = 2_000L
+private const val LOUDNESS_RETRY_MAX_ATTEMPTS = 16
+private const val LOUDNESS_RETRY_WINDOW_MS = 30_000L
+private const val LOUDNESS_ERROR_RETRY_MAX_ATTEMPTS = 3
+private const val LOUDNESS_ERROR_RETRY_COOLDOWN_MS = 60_000L
+
+private enum class LoudnessEnsureOutcome {
+    MEASURED,
+    UNSUPPORTED,
+    REUSED,
+    MISSING_FILE,
+    RETRYABLE,
+}
 
 data class LibraryRepairReport(
     val restored: Int = 0,
@@ -102,6 +116,16 @@ class SpotygramApp(val platform: Platform) {
     private var loudnessJobJob: Job? = null
     /** Tracks requested for on-demand analysis so concurrent triggers collapse into one run. */
     private val loudnessInFlight = ConcurrentHashMap.newKeySet<String>()
+    /** Tracks with a bounded missing-file/retryable backoff loop already scheduled. */
+    private val loudnessRetryScheduled = ConcurrentHashMap.newKeySet<String>()
+    /** Cancellable retry jobs keyed by "$trackId|envelopeFlag". */
+    private val loudnessRetryJobs = ConcurrentHashMap<String, Job>()
+    /** Bounded per-payload ERROR/retryable attempt counts (reset on version/file change/restart). */
+    private val loudnessErrorAttempts = ConcurrentHashMap<String, Int>()
+    /** Last ERROR attempt time per payload, used for the transient-failure cooldown. */
+    private val loudnessErrorLastAttempt = ConcurrentHashMap<String, Long>()
+    /** In-memory availability revision per track so prefetch keys react to analysis changes. */
+    private val loudnessAvailabilityRevisions = ConcurrentHashMap<String, Long>()
     /** Serializes on-demand measurements so the same payload is not analyzed twice concurrently. */
     private val loudnessAnalysis = Mutex()
     private data class CrossfadeEnvelopeValidation(
@@ -273,6 +297,8 @@ class SpotygramApp(val platform: Platform) {
     private var podcastProgressJob: Job? = null
     private var podcastProgressEpisodeId: String? = null
     private lateinit var libraryReady: Deferred<Unit>
+    private val libraryLoadedState = MutableStateFlow(false)
+    val libraryLoaded: StateFlow<Boolean> = libraryLoadedState.asStateFlow()
     private val artworkSlots = Semaphore(2)
     private val thumbnails = ConcurrentHashMap<String, Int>()
     private val resolvedFiles = ConcurrentHashMap<String, Int>()
@@ -416,10 +442,12 @@ class SpotygramApp(val platform: Platform) {
                 prefs.getInt("radio_buffer_seconds", DEFAULT_RADIO_BUFFER_SECONDS)
             )
         crossfadeState.value = CrossfadeUiState.IDLE
+        libraryLoadedState.value = false
         libraryReady = scope.async {
             try {
                 library.verifyFiles()
                 applyCloudPreferences(library.sync.preferences())
+                libraryLoadedState.value = true
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 startupError.value = tr(R.string.library_open_failed)
@@ -508,8 +536,19 @@ class SpotygramApp(val platform: Platform) {
         }
     }
 
+    /** True once the persisted library has been loaded, or when tests populated it directly. */
+    fun isLibraryReady(): Boolean {
+        if (!::library.isInitialized) return false
+        return libraryLoadedState.value || library.state.value != LibraryState()
+    }
+
+    internal fun markLibraryLoaded() {
+        libraryLoadedState.value = true
+    }
+
     suspend fun awaitLibrary() {
         libraryReady.await()
+        libraryLoadedState.value = true
     }
 
     suspend fun close() {
@@ -879,6 +918,7 @@ class SpotygramApp(val platform: Platform) {
         }
         prefs.edit().putString("loudness_mode", mode.name).apply()
         loudnessMode.value = mode
+        if (mode != LoudnessMode.MEASURED) cancelLoudnessRetries()
     }
 
     fun changeNormalizePreampDb(value: Float) {
@@ -892,6 +932,7 @@ class SpotygramApp(val platform: Platform) {
         prefs.edit().putString("loudness_mode", mode.name).putBoolean("normalize_volume", enabled).apply()
         loudnessMode.value = mode
         normalizeVolume.value = enabled
+        if (mode != LoudnessMode.MEASURED) cancelLoudnessRetries()
     }
 
     fun changeLoudnessTargetLufs(value: Float) {
@@ -911,14 +952,18 @@ class SpotygramApp(val platform: Platform) {
         loudnessCeilingDbtp.value = ceiling
     }
 
-    fun loudnessSettings(): LoudnessSettings =
-        LoudnessSettings(
-            mode = loudnessMode.value,
+    fun loudnessSettings(): LoudnessSettings {
+        val mode = loudnessMode.value
+        val ceiling = loudnessCeilingDbtp.value
+        return LoudnessSettings(
+            mode = mode,
             targetLufs = loudnessTargetLufs.value,
             preampDb = normalizePreampDb.value,
             albumMode = false,
-            ceilingDbtp = loudnessCeilingDbtp.value,
+            ceilingDbtp = ceiling,
+            limiterHeadroomDb = limiterHeadroomFor(mode, ceiling),
         )
+    }
 
     /**
      * Reads the car custom curve. Until the car profile is explicitly stored it mirrors the
@@ -1464,50 +1509,62 @@ class SpotygramApp(val platform: Platform) {
         if (artwork != null) {
             library.art(artwork, path)
             artworkChanges.trySend(Unit)
-        } else if (library.file(id, path)) {
-            listeningCache.signal()
-            withContext(Dispatchers.IO) {
-                val tracks =
-                    library.state.value.tracks.filter {
-                        it.fileId == id && it.document && it.duration == 0
-                    }
-                if (tracks.isNotEmpty()) {
-                    val metadata = platform.metadata(path)
-                    val updatedTracks = tracks.map {
-                        it.copy(
-                            duration = (metadata.duration / 1000).toInt(),
-                            title = metadata.title.takeIf { s -> s.isNotBlank() } ?: it.title,
-                            artist = metadata.artist.takeIf { s -> s.isNotBlank() } ?: it.artist,
-                        )
-                    }
-                    library.upsert(updatedTracks)
-                    if (metadata.album.isNotBlank()) {
-                        val albumArtist = metadata.artist.ifBlank { updatedTracks.first().artist }
-                        if (albumArtist.isNotBlank()) {
-                            library.createOrUpdateAlbum(
-                                title = metadata.album,
-                                artist = albumArtist,
-                                tracks = updatedTracks.map { it.id },
-                                year = metadata.year,
-                                coverUrl = updatedTracks.firstOrNull { it.art.isNotBlank() }?.art.orEmpty(),
-                                genre = metadata.genre,
-                                isAutoDetected = true,
+        } else {
+            val bound = library.file(id, path)
+            if (bound) {
+                listeningCache.signal()
+                withContext(Dispatchers.IO) {
+                    val tracks =
+                        library.state.value.tracks.filter {
+                            it.fileId == id && it.document && it.duration == 0
+                        }
+                    if (tracks.isNotEmpty()) {
+                        val metadata = platform.metadata(path)
+                        val updatedTracks = tracks.map {
+                            it.copy(
+                                duration = (metadata.duration / 1000).toInt(),
+                                title = metadata.title.takeIf { s -> s.isNotBlank() } ?: it.title,
+                                artist = metadata.artist.takeIf { s -> s.isNotBlank() } ?: it.artist,
                             )
                         }
+                        library.upsert(updatedTracks)
+                        if (metadata.album.isNotBlank()) {
+                            val albumArtist = metadata.artist.ifBlank { updatedTracks.first().artist }
+                            if (albumArtist.isNotBlank()) {
+                                library.createOrUpdateAlbum(
+                                    title = metadata.album,
+                                    artist = albumArtist,
+                                    tracks = updatedTracks.map { it.id },
+                                    year = metadata.year,
+                                    coverUrl = updatedTracks.firstOrNull { it.art.isNotBlank() }?.art.orEmpty(),
+                                    genre = metadata.genre,
+                                    isAutoDetected = true,
+                                )
+                            }
+                        }
                     }
+                    // The resolver must observe the completed download even when no metadata
+                    // update was needed.
+                    library.reload()
                 }
-                // The resolver must observe the completed download even when no metadata
-                // update was needed.
-                library.reload()
+                withContext(Dispatchers.Main.immediate) { playback?.onFileReady(id) }
             }
-            withContext(Dispatchers.Main.immediate) { playback?.onFileReady(id) }
             // Main stream->complete trigger: measure while the cache still holds the file.
-            library.state.value.tracks.filter { it.fileId == id }.forEach {
-                invalidateCrossfadeEnvelope(it.id)
-                requestTrackLoudness(it.id)
-                invalidateMixAnalysis(it.id)
-                if (playback?.isMixQueueActive() == true) {
-                    requestMixAnalysis(it.id)
+            // Always request even if the path was already bound or catalog size differed; a
+            // late completion event must still upgrade a pending streaming measurement.
+            val completedFile = File(path)
+            val usablePath =
+                path.isNotEmpty() && completedFile.isFile && completedFile.length() > 0L
+            if (usablePath) {
+                library.state.value.tracks.filter { it.fileId == id }.forEach {
+                    bumpLoudnessAvailability(it.id)
+                    invalidateCrossfadeEnvelope(it.id)
+                    cancelLoudnessRetry(it.id)
+                    requestTrackLoudness(it.id)
+                    invalidateMixAnalysis(it.id)
+                    if (playback?.isMixQueueActive() == true) {
+                        requestMixAnalysis(it.id)
+                    }
                 }
             }
         }
@@ -2717,6 +2774,7 @@ class SpotygramApp(val platform: Platform) {
         var analyzed = 0
         var failed = 0
         val analyzedTrackIds = ArrayList<String>()
+        val unsupportedTrackIds = ArrayList<String>()
         val analyzedAlbumIds = LinkedHashSet<String>()
         try {
             val (candidates, store) =
@@ -2779,6 +2837,10 @@ class SpotygramApp(val platform: Platform) {
                                 analyzedAlbumIds.add(it)
                             }
                         }
+                        LoudnessStatus.UNSUPPORTED -> {
+                            failed++
+                            unsupportedTrackIds.add(track.id)
+                        }
                         else -> failed++
                     }
                 }
@@ -2799,12 +2861,14 @@ class SpotygramApp(val platform: Platform) {
                     }
                 }
             }
-            // A bulk run that wrote new measurements (or changed an album) invalidates the
+            // A bulk run that wrote new measurements, terminal UNSUPPORTED records (so the
+            // resolver drops its pending fallback) or changed an album invalidates the
             // memoized target and refreshes the audible/next gain exactly once (the queue
             // defers while a crossfade is active).
-            if (analyzed > 0 || albumChanged) {
+            val changedTrackIds = analyzedTrackIds + unsupportedTrackIds
+            if (changedTrackIds.isNotEmpty() || albumChanged) {
                 val changedTrackId =
-                    analyzedTrackIds.singleOrNull().takeIf { it != null && !albumChanged }
+                    changedTrackIds.singleOrNull().takeIf { it != null && !albumChanged }
                 withContext(Dispatchers.Main.immediate) {
                     playback?.onGainDataChanged(changedTrackId)
                 }
@@ -2828,9 +2892,10 @@ class SpotygramApp(val platform: Platform) {
     }
 
     /**
-     * Measures [file] and persists the outcome for [base], mirroring the bulk job semantics:
-     * READY on success, UNSUPPORTED when the platform cannot decode and ERROR on a thrown
-     * failure. The caller must have written the PENDING row first.
+     * Measures [file] and persists the outcome for [base]. Success writes READY; a truly
+     * unsupported format writes UNSUPPORTED; a thrown failure or a retryable platform outcome
+     * writes ERROR and counts against the bounded retry gate for this payload fingerprint.
+     * The caller must have written the PENDING row first.
      */
     private suspend fun measureLoudness(
         store: LoudnessStore,
@@ -2838,54 +2903,84 @@ class SpotygramApp(val platform: Platform) {
         file: File,
         trackId: String? = null,
     ): LoudnessStatus {
-        var analysis: LoudnessAnalysis? = null
+        var outcome: LoudnessAnalyzeOutcome? = null
         var exception: Exception? = null
         try {
-            analysis = withContext(Dispatchers.IO) { platform.analyzeLoudness(file) }
+            outcome = withContext(Dispatchers.IO) { platform.analyzeLoudnessOutcome(file) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             exception = e
         }
         val failure = exception
-        val result = analysis
-        return when {
-            failure != null -> {
-                withContext(Dispatchers.IO) {
-                    store.upsertTrack(
-                        base.copy(
-                            status = LoudnessStatus.ERROR,
-                            error = shortLoudnessError(failure),
+        val result = outcome
+        val retryKey = loudnessRetryKey(base.contentKey, base.sourceSize, base.sourceMtime)
+        val status =
+            when {
+                failure != null -> {
+                    withContext(Dispatchers.IO) {
+                        store.upsertTrack(
+                            base.copy(
+                                status = LoudnessStatus.ERROR,
+                                error = shortLoudnessError(failure),
+                            )
                         )
-                    )
-                }
-                LoudnessStatus.ERROR
-            }
-            result != null -> {
-                withContext(Dispatchers.IO) {
-                    store.upsertTrack(
-                        base.copy(
-                            lufs = result.lufs.takeIf { it.isFinite() },
-                            truePeakDbtp = result.truePeakDbtp.takeIf { it.isFinite() },
-                            samplePeakDbfs = result.samplePeakDbfs.takeIf { it.isFinite() },
-                            analysisVersion = result.analysisVersion,
-                            analyzedAt = System.currentTimeMillis(),
-                            status = LoudnessStatus.READY,
-                        )
-                    )
-                    if (trackId != null && result.envelope != null) {
-                        saveCrossfadeEnvelope(trackId, base, result.envelope)
                     }
+                    LoudnessStatus.ERROR
                 }
-                LoudnessStatus.READY
-            }
-            else -> {
-                withContext(Dispatchers.IO) {
-                    store.upsertTrack(base.copy(status = LoudnessStatus.UNSUPPORTED))
+                result is LoudnessAnalyzeOutcome.Success -> {
+                    val analysis = result.analysis
+                    withContext(Dispatchers.IO) {
+                        store.upsertTrack(
+                            base.copy(
+                                lufs = analysis.lufs.takeIf { it.isFinite() },
+                                truePeakDbtp = analysis.truePeakDbtp.takeIf { it.isFinite() },
+                                samplePeakDbfs = analysis.samplePeakDbfs.takeIf { it.isFinite() },
+                                analysisVersion = analysis.analysisVersion,
+                                analyzedAt = System.currentTimeMillis(),
+                                status = LoudnessStatus.READY,
+                            )
+                        )
+                        if (trackId != null && analysis.envelope != null) {
+                            saveCrossfadeEnvelope(trackId, base, analysis.envelope)
+                        }
+                    }
+                    LoudnessStatus.READY
                 }
-                LoudnessStatus.UNSUPPORTED
+                result is LoudnessAnalyzeOutcome.Retryable -> {
+                    val reason = result.reason.take(200).ifBlank { "retryable analysis failure" }
+                    withContext(Dispatchers.IO) {
+                        store.upsertTrack(
+                            base.copy(status = LoudnessStatus.ERROR, error = reason)
+                        )
+                    }
+                    LoudnessStatus.ERROR
+                }
+                else -> {
+                    val reason =
+                        (result as? LoudnessAnalyzeOutcome.Unsupported)?.reason.orEmpty().take(200)
+                    withContext(Dispatchers.IO) {
+                        store.upsertTrack(
+                            base.copy(status = LoudnessStatus.UNSUPPORTED, error = reason)
+                        )
+                    }
+                    LoudnessStatus.UNSUPPORTED
+                }
             }
+        when (status) {
+            LoudnessStatus.READY,
+            LoudnessStatus.UNSUPPORTED -> {
+                loudnessErrorAttempts.remove(retryKey)
+                loudnessErrorLastAttempt.remove(retryKey)
+            }
+            LoudnessStatus.ERROR -> {
+                loudnessErrorAttempts.merge(retryKey, 1) { old, _ -> old + 1 }
+                loudnessErrorLastAttempt[retryKey] = System.currentTimeMillis()
+            }
+            LoudnessStatus.PENDING -> Unit
         }
+        if (trackId != null) bumpLoudnessAvailability(trackId)
+        return status
     }
 
     /**
@@ -2903,6 +2998,9 @@ class SpotygramApp(val platform: Platform) {
         scope.launch(Dispatchers.IO) {
             try {
                 ensureTrackLoudness(trackId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
             } finally {
                 loudnessInFlight.remove(trackId)
             }
@@ -2911,34 +3009,53 @@ class SpotygramApp(val platform: Platform) {
 
     /**
      * Measures one track from its complete local/TDLib file unless a current record already
-     * matches the source. Partial downloads are skipped.
+     * matches the source. Partial downloads are skipped, but a missing/partial source or a
+     * retryable failure schedules a bounded backoff retry so streaming tracks recover when
+     * their cache file completes. A current UNSUPPORTED record is terminal; a current ERROR
+     * record is retried up to [LOUDNESS_ERROR_RETRY_MAX_ATTEMPTS] per payload fingerprint
+     * before resolving as terminal fallback. Old [LOUDNESS_ANALYSIS_VERSION] records are
+     * always reanalyzed.
      *
-     * Returns true only when a new READY measurement was stored. A current READY record is
-     * linked (if needed) and reused without analysis, and a current UNSUPPORTED/ERROR record is
-     * terminal: it is kept until the payload key/size/mtime or [LOUDNESS_ANALYSIS_VERSION]
-     * changes, so neither case returns true or requests another measurement. A fresh
-     * measurement refreshes the album aggregate and asks playback to re-resolve the current and
-     * next gain; a READY reuse or link-only call never notifies.
+     * Returns true only when a new READY measurement was stored. A fresh measurement refreshes
+     * the album aggregate and asks playback to re-resolve the current and next gain; a READY
+     * reuse or link-only call never notifies.
      */
     suspend fun ensureTrackLoudness(
         trackId: String,
         requireEnvelope: Boolean = false,
-    ): Boolean {
-        if (!platform.supportsLoudnessAnalysis) return false
-        if (loudnessSettings().mode != LoudnessMode.MEASURED) return false
-        val track = track(trackId) ?: return false
-        val measured =
+    ): Boolean =
+        ensureTrackLoudnessResult(trackId, requireEnvelope, scheduleRetry = true) ==
+            LoudnessEnsureOutcome.MEASURED
+
+    private suspend fun ensureTrackLoudnessResult(
+        trackId: String,
+        requireEnvelope: Boolean,
+        scheduleRetry: Boolean,
+    ): LoudnessEnsureOutcome {
+        if (!platform.supportsLoudnessAnalysis) return LoudnessEnsureOutcome.REUSED
+        if (loudnessSettings().mode != LoudnessMode.MEASURED) return LoudnessEnsureOutcome.REUSED
+        val track = track(trackId) ?: return LoudnessEnsureOutcome.REUSED
+        val outcome =
             withContext(Dispatchers.IO) {
-                val file = loudnessSourceFile(track, telegram.files) ?: return@withContext false
+                val files =
+                    try {
+                        telegram.files
+                    } catch (_: Throwable) {
+                        emptyMap<Int, FileState>()
+                    }
+                val file = loudnessSourceFile(track, files) ?: return@withContext LoudnessEnsureOutcome.MISSING_FILE
                 val store = library.loudnessStore()
                 val envelopeStore =
                     runCatching { library.crossfadeEnvelopeStore }.getOrNull()
                 val fileKey = track.fileKey
                 val contentHash =
-                    if (fileKey.isEmpty()) sha256File(file) ?: return@withContext false else ""
+                    if (fileKey.isEmpty()) sha256File(file) ?: return@withContext LoudnessEnsureOutcome.RETRYABLE
+                    else ""
                 val contentKey = loudnessContentKey(fileKey, contentHash)
                 val size = file.length()
                 val mtime = file.lastModified()
+                if (size <= 0L) return@withContext LoudnessEnsureOutcome.MISSING_FILE
+                val retryKey = loudnessRetryKey(contentKey, size, mtime)
                 fun current(record: LoudnessTrackRecord?): Boolean =
                     record != null &&
                         record.analysisVersion == LOUDNESS_ANALYSIS_VERSION &&
@@ -2962,13 +3079,13 @@ class SpotygramApp(val platform: Platform) {
                         current(record) &&
                         when (record.status) {
                             LoudnessStatus.READY -> !requireEnvelope || envelopeFresh()
-                            LoudnessStatus.UNSUPPORTED,
-                            LoudnessStatus.ERROR -> true
+                            LoudnessStatus.UNSUPPORTED -> true
+                            LoudnessStatus.ERROR -> !loudnessRetryAllowed(retryKey)
                             LoudnessStatus.PENDING -> false
                         }
                 if (reusable(store.track(contentKey))) {
                     store.linkTrack(trackId, contentKey)
-                    return@withContext false
+                    return@withContext LoudnessEnsureOutcome.REUSED
                 }
                 loudnessAnalysis.withLock {
                     // Another request may have finished this payload while waiting for the
@@ -2976,7 +3093,7 @@ class SpotygramApp(val platform: Platform) {
                     // cover a stream, so it must not block this path.
                     if (reusable(store.track(contentKey))) {
                         store.linkTrack(trackId, contentKey)
-                        return@withLock false
+                        return@withLock LoudnessEnsureOutcome.REUSED
                     }
                     val base =
                         LoudnessTrackRecord(
@@ -2988,10 +3105,14 @@ class SpotygramApp(val platform: Platform) {
                         )
                     store.linkTrack(trackId, contentKey)
                     store.upsertTrack(base.copy(status = LoudnessStatus.PENDING))
-                    measureLoudness(store, base, file, trackId) == LoudnessStatus.READY
+                    when (measureLoudness(store, base, file, trackId)) {
+                        LoudnessStatus.READY -> LoudnessEnsureOutcome.MEASURED
+                        LoudnessStatus.UNSUPPORTED -> LoudnessEnsureOutcome.UNSUPPORTED
+                        else -> LoudnessEnsureOutcome.RETRYABLE
+                    }
                 }
             }
-        if (measured) {
+        if (outcome == LoudnessEnsureOutcome.MEASURED) {
             val albumId = library.state.value.albumIdByTrack[trackId]
             val albumChanged =
                 if (albumId != null) {
@@ -3001,14 +3122,165 @@ class SpotygramApp(val platform: Platform) {
                 } else {
                     false
                 }
-            if (measured || albumChanged) {
-                val changedTrackId = if (measured && !albumChanged) trackId else null
+            if (albumChanged) {
                 withContext(Dispatchers.Main.immediate) {
-                    playback?.onGainDataChanged(changedTrackId)
+                    playback?.onGainDataChanged()
+                }
+            } else {
+                withContext(Dispatchers.Main.immediate) {
+                    playback?.onGainDataChanged(trackId)
                 }
             }
+        } else if (outcome == LoudnessEnsureOutcome.UNSUPPORTED) {
+            // The resolver must drop the pending fallback and learn that the current
+            // UNSUPPORTED record is terminal, even though the fallback gain value is unchanged.
+            withContext(Dispatchers.Main.immediate) {
+                playback?.onGainDataChanged(trackId)
+            }
         }
-        return measured
+        if (
+            scheduleRetry &&
+                (outcome == LoudnessEnsureOutcome.MISSING_FILE ||
+                    outcome == LoudnessEnsureOutcome.RETRYABLE)
+        ) {
+            scheduleLoudnessRetry(trackId, requireEnvelope)
+        }
+        return outcome
+    }
+
+    private fun cancelLoudnessRetry(trackId: String) {
+        val keys = loudnessRetryScheduled.filter { it.startsWith("$trackId|") }
+        for (key in keys) {
+            loudnessRetryScheduled.remove(key)
+            loudnessRetryJobs.remove(key)?.cancel()
+        }
+    }
+
+    private fun cancelLoudnessRetries() {
+        val jobs = loudnessRetryJobs.values.toList()
+        loudnessRetryScheduled.clear()
+        loudnessRetryJobs.clear()
+        jobs.forEach { it.cancel() }
+    }
+
+    private fun scheduleLoudnessRetry(trackId: String, requireEnvelope: Boolean) {
+        if (!platform.supportsLoudnessAnalysis) return
+        if (loudnessSettings().mode != LoudnessMode.MEASURED) return
+        val key = "$trackId|${if (requireEnvelope) 1 else 0}"
+        if (!loudnessRetryScheduled.add(key)) return
+        val job =
+            scope.launch(Dispatchers.IO) {
+                val self = coroutineContext[Job]
+                val startedAt = System.nanoTime()
+                try {
+                    var attempt = 0
+                    while (attempt < LOUDNESS_RETRY_MAX_ATTEMPTS) {
+                        val elapsedMs =
+                            (System.nanoTime() - startedAt) / 1_000_000L
+                        if (elapsedMs >= LOUDNESS_RETRY_WINDOW_MS) break
+                        val delayMs =
+                            (LOUDNESS_RETRY_BASE_DELAY_MS shl attempt.coerceAtMost(10))
+                                .coerceAtMost(LOUDNESS_RETRY_MAX_DELAY_MS)
+                        attempt++
+                        delay(delayMs)
+                        if (!platform.supportsLoudnessAnalysis ||
+                            loudnessSettings().mode != LoudnessMode.MEASURED
+                        ) {
+                            return@launch
+                        }
+                        if (track(trackId) == null) return@launch
+                        if (!loudnessInFlight.add(trackId)) continue
+                        val outcome =
+                            try {
+                                ensureTrackLoudnessResult(
+                                    trackId,
+                                    requireEnvelope,
+                                    scheduleRetry = false,
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                LoudnessEnsureOutcome.RETRYABLE
+                            } finally {
+                                loudnessInFlight.remove(trackId)
+                            }
+                        if (
+                            outcome != LoudnessEnsureOutcome.MISSING_FILE &&
+                                outcome != LoudnessEnsureOutcome.RETRYABLE
+                        ) {
+                            return@launch
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                } finally {
+                    loudnessRetryScheduled.remove(key)
+                    if (self != null) loudnessRetryJobs.remove(key, self)
+                }
+            }
+        loudnessRetryJobs[key] = job
+        if (!loudnessRetryScheduled.contains(key)) job.cancel()
+    }
+
+    /** Availability fingerprint included in playback prefetch keys to retry on changes. */
+    internal fun loudnessAvailabilityKey(trackId: String): String {
+        val track = runCatching { track(trackId) }.getOrNull()
+        val state =
+            try {
+                track?.fileId?.takeIf { it > 0 }?.let { telegram.files[it] }
+            } catch (_: Throwable) {
+                null
+            }
+        val localLength =
+            track?.path
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { path ->
+                    val file = File(path)
+                    if (file.isFile) file.length() else -1L
+                } ?: -1L
+        val revision = loudnessAvailabilityRevisions[trackId] ?: 0L
+        return buildString {
+            append(track?.path.orEmpty())
+            append('|')
+            append(track?.size ?: 0)
+            append('|')
+            append(if (track?.available == true) 1 else 0)
+            append('|')
+            append(track?.fileKey.orEmpty())
+            append('|')
+            append(localLength)
+            append('|')
+            append(if (state?.complete == true) 1 else 0)
+            append('|')
+            append(state?.path.orEmpty())
+            append('|')
+            append(state?.size ?: 0)
+            append('|')
+            append(state?.downloaded ?: 0)
+            append('|')
+            append(if (loudnessRetryScheduled.any { it.startsWith("$trackId|") }) 1 else 0)
+            append('|')
+            append(revision)
+        }
+    }
+
+    private fun bumpLoudnessAvailability(trackId: String) {
+        loudnessAvailabilityRevisions.merge(trackId, 1L) { old, _ -> old + 1L }
+    }
+
+    private fun loudnessRetryKey(contentKey: String, size: Long, mtime: Long): String =
+        "v$LOUDNESS_ANALYSIS_VERSION|$contentKey|$size|$mtime"
+
+    private fun loudnessRetryAllowed(key: String): Boolean {
+        if ((loudnessErrorAttempts[key] ?: 0) < LOUDNESS_ERROR_RETRY_MAX_ATTEMPTS) return true
+        val last = loudnessErrorLastAttempt[key] ?: return false
+        // A transient decoder/segment stall must not stay permanently stuck as terminal ERROR:
+        // allow a slow retry after the cooldown with a fresh attempt budget.
+        if (System.currentTimeMillis() - last < LOUDNESS_ERROR_RETRY_COOLDOWN_MS) return false
+        loudnessErrorAttempts.remove(key)
+        loudnessErrorLastAttempt.remove(key)
+        return true
     }
 
     private fun envelopeRecordMatchesTrack(

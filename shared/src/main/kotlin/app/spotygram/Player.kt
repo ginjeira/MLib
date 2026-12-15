@@ -30,8 +30,20 @@ interface Player {
     val playbackState: Int
     val playWhenReady: Boolean
     val playbackParameters: PlaybackParameters
-    val shuffleModeEnabled: Boolean get() = false
+    var shuffleModeEnabled: Boolean
+        get() = false
+        set(_) {}
     var repeatMode: Int
+    /**
+     * Applies the queue's repeat mode to the engine. Queue-managed looping only needs the
+     * engine to report repeat-one; composite engines that also expose a controller repeat mode
+     * override this to keep repeat-all visible without changing engine looping.
+     */
+    fun applyPlaybackRepeatMode(repeatMode: Int) {
+        this.repeatMode =
+            if (repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE
+            else Player.REPEAT_MODE_OFF
+    }
     var volume: Float
     val supportsVolumeControl: Boolean get() = false
     fun toggleMute() { volume = if (volume > 0f) 0f else 1f }
@@ -49,6 +61,11 @@ interface Player {
     fun setNormalization(enabled: Boolean, preampDb: Float) {}
     /** Attaches the safety true-peak limiter, or releases it when [config] is null. */
     fun setNormalizationLimiter(config: LimiterConfig?) {}
+    /**
+     * True bypass for external radio/podcast streams: 0 dB gain with the limiter disabled.
+     * Passing false restores the configured limiter for music playback.
+     */
+    fun setNormalizationBypass(bypass: Boolean) {}
     /** Selects album vs track ReplayGain tags on engines that apply tags directly. */
     fun setReplayGainAlbum(album: Boolean) {}
     fun setTrackReplayGain(gainDb: Float?, peak: Float?) {}
@@ -119,6 +136,8 @@ interface Player {
         fun onIsPlayingChanged(isPlaying: Boolean) {}
         fun onMediaItemTransition(item: MediaItem?, reason: Int) {}
         fun onPositionDiscontinuity(oldPosition: PositionInfo, newPosition: PositionInfo, reason: Int) {}
+        fun onRepeatModeChanged(repeatMode: Int) {}
+        fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {}
         fun onEvents(player: Player, events: Events) {}
         fun onPlayerError(error: PlaybackException) {}
         /** The composite handed playback from the outgoing to the incoming engine. */
@@ -141,6 +160,8 @@ interface Player {
         const val DISCONTINUITY_REASON_SEEK = 1
         const val EVENT_PLAYBACK_STATE_CHANGED = 4
         const val EVENT_PLAY_WHEN_READY_CHANGED = 5
+        const val EVENT_REPEAT_MODE_CHANGED = 8
+        const val EVENT_SHUFFLE_MODE_ENABLED_CHANGED = 9
         const val EVENT_POSITION_DISCONTINUITY = 11
         const val COMMAND_SET_SPEED_AND_PITCH = 13
     }

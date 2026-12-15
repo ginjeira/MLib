@@ -3,6 +3,7 @@ package app.spotygram
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.Process
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Metadata
@@ -33,8 +34,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
 
 /**
  * Single playback engine exposed both to the MLib UI and to Android Auto.
@@ -111,6 +115,7 @@ class PlaybackService : MediaLibraryService() {
         private const val RADIO_FAILOVER_THROTTLE_MS = 2_000L
         private const val RADIO_LOAD_ERROR_DIAGNOSTIC_THROTTLE_MS = 3_000L
         private const val DIAGNOSTIC_FAILOVER_APPLIED = "failover_applied"
+        private const val AUTO_READY_TIMEOUT_MS = 15_000L
     }
 
     override fun onCreate() {
@@ -144,7 +149,16 @@ class PlaybackService : MediaLibraryService() {
         // first track) handles audio focus; the preloaded engine never requests focus or ducks
         // the audible track. If composite initialization fails, playback falls back to a normal
         // single engine with no crossfade and no fade.
-        val player: Player = buildCrossfadePlayer() ?: buildEngine(handleAudioFocus = true)
+        val crossfade = buildCrossfadePlayer()
+        var singleGainProcessor: GainAudioProcessor? = null
+        val player: Player =
+            if (crossfade != null) {
+                crossfade
+            } else {
+                val single = buildEngine(handleAudioFocus = true)
+                singleGainProcessor = single.gainProcessor
+                single.player
+            }
         sessionPlayer =
             RadioSessionPlayer(
                 player = player,
@@ -163,6 +177,7 @@ class PlaybackService : MediaLibraryService() {
                 player,
                 listOf(app.filesDir, app.cacheDir),
                 "$packageName.updates",
+                gainProcessor = singleGainProcessor,
             )
         radioBufferConfig.onRadioLoadError = { errorCount, error ->
             app.scope.launch(Dispatchers.Main.immediate) {
@@ -459,18 +474,71 @@ class PlaybackService : MediaLibraryService() {
                 if (kind != LastMediaKind.RADIO) {
                     // Only the music path is left here. Return the player's real queue so the
                     // controller can resume it; an empty list would be applied and stop
-                    // playback, so report a failed future instead.
+                    // playback, so report a failed future instead. On a cold start the queue
+                    // may still be restoring: wait for restore/start before reading the window.
                     val currentPlayer = session.player
                     val items =
                         (0 until currentPlayer.mediaItemCount).map(currentPlayer::getMediaItemAt)
-                    if (items.isEmpty()) return unavailableSetMediaItems()
-                    return Futures.immediateFuture(
-                        MediaSession.MediaItemsWithStartPosition(
-                            items,
-                            currentPlayer.currentMediaItemIndex,
-                            currentPlayer.currentPosition,
+                    val settling =
+                        queue.isRestoring() || queue.hasPendingStart() || !app.isLibraryReady()
+                    if (!settling) {
+                        if (items.isEmpty()) return unavailableSetMediaItems()
+                        return Futures.immediateFuture(
+                            MediaSession.MediaItemsWithStartPosition(
+                                items,
+                                currentPlayer.currentMediaItemIndex,
+                                currentPlayer.currentPosition,
+                            )
                         )
-                    )
+                    }
+                    val future =
+                        SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                    app.scope.launch {
+                        try {
+                            val ready =
+                                withTimeoutOrNull(AUTO_READY_TIMEOUT_MS) {
+                                    app.awaitLibrary()
+                                    queue.awaitReady()
+                                }
+                            if (ready == null) {
+                                if (!future.isCancelled) {
+                                    future.setException(
+                                        UnsupportedOperationException(
+                                            "Playback restore timed out"
+                                        )
+                                    )
+                                }
+                                return@launch
+                            }
+                            withContext(Dispatchers.Main.immediate) {
+                                if (future.isCancelled) return@withContext
+                                val resumed =
+                                    (0 until currentPlayer.mediaItemCount)
+                                        .map(currentPlayer::getMediaItemAt)
+                                if (resumed.isEmpty()) {
+                                    future.setException(
+                                        UnsupportedOperationException(
+                                            "No playable media items for this request"
+                                        )
+                                    )
+                                } else {
+                                    future.set(
+                                        MediaSession.MediaItemsWithStartPosition(
+                                            resumed,
+                                            currentPlayer.currentMediaItemIndex,
+                                            currentPlayer.currentPosition,
+                                        )
+                                    )
+                                }
+                            }
+                        } catch (error: CancellationException) {
+                            future.cancel(true)
+                            throw error
+                        } catch (error: Exception) {
+                            if (!future.isCancelled) future.setException(error)
+                        }
+                    }
+                    return future
                 }
                 val uuid = app.lastRadioUuid() ?: return unavailableSetMediaItems()
                 val queueItems = expandedRadioQueueItems(uuid)
@@ -553,84 +621,7 @@ class PlaybackService : MediaLibraryService() {
                         )
                     )
                 }
-                val requested = playableTracks(mediaItems)
-                val collection =
-                    if (requested.isEmpty() && mediaItems.size == 1) {
-                        collectionTracks(mediaItems[0])
-                    } else {
-                        emptyList()
-                    }
-                if (requested.isEmpty() && collection.isEmpty()) return unavailableSetMediaItems()
-                val tracks: List<Track>
-                val selected: Track
-                val index: Int
-                val sourcePlaylistId: Long?
-                if (collection.isNotEmpty()) {
-                    // Android Auto can ask to play a browsable collection as a whole.
-                    tracks = collection
-                    index = 0
-                    selected = tracks[0]
-                    sourcePlaylistId =
-                        resolveSourcePlaylistId(
-                            mediaItems,
-                            collection.map { it.id },
-                        )
-                } else {
-                    val requestedIndex = if (startIndex in requested.indices) startIndex else 0
-                    selected = requested[requestedIndex]
-                    val selectedContext =
-                        if (mediaItems.size == 1) browseContexts.latestContaining(selected.id)
-                        else null
-                    // Android Auto selects one track from the list it is showing. Rebuild the
-                    // queue from that visible list so the car gets previous/next and autoplay
-                    // instead of a one-item timeline. Multi-item requests are left untouched.
-                    val surrounding =
-                        if (mediaItems.size == 1) {
-                            browseQueueContaining(selectedContext, selected.id)
-                        } else {
-                            emptyList()
-                        }
-                    tracks = surrounding.ifEmpty { requested }
-                    index = tracks.indexOfFirst { it.id == selected.id }.coerceAtLeast(0)
-                    val requestedIds = requested.map { it.id }
-                    val context =
-                        when {
-                            mediaItems.size == 1 -> selectedContext
-                            mediaItems.size > 1 ->
-                                browseContexts.latestContainingAll(requestedIds)
-                            else -> null
-                        }
-                    sourcePlaylistId =
-                        resolveSourcePlaylistId(mediaItems, requestedIds, context)
-                }
-                // PlaybackQueue owns ordering, persistence, resume and listening history.
-                // A collection play-all is a safe transient ordered start that never rewrites
-                // the user's saved shuffle/repeat preference. Track selections keep that mode.
-                if (collection.isNotEmpty()) {
-                    val mode = autoCollectionStartMode()
-                    queue.start(
-                        tracks,
-                        index,
-                        order = mode.first,
-                        repeat = mode.second,
-                        persistMode = false,
-                        sourcePlaylistId = sourcePlaylistId,
-                    )
-                } else {
-                    queue.start(tracks, index, sourcePlaylistId = sourcePlaylistId)
-                }
-                // Media3 applies whatever this future returns with Player.setMediaItems(). An
-                // empty list would clear the window PlaybackQueue just installed, which is why
-                // "play" from Android Auto did nothing. Return that same window instead.
-                if (player.currentMediaItem?.mediaId != selected.id) {
-                    return unavailableSetMediaItems()
-                }
-                val window = (0 until player.mediaItemCount).map(player::getMediaItemAt)
-                return Futures.immediateFuture(
-                    MediaSession.MediaItemsWithStartPosition(
-                        window, player.currentMediaItemIndex, player.currentPosition,
-                    )
-                )
+                return musicSetMediaItems(mediaItems, selectedIndex, player)
             }
 
             override fun onAddMediaItems(
@@ -638,6 +629,17 @@ class PlaybackService : MediaLibraryService() {
                 controller: MediaSession.ControllerInfo,
                 mediaItems: List<androidx.media3.common.MediaItem>,
             ): ListenableFuture<List<androidx.media3.common.MediaItem>> {
+                // Controller add/replace must not mutate the engine timeline behind
+                // PlaybackQueue (which owns ids, mix provenance and crossfade windows). Music
+                // items are rejected so radio/podcast resolution keeps its existing path while
+                // library music changes have to go through onSetMediaItems/PlaybackQueue.
+                if (mediaItems.any(::isMusicQueueItem)) {
+                    return Futures.immediateFailedFuture(
+                        UnsupportedOperationException(
+                            "Music additions are managed by the library playback queue"
+                        )
+                    )
+                }
                 // Radio placeholders must be resolved and probed before Media3 ever sees a
                 // stream URI. Returning the callback immediately keeps the main thread free.
                 val future = SettableFuture.create<List<androidx.media3.common.MediaItem>>()
@@ -1219,18 +1221,24 @@ class PlaybackService : MediaLibraryService() {
         return null
     }
 
+    /** One ExoPlayer plus the GainAudioProcessor instance wired into its audio sink chain. */
+    private data class BuiltEngine(
+        val player: ExoPlayer,
+        val gainProcessor: GainAudioProcessor,
+    )
+
     /** Builds the dual-engine composite; returns null so the caller keeps normal playback. */
     private fun buildCrossfadePlayerOnce(): CrossfadePlayer? {
         val engineA = runCatching { buildEngine(handleAudioFocus = true) }.getOrNull() ?: return null
         val engineB =
             runCatching { buildEngine(handleAudioFocus = false) }.getOrElse {
-                engineA.release()
+                engineA.player.release()
                 return null
             }
         return runCatching {
                 CrossfadePlayer(
-                    engineA,
-                    engineB,
+                    engineA.player,
+                    engineB.player,
                     CrossfadeText(
                         label = { outgoing, incoming ->
                             val mode = crossfadeMetadataMode(active = true)
@@ -1245,6 +1253,8 @@ class PlaybackService : MediaLibraryService() {
                         },
                         modeBadge = { mode -> tr(checkNotNull(mode.badgeRes())) },
                     ),
+                    gainProcessorA = engineA.gainProcessor,
+                    gainProcessorB = engineB.gainProcessor,
                 ).also { composite ->
                     // The full player/mini-player and the notification/Auto metadata share this.
                     composite.setUiStateListener { state -> app.crossfadeState.value = state }
@@ -1252,14 +1262,14 @@ class PlaybackService : MediaLibraryService() {
             }
             .onFailure {
                 android.util.Log.w("PlaybackService", "crossfade composite unavailable", it)
-                runCatching { engineA.release() }
-                runCatching { engineB.release() }
+                runCatching { engineA.player.release() }
+                runCatching { engineB.player.release() }
             }
             .getOrNull()
     }
 
     /** Shared engine builder so both true-crossfade engines use the same sources/buffering. */
-    private fun buildEngine(handleAudioFocus: Boolean): ExoPlayer {
+    private fun buildEngine(handleAudioFocus: Boolean): BuiltEngine {
         val telegramSource = DataSource.Factory { TelegramDataSource(app) }
         val httpSource =
             DefaultHttpDataSource.Factory()
@@ -1270,25 +1280,28 @@ class PlaybackService : MediaLibraryService() {
                 // ProgressiveMediaSource already requests this per DataSpec; setting it on the
                 // HTTP factory keeps the ICY handshake explicit for routed radio streams.
                 .setDefaultRequestProperties(mapOf("Icy-MetaData" to "1"))
-        return ExoPlayer.Builder(this)
-            .setLoadControl(RadioAwareLoadControl(radioBufferConfig))
-            .setMediaSourceFactory(
-                DefaultMediaSourceFactory(
-                    RoutingDataSourceFactory(telegramSource, httpSource)
-                ).setLoadErrorHandlingPolicy(
-                    RadioAwareLoadErrorHandlingPolicy(radioBufferConfig)
+        val gainProcessor = GainAudioProcessor()
+        val player =
+            ExoPlayer.Builder(this, GainRenderersFactory(this, gainProcessor))
+                .setLoadControl(RadioAwareLoadControl(radioBufferConfig))
+                .setMediaSourceFactory(
+                    DefaultMediaSourceFactory(
+                        RoutingDataSourceFactory(telegramSource, httpSource)
+                    ).setLoadErrorHandlingPolicy(
+                        RadioAwareLoadErrorHandlingPolicy(radioBufferConfig)
+                    )
                 )
-            )
-            .setAudioAttributes(
-                androidx.media3.common.AudioAttributes.Builder()
-                    .setUsage(androidx.media3.common.C.USAGE_MEDIA)
-                    .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .build(),
-                handleAudioFocus,
-            )
-            .setHandleAudioBecomingNoisy(handleAudioFocus)
-            .setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK)
-            .build()
+                .setAudioAttributes(
+                    androidx.media3.common.AudioAttributes.Builder()
+                        .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                        .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
+                        .build(),
+                    handleAudioFocus,
+                )
+                .setHandleAudioBecomingNoisy(handleAudioFocus)
+                .setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK)
+                .build()
+        return BuiltEngine(player, gainProcessor)
     }
 
     /**
@@ -1302,6 +1315,261 @@ class PlaybackService : MediaLibraryService() {
         Futures.immediateFailedFuture<MediaSession.MediaItemsWithStartPosition>(
             UnsupportedOperationException("No playable media items for this request")
         )
+
+    private fun forwardFuture(
+        delegate: ListenableFuture<MediaSession.MediaItemsWithStartPosition>,
+        target: SettableFuture<MediaSession.MediaItemsWithStartPosition>,
+    ) {
+        target.addListener(
+            { if (target.isCancelled) delegate.cancel(true) },
+            Executor { it.run() },
+        )
+        delegate.addListener(
+            {
+                if (target.isCancelled) return@addListener
+                if (delegate.isCancelled) {
+                    target.cancel(true)
+                    return@addListener
+                }
+                try {
+                    target.set(Futures.getDone(delegate))
+                } catch (error: ExecutionException) {
+                    target.setException(error.cause ?: error)
+                } catch (error: Exception) {
+                    target.setException(error)
+                }
+            },
+            Executor { it.run() },
+        )
+    }
+
+    /** Cancels coroutine work when the caller cancels the returned Media3 future. */
+    private fun cancelCoroutineWhenFutureCancelled(
+        future: ListenableFuture<*>,
+        job: Job,
+    ) {
+        future.addListener(
+            { if (future.isCancelled) job.cancel() },
+            Executor { it.run() },
+        )
+    }
+
+    private fun installedWindow(
+        player: Player,
+        expectedMediaId: String,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        if (player.currentMediaItem?.mediaId != expectedMediaId) {
+            return unavailableSetMediaItems()
+        }
+        val window = (0 until player.mediaItemCount).map(player::getMediaItemAt)
+        return Futures.immediateFuture(
+            MediaSession.MediaItemsWithStartPosition(
+                window,
+                player.currentMediaItemIndex,
+                player.currentPosition,
+            )
+        )
+    }
+
+    /**
+     * A cold Android Auto start can arrive while PlaybackQueue is still restoring or while a
+     * deferred start is queued behind restore. Wait for that install before returning the
+     * player's real window instead of failing early.
+     */
+    private fun queueWindowFuture(
+        player: Player,
+        expectedMediaId: String,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        if (!queue.isRestoring() && !queue.hasPendingStart()) {
+            return installedWindow(player, expectedMediaId)
+        }
+        val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+        val job =
+            app.scope.launch {
+                try {
+                    val ready = withTimeoutOrNull(AUTO_READY_TIMEOUT_MS) { queue.awaitReady() }
+                    if (ready == null) {
+                        if (!future.isCancelled) {
+                            future.setException(
+                                UnsupportedOperationException("Playback start timed out")
+                            )
+                        }
+                        return@launch
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        if (future.isCancelled) return@withContext
+                        if (player.currentMediaItem?.mediaId != expectedMediaId) {
+                            future.setException(
+                                UnsupportedOperationException(
+                                    "No playable media items for this request"
+                                )
+                            )
+                            return@withContext
+                        }
+                        val window = (0 until player.mediaItemCount).map(player::getMediaItemAt)
+                        future.set(
+                            MediaSession.MediaItemsWithStartPosition(
+                                window,
+                                player.currentMediaItemIndex,
+                                player.currentPosition,
+                            )
+                        )
+                    }
+                } catch (error: CancellationException) {
+                    future.cancel(true)
+                    throw error
+                } catch (error: Exception) {
+                    if (!future.isCancelled) future.setException(error)
+                }
+            }
+        cancelCoroutineWhenFutureCancelled(future, job)
+        return future
+    }
+
+    private fun musicSetMediaItems(
+        mediaItems: List<androidx.media3.common.MediaItem>,
+        selectedIndex: Int,
+        player: Player,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        if (!app.isLibraryReady()) {
+            val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            val job =
+                app.scope.launch {
+                    try {
+                        val ready =
+                            withTimeoutOrNull(AUTO_READY_TIMEOUT_MS) { app.awaitLibrary() }
+                        if (ready == null) {
+                            if (!future.isCancelled) {
+                                future.setException(
+                                    UnsupportedOperationException("Library load timed out")
+                                )
+                            }
+                            return@launch
+                        }
+                        withContext(Dispatchers.Main.immediate) {
+                            if (future.isCancelled) return@withContext
+                            forwardFuture(
+                                startMusicMediaItems(mediaItems, selectedIndex, player),
+                                future,
+                            )
+                        }
+                    } catch (error: CancellationException) {
+                        future.cancel(true)
+                        throw error
+                    } catch (error: Exception) {
+                        if (!future.isCancelled) future.setException(error)
+                    }
+                }
+            cancelCoroutineWhenFutureCancelled(future, job)
+            return future
+        }
+        return startMusicMediaItems(mediaItems, selectedIndex, player)
+    }
+
+    private fun startMusicMediaItems(
+        mediaItems: List<androidx.media3.common.MediaItem>,
+        selectedIndex: Int,
+        player: Player,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        val recommendedPlaylist =
+            mediaItems.getOrNull(selectedIndex)
+                ?.mediaId
+                ?.takeIf { AutoRecommendations.isPlaylist(it) }
+        if (recommendedPlaylist != null) {
+            return recommendedPlaylistSetMediaItems(recommendedPlaylist, player)
+        }
+        val requested = playableTracks(mediaItems)
+        val collection =
+            if (requested.isEmpty() && mediaItems.size == 1) {
+                collectionTracks(mediaItems[0])
+            } else {
+                emptyList()
+            }
+        if (requested.isEmpty() && collection.isEmpty()) return unavailableSetMediaItems()
+        val state = app.library.state.value
+        val libraryReady = app.isLibraryReady()
+        val playbackItems =
+            mediaItems.map { item ->
+                AutoPlaybackItem(item.mediaId, item.sourcePlaylistIdExtra())
+            }
+        val selectedMediaId = mediaItems.getOrNull(selectedIndex)?.mediaId
+        val tracks: List<Track>
+        val selected: Track
+        val index: Int
+        val sourcePlaylistId: Long?
+        if (collection.isNotEmpty()) {
+            // Android Auto can ask to play a browsable collection as a whole.
+            tracks = collection
+            index = 0
+            selected = tracks[0]
+            sourcePlaylistId =
+                AutoPlaybackProvenance.resolveSourcePlaylistId(
+                    selectedMediaId = selectedMediaId,
+                    items = playbackItems,
+                    trackIds = collection.map { it.id },
+                    state = state,
+                    libraryReady = libraryReady,
+                )
+        } else {
+            val requestedIndex = if (selectedIndex in requested.indices) selectedIndex else 0
+            selected = requested[requestedIndex]
+            val selectedContext =
+                if (mediaItems.size == 1) browseContexts.latestContaining(selected.id)
+                else null
+            // Android Auto selects one track from the list it is showing. Rebuild the
+            // queue from that visible list so the car gets previous/next and autoplay
+            // instead of a one-item timeline. Multi-item requests are left untouched.
+            val surrounding =
+                if (mediaItems.size == 1) {
+                    browseQueueContaining(selectedContext, selected.id)
+                } else {
+                    emptyList()
+                }
+            tracks = surrounding.ifEmpty { requested }
+            index = tracks.indexOfFirst { it.id == selected.id }.coerceAtLeast(0)
+            val requestedIds = requested.map { it.id }
+            val context =
+                when {
+                    mediaItems.size == 1 -> selectedContext
+                    mediaItems.size > 1 ->
+                        browseContexts.latestContainingAll(requestedIds)
+                    else -> null
+                }
+            sourcePlaylistId =
+                AutoPlaybackProvenance.resolveSourcePlaylistId(
+                    selectedMediaId = selectedMediaId,
+                    items = playbackItems,
+                    trackIds = requestedIds,
+                    contextPlaylistId = context?.playlistId,
+                    state = state,
+                    libraryReady = libraryReady,
+                )
+        }
+        // Every Android Auto music start is a transient ordered, repeat-off start so the
+        // phone's persisted repeat-one/shuffle cannot suppress car transitions. PlaybackQueue
+        // owns ordering, persistence, resume and listening history.
+        val mode = autoMusicStartMode()
+        val accepted =
+            queue.startAndReport(
+                tracks,
+                index,
+                order = mode.order,
+                repeat = mode.repeat,
+                persistMode = false,
+                sourcePlaylistId = sourcePlaylistId,
+            )
+        if (!accepted) return unavailableSetMediaItems()
+        // Media3 applies whatever this future returns with Player.setMediaItems(). An
+        // empty list would clear the window PlaybackQueue just installed, which is why
+        // "play" from Android Auto did nothing. Return that same window instead.
+        return queueWindowFuture(player, selected.id)
+    }
+
+    private fun isMusicQueueItem(item: androidx.media3.common.MediaItem): Boolean =
+        !AutoPodcasts.isPodcastMediaId(item.mediaId) &&
+            !isRadioMediaId(item.mediaId) &&
+            !AutoRecommendations.isRadio(item.mediaId) &&
+            !item.isExternalStreamItem()
 
     private fun isRadioCollectionId(id: String): Boolean =
         id == AutoLibrary.RADIO_FAVORITES || id == AutoLibrary.RADIO_RECENTS
@@ -1563,7 +1831,12 @@ class PlaybackService : MediaLibraryService() {
                     AutoRecommendations.playlistTracks(
                         item.mediaId,
                         app.library.state.value,
-                    ).map(::trackMediaItem)
+                    ).map { track ->
+                        trackMediaItem(
+                            track,
+                            AutoRecommendations.playlistId(item.mediaId),
+                        )
+                    }
                 AutoPodcasts.isPodcastEpisode(item.mediaId) -> {
                     val episode =
                         podcastEpisodeForId(item.mediaId)
@@ -1593,7 +1866,10 @@ class PlaybackService : MediaLibraryService() {
                     // Play-all may add a playable collection node directly.
                     val collection = collectionTracks(item)
                     if (collection.isNotEmpty()) {
-                        collection.map(::trackMediaItem)
+                        val sourcePlaylistId =
+                            item.sourcePlaylistIdExtra()
+                                ?: AutoPlaybackProvenance.playlistIdFromMediaId(item.mediaId)
+                        collection.map { trackMediaItem(it, sourcePlaylistId) }
                     } else {
                         listOfNotNull(playableMediaItem(item))
                     }
@@ -1632,26 +1908,35 @@ class PlaybackService : MediaLibraryService() {
                 metadata.setArtworkData(data)
             }
         }
-        return androidx.media3.common.MediaItem.Builder()
-            .setMediaId(node.id)
-            .setMediaMetadata(metadata.build())
+        return applySourcePlaylistId(
+                androidx.media3.common.MediaItem.Builder()
+                    .setMediaId(node.id)
+                    .setMediaMetadata(metadata.build()),
+                AutoRecommendations.playlistId(item.mediaId),
+            )
             .build()
     }
 
-    private fun trackMediaItem(track: Track): androidx.media3.common.MediaItem {
+    private fun trackMediaItem(
+        track: Track,
+        sourcePlaylistId: Long? = null,
+    ): androidx.media3.common.MediaItem {
         val album = app.library.state.value.albumTitleByTrack[track.id]
-        return androidx.media3.common.MediaItem.Builder()
-            .setMediaId("${AutoLibrary.TRACK_PREFIX}${track.id}")
-            .setUri(Uri.parse("mlib://track/${Uri.encode(track.id)}"))
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(track.title)
-                    .setArtist(track.artist.takeIf { it.isNotBlank() })
-                    .apply { album?.let { setAlbumTitle(it) } }
-                    .setIsPlayable(true)
-                    .setIsBrowsable(false)
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-                    .build()
+        return applySourcePlaylistId(
+                androidx.media3.common.MediaItem.Builder()
+                    .setMediaId("${AutoLibrary.TRACK_PREFIX}${track.id}")
+                    .setUri(Uri.parse("mlib://track/${Uri.encode(track.id)}"))
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle(track.title)
+                            .setArtist(track.artist.takeIf { it.isNotBlank() })
+                            .apply { album?.let { setAlbumTitle(it) } }
+                            .setIsPlayable(true)
+                            .setIsBrowsable(false)
+                            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                            .build()
+                    ),
+                sourcePlaylistId,
             )
             .build()
     }
@@ -1666,36 +1951,72 @@ class PlaybackService : MediaLibraryService() {
         mediaId: String,
         player: Player,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        if (!app.isLibraryReady()) {
+            val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            val job =
+                app.scope.launch {
+                    try {
+                        val ready =
+                            withTimeoutOrNull(AUTO_READY_TIMEOUT_MS) { app.awaitLibrary() }
+                        if (ready == null) {
+                            if (!future.isCancelled) {
+                                future.setException(
+                                    UnsupportedOperationException("Library load timed out")
+                                )
+                            }
+                            return@launch
+                        }
+                        withContext(Dispatchers.Main.immediate) {
+                            if (future.isCancelled) return@withContext
+                            forwardFuture(startRecommendedPlaylist(mediaId, player), future)
+                        }
+                    } catch (error: CancellationException) {
+                        future.cancel(true)
+                        throw error
+                    } catch (error: Exception) {
+                        if (!future.isCancelled) future.setException(error)
+                    }
+                }
+            cancelCoroutineWhenFutureCancelled(future, job)
+            return future
+        }
+        return startRecommendedPlaylist(mediaId, player)
+    }
+
+    private fun startRecommendedPlaylist(
+        mediaId: String,
+        player: Player,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         val playlistId =
             AutoRecommendations.playlistId(mediaId) ?: return unavailableSetMediaItems()
-        val tracks = AutoRecommendations.playlistTracks(mediaId, app.library.state.value)
+        val state = app.library.state.value
+        val tracks = AutoRecommendations.playlistTracks(mediaId, state)
         // An empty expansion must not clear the current queue. A failed future is reported
         // to the controller as a recoverable SessionError and leaves playback untouched.
         if (tracks.isEmpty()) return unavailableSetMediaItems()
+        val sourcePlaylistId =
+            AutoPlaybackProvenance.resolveSourcePlaylistId(
+                selectedMediaId = mediaId,
+                items = listOf(AutoPlaybackItem(mediaId, playlistId)),
+                trackIds = tracks.map { it.id },
+                state = state,
+                libraryReady = app.isLibraryReady(),
+            ) ?: return unavailableSetMediaItems()
         // A recommendation is an explicit normal-order playlist start. The queue owns the
         // persisted mode, so this start is transient: it does not overwrite the user's saved
         // shuffle preference, and repeat is forced off so REPEAT_MODE_ONE cannot loop track 0.
         val mode = recommendationStartMode()
-        player.shuffleModeEnabled = false
-        queue.start(
-            tracks,
-            0,
-            order = mode.order,
-            repeat = mode.repeat,
-            persistMode = false,
-            sourcePlaylistId = playlistId,
-        )
-        if (player.currentMediaItem?.mediaId != tracks.first().id) {
-            return unavailableSetMediaItems()
-        }
-        val window = (0 until player.mediaItemCount).map(player::getMediaItemAt)
-        return Futures.immediateFuture(
-            MediaSession.MediaItemsWithStartPosition(
-                window,
-                player.currentMediaItemIndex,
-                player.currentPosition,
+        val accepted =
+            queue.startAndReport(
+                tracks,
+                0,
+                order = mode.order,
+                repeat = mode.repeat,
+                persistMode = false,
+                sourcePlaylistId = sourcePlaylistId,
             )
-        )
+        if (!accepted) return unavailableSetMediaItems()
+        return queueWindowFuture(player, tracks.first().id)
     }
 
     private data class RadioPlaybackWindow(
@@ -1842,10 +2163,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun playlistIdFromMediaId(mediaId: String): Long? =
-        mediaId
-            .takeIf { it.startsWith(AutoLibrary.PLAYLIST_PREFIX) }
-            ?.removePrefix(AutoLibrary.PLAYLIST_PREFIX)
-            ?.toLongOrNull()
+        AutoPlaybackProvenance.playlistIdFromMediaId(mediaId)
 
     /** Remembers the ordered tracks of the list the car is browsing or searching. */
     private fun rememberBrowse(parentId: String, nodes: List<AutoNode>) {
@@ -1866,39 +2184,6 @@ class PlaybackService : MediaLibraryService() {
         if (ids.size < 2) return emptyList()
         val byId = app.library.state.value.byId
         return ids.mapNotNull { byId[it] }.filter { it.local || it.available }
-    }
-
-    /**
-     * Resolves the source playlist for a car playback request and validates that the playlist
-     * still exists and contains every requested track. Media ids from playlist nodes win; a
-     * browsed playlist context is only used when its full membership still checks out.
-     */
-    private fun resolveSourcePlaylistId(
-        mediaItems: List<androidx.media3.common.MediaItem>,
-        trackIds: List<String>,
-        context: AutoBrowseContext? = null,
-    ): Long? {
-        val state = app.library.state.value
-        fun contains(playlist: Playlist, trackId: String): Boolean =
-            playlist.tracks.any { memberId ->
-                memberId == trackId ||
-                    state.duplicates.aliases(memberId).any { it.id == trackId }
-            }
-        val mediaPlaylistId =
-            mediaItems.asSequence().mapNotNull { playlistIdFromMediaId(it.mediaId) }.firstOrNull()
-        if (mediaPlaylistId != null) {
-            val playlist = state.playlists.firstOrNull { it.id == mediaPlaylistId }
-            if (
-                playlist != null &&
-                    (trackIds.isEmpty() || trackIds.all { contains(playlist, it) })
-            ) {
-                return mediaPlaylistId
-            }
-        }
-        val contextPlaylistId = context?.playlistId ?: return null
-        val playlist = state.playlists.firstOrNull { it.id == contextPlaylistId } ?: return null
-        if (trackIds.isEmpty() || !trackIds.all { contains(playlist, it) }) return null
-        return contextPlaylistId
     }
 
     private fun playableMediaItem(
@@ -2001,14 +2286,35 @@ class PlaybackService : MediaLibraryService() {
                 metadata.setArtworkData(artworkData)
         }
         val builder =
-            androidx.media3.common.MediaItem.Builder()
-                .setMediaId(node.id)
-                .setMediaMetadata(metadata.build())
+            applySourcePlaylistId(
+                androidx.media3.common.MediaItem.Builder()
+                    .setMediaId(node.id)
+                    .setMediaMetadata(metadata.build()),
+                node.sourcePlaylistId,
+            )
         if (node.playable && node.id.startsWith(AutoLibrary.TRACK_PREFIX)) {
             val trackId = node.id.removePrefix(AutoLibrary.TRACK_PREFIX)
             builder.setUri(Uri.parse("mlib://track/${Uri.encode(trackId)}"))
         }
         return builder.build()
+    }
+
+    private fun applySourcePlaylistId(
+        builder: androidx.media3.common.MediaItem.Builder,
+        playlistId: Long?,
+    ): androidx.media3.common.MediaItem.Builder {
+        val normalized = AutoPlaybackProvenance.normalizePlaylistId(playlistId) ?: return builder
+        return builder.setExtras(
+            Bundle().apply { putLong(EXTRA_SOURCE_PLAYLIST_ID, normalized) }
+        )
+    }
+
+    private fun androidx.media3.common.MediaItem.sourcePlaylistIdExtra(): Long? {
+        val bundle = extras ?: return null
+        if (!bundle.containsKey(EXTRA_SOURCE_PLAYLIST_ID)) return null
+        return AutoPlaybackProvenance.normalizePlaylistId(
+            bundle.getLong(EXTRA_SOURCE_PLAYLIST_ID, 0L)
+        )
     }
 
     private fun accessFor(controller: MediaSession.ControllerInfo): ControllerAccess =

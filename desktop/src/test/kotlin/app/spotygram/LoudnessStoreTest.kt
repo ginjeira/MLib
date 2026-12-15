@@ -114,6 +114,37 @@ class LoudnessStoreTest {
     }
 
     @Test
+    fun reopeningLibraryDropsRecordsFromOldAnalysisVersion() = runBlocking {
+        val root = Files.createTempDirectory("mlib-loudness-version-open").toFile()
+        try {
+            val initial = loudnessLibrary(root)
+            try {
+                initial.reload()
+                initial.saveLoudness(
+                    LoudnessTrackRecord(
+                        contentKey = "fk:old",
+                        fileKey = "old",
+                        status = LoudnessStatus.READY,
+                        analysisVersion = LOUDNESS_ANALYSIS_VERSION - 1,
+                    ),
+                )
+                assertNotNull(initial.loudnessStore().track("fk:old"))
+            } finally {
+                initial.close()
+            }
+            val reopened = loudnessLibrary(root)
+            try {
+                reopened.reload()
+                assertNull(reopened.loudnessStore().track("fk:old"))
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun upsertReadRoundTripsEveryStatusAndNullableFields() = runBlocking {
         val root = Files.createTempDirectory("mlib-loudness-records").toFile()
         try {
@@ -187,25 +218,27 @@ class LoudnessStoreTest {
                     ),
                     store.countByStatus(),
                 )
-                store.upsertTrack(record("a", LoudnessStatus.READY, 1))
-                store.upsertTrack(record("b", LoudnessStatus.READY, 1))
-                store.upsertTrack(record("c", LoudnessStatus.PENDING, 1))
-                store.upsertTrack(record("d", LoudnessStatus.ERROR, 0))
-                store.upsertTrack(record("e", LoudnessStatus.UNSUPPORTED, 2))
+                assertEquals(2, LOUDNESS_ANALYSIS_VERSION)
+                store.upsertTrack(record("a", LoudnessStatus.READY, 2))
+                store.upsertTrack(record("b", LoudnessStatus.READY, 2))
+                store.upsertTrack(record("c", LoudnessStatus.PENDING, 2))
+                store.upsertTrack(record("d", LoudnessStatus.ERROR, 1))
+                store.upsertTrack(record("e", LoudnessStatus.UNSUPPORTED, 3))
 
                 assertEquals(2, store.countByStatus()[LoudnessStatus.READY])
                 assertEquals(1, store.countByStatus()[LoudnessStatus.PENDING])
                 assertEquals(1, store.countByStatus()[LoudnessStatus.ERROR])
                 assertEquals(1, store.countByStatus()[LoudnessStatus.UNSUPPORTED])
                 assertEquals(2, store.staleCount())
-                assertEquals(2, store.staleCount(1))
+                assertEquals(4, store.staleCount(1))
                 assertEquals(5, store.staleCount(99))
 
-                assertEquals(2, store.deleteStale(1))
+                assertEquals(4, store.deleteStale(1))
                 assertEquals(0, store.staleCount(1))
-                assertEquals(3, store.countByStatus().values.sum())
-                assertNull(store.track("fk:d"))
+                assertEquals(1, store.countByStatus().values.sum())
+                assertNull(store.track("fk:a"))
                 assertNull(store.track("fk:e"))
+                assertNotNull(store.track("fk:d"))
             } finally {
                 library.close()
             }
@@ -312,7 +345,8 @@ class LoudnessStoreTest {
             val library = loudnessLibrary(root)
             try {
                 library.reload()
-                library.loudnessStore().upsertTrack(record("kept", LoudnessStatus.READY, 1))
+                library.loudnessStore()
+                    .upsertTrack(record("kept", LoudnessStatus.READY, LOUDNESS_ANALYSIS_VERSION))
                 library.loudnessStore().linkTrack("track-1", "fk:kept")
             } finally {
                 library.close()

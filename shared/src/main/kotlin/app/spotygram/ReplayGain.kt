@@ -13,6 +13,12 @@ data class ReplayGainInfo(
     val peak: Float?,
     val albumGainDb: Float? = null,
     val albumPeak: Float? = null,
+    /**
+     * Explicit per-track ReplayGain gain when the file carries one. Album-only tags keep
+     * [gainDb] populated for legacy readers but leave this null, so measured-mode fallback
+     * never treats an album value as a per-track gain.
+     */
+    val trackGainDb: Float? = gainDb,
 )
 
 /**
@@ -252,7 +258,7 @@ private fun parseId3Frames(body: ByteArray, version: Int, flags: Int): ReplayGai
         }
     }
     val effectiveGain = gain ?: albumGain ?: return null
-    return ReplayGainInfo(effectiveGain, peak, albumGain, albumPeak)
+    return ReplayGainInfo(effectiveGain, peak, albumGain, albumPeak, gain)
 }
 
 /** Parses a TXXX frame, returning the description/value pair. */
@@ -366,7 +372,7 @@ private fun parseVorbisComment(block: ByteArray): ReplayGainInfo? {
         index++
     }
     val effectiveGain = gain ?: albumGain ?: return null
-    return ReplayGainInfo(effectiveGain, peak, albumGain, albumPeak)
+    return ReplayGainInfo(effectiveGain, peak, albumGain, albumPeak, gain)
 }
 
 private fun parseNumber(value: String): Float? {

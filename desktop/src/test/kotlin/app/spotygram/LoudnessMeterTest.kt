@@ -84,8 +84,58 @@ class LoudnessMeterTest {
 
     @Test
     fun unsupportedLayoutsAreRejectedExplicitly() {
-        assertThrows(IllegalArgumentException::class.java) { LoudnessMeter(32_000, 2) }
+        assertThrows(IllegalArgumentException::class.java) { LoudnessMeter(7_999, 2) }
         assertThrows(IllegalArgumentException::class.java) { LoudnessMeter(48_000, 3) }
+    }
+
+    @Test
+    fun arbitrarySampleRatesAboveEightKilohertzAreSupported() {
+        val samples96 = sine(96_000, 2, 2.0, 1_000.0, 0.5)
+        val result = analyze(96_000, 2, samples96, 2.0)
+        assertEquals(-6.02, result.lufs, 0.2)
+        assertEquals(96_000, result.sampleRate)
+
+        val result32 = analyze(32_000, 2, sine(32_000, 2, 2.0, 1_000.0, 0.5), 2.0)
+        assertEquals(-6.02, result32.lufs, 0.2)
+        assertEquals(32_000, result32.sampleRate)
+    }
+
+    @Test
+    fun nonFiniteSamplesAreSanitizedToZero() {
+        val samples = sine(48_000, 2, 2.0, 1_000.0, 0.5)
+        samples[0] = Float.NaN
+        samples[11] = Float.POSITIVE_INFINITY
+        samples[23] = Float.NEGATIVE_INFINITY
+        val result = analyze(48_000, 2, samples, 2.0)
+        assertTrue(result.lufs.isFinite())
+        assertEquals(-6.02, result.lufs, 0.3)
+        assertTrue(result.truePeakDbtp.isFinite())
+        assertTrue(result.samplePeakDbfs.isFinite())
+        assertEquals(-6.02, result.samplePeakDbfs, 0.3)
+
+        val poisoned = FloatArray(48_000 * 2) { index ->
+            when (index % 3) {
+                0 -> Float.NaN
+                1 -> Float.POSITIVE_INFINITY
+                else -> Float.NEGATIVE_INFINITY
+            }
+        }
+        val silent = analyze(48_000, 2, poisoned, 1.0)
+        assertEquals(Double.NEGATIVE_INFINITY, silent.lufs, 0.0)
+        assertEquals(Double.NEGATIVE_INFINITY, silent.truePeakDbtp, 0.0)
+        assertEquals(Double.NEGATIVE_INFINITY, silent.samplePeakDbfs, 0.0)
+    }
+
+    @Test
+    fun truePeakTailFlushIncludesFinalFractionalPhases() {
+        val meter = LoudnessMeter(48_000, 1)
+        meter.accept(floatArrayOf(1.0f, -1.0f), 2)
+        val result = meter.finish()
+        assertEquals(0.0, result.samplePeakDbfs, 0.001)
+        // The final sample's fractional interpolation phases must be evaluated; dropping
+        // them capped this alternating tail at the 0 dB sample peak.
+        assertTrue(result.truePeakDbtp > 0.3)
+        assertEquals(0.629, result.truePeakDbtp, 0.1)
     }
 
     private fun analyze(

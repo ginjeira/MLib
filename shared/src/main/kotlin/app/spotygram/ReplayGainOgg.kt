@@ -139,7 +139,7 @@ private fun parseVorbisComments(data: ByteArray, start: Int): ReplayGainInfo? {
     val effectiveTrack = gain ?: r128Track
     val effectiveAlbum = albumGain ?: r128Album
     val effectiveGain = effectiveTrack ?: effectiveAlbum ?: return null
-    return ReplayGainInfo(effectiveGain, peak, effectiveAlbum, albumPeak)
+    return ReplayGainInfo(effectiveGain, peak, effectiveAlbum, albumPeak, effectiveTrack)
 }
 
 private fun parseNumber(value: String): Float? {

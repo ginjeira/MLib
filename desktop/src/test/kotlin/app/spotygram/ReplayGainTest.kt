@@ -20,6 +20,7 @@ class ReplayGainTest {
             )
         val info = ReplayGain.read(file)
         assertEquals(-7.23f, info!!.gainDb, 0.001f)
+        assertEquals(-7.23f, info.trackGainDb!!, 0.001f)
         assertEquals(0.987f, info.peak!!, 0.001f)
     }
 
@@ -87,6 +88,7 @@ class ReplayGainTest {
         val info = ReplayGain.read(file)!!
         assertEquals(-4.5f, info.gainDb, 0.001f)
         assertEquals(-4.5f, info.albumGainDb!!, 0.001f)
+        assertNull(info.trackGainDb)
         assertNull(info.peak)
         assertEquals(0.75f, info.albumPeak!!, 0.001f)
     }
@@ -120,6 +122,7 @@ class ReplayGainTest {
         val info = ReplayGain.read(file)!!
         assertEquals(-3.25f, info.gainDb, 0.001f)
         assertEquals(-3.25f, info.albumGainDb!!, 0.001f)
+        assertNull(info.trackGainDb)
         assertNull(info.peak)
         assertEquals(0.7f, info.albumPeak!!, 0.001f)
     }

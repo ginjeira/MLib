@@ -40,10 +40,12 @@ sealed interface PlaybackGainLookup {
  * result: [fallbackGainTarget] provides a real non-boosting level when no measured or tag data
  * exists. Only a track with no usable identity at all yields [PlaybackGainLookup.NotReady].
  *
- * A current `UNSUPPORTED`/`ERROR` record is terminal for the same freshness rules as `READY`
+ * A current `UNSUPPORTED` record is terminal for the same freshness rules as `READY`
  * (payload key, size, mtime and analysis version): it resolves the fallback with
- * `pending = false` instead of asking for another measurement. It only becomes eligible again
- * when the payload identity/size/mtime or [LOUDNESS_ANALYSIS_VERSION] changes.
+ * `pending = false` instead of asking for another measurement. A current `ERROR` record is a
+ * retryable measurement failure, so the fallback stays `pending = true` and can upgrade when
+ * a retry succeeds. Both become eligible again when the payload identity/size/mtime or
+ * [LOUDNESS_ANALYSIS_VERSION] changes.
  */
 class PlaybackGainResolver(private val app: SpotygramApp) {
     private data class CacheKey(
@@ -66,7 +68,7 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
     @Synchronized
     fun load(trackId: String, albumMode: Boolean = false): PlaybackGainLookup {
         val track = app.track(trackId) ?: return PlaybackGainLookup.NotReady
-        val file = track.path.takeIf { it.isNotEmpty() }?.let(::File)?.takeIf { it.isFile }
+        val file = sourceFile(track)
         val size = file?.length() ?: track.size.toLong().takeIf { it > 0 } ?: 0L
         val mtime = file?.lastModified() ?: 0L
 
@@ -128,6 +130,20 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
         cacheValue = null
     }
 
+    private fun sourceFile(track: Track): File? {
+        val files =
+            try {
+                app.telegram.files
+            } catch (_: Throwable) {
+                emptyMap<Int, FileState>()
+            }
+        return loudnessSourceFile(track, files)
+            ?: track.path
+                .takeIf { it.isNotEmpty() }
+                ?.let(::File)
+                ?.takeIf { it.isFile && it.length() > 0L }
+    }
+
     private fun resolve(
         track: Track,
         file: File?,
@@ -158,7 +174,7 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
                 ?.toAnalysis()
         val terminalCurrent =
             candidates.any {
-                (it.status == LoudnessStatus.UNSUPPORTED || it.status == LoudnessStatus.ERROR) &&
+                it.status == LoudnessStatus.UNSUPPORTED &&
                     it.isCurrentFor(file, track)
             }
         val target = resolveGainTarget(analysis, replayInfo, settings)
@@ -170,7 +186,8 @@ class PlaybackGainResolver(private val app: SpotygramApp) {
         if (!known) return PlaybackGainLookup.NotReady
         // A valid READY record is final even when it cannot produce a gain (silent/short
         // input maps to a non-finite LUFS). The same holds for a current terminal
-        // UNSUPPORTED/ERROR record. Only a missing/stale record is worth analyzing.
+        // UNSUPPORTED record. A current ERROR record is retryable (bounded by the app's
+        // retry gate), and a missing/stale record is worth analyzing.
         val pending =
             settings.mode == LoudnessMode.MEASURED &&
                 target.gainDb == null &&

@@ -158,6 +158,7 @@ private data class MixContext(
     val exists: Boolean,
     val mixEnabled: Boolean,
     val mixOverride: Boolean = false,
+    val libraryReady: Boolean = true,
 ) {
     val mixActive: Boolean
         get() = mixOverride || (playlistId != null && exists && mixEnabled)
@@ -315,6 +316,15 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private var cleanupPosition: Long? = null
     private var pendingStart: Job? = null
     private var closed = false
+    private var applyingEngineMode = false
+    private var observedRepeatDuringApply: Int? = null
+    private var observedShuffleDuringApply: Boolean? = null
+    private var pendingEngineRepeatEcho: Int? = null
+    private var pendingEngineShuffleEcho: Boolean? = null
+    private var pendingControllerRepeat: Int? = null
+    private var pendingControllerShuffle: Boolean? = null
+    private val clearRepeatEcho = Runnable { pendingEngineRepeatEcho = null }
+    private val clearShuffleEcho = Runnable { pendingEngineShuffleEcho = null }
     private val moodState = MutableStateFlow(MoodContinuationState())
     val moodContinuation: StateFlow<MoodContinuationState> = moodState.asStateFlow()
     private var moodJob: Job? = null
@@ -364,6 +374,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         val cursor: Int,
         val position: Long,
         val mode: PlaybackMode,
+        val pathMode: PlaybackMode = mode,
         val progress: Map<String, PlaybackProgress?> = emptyMap(),
         val sourcePlaylistId: Long? = null,
         val mixOverride: Boolean = false,
@@ -416,12 +427,16 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     .collect { exo.setEqualizerCurve(it) }
             }
         if (measuredGainPlayback) {
-            exo.setGainEnabled(app.loudnessSettings().mode != LoudnessMode.OFF)
-            exo.setNormalizationLimiter(
-                if (app.loudnessSettings().mode != LoudnessMode.OFF)
-                    limiterConfig(app.loudnessSettings().ceilingDbtp)
-                else null
-            )
+            if (exo.isExternalMode()) {
+                exo.setNormalizationBypass(true)
+            } else {
+                exo.setGainEnabled(app.loudnessSettings().mode != LoudnessMode.OFF)
+                exo.setNormalizationLimiter(
+                    if (app.loudnessSettings().mode != LoudnessMode.OFF)
+                        limiterConfig(app.loudnessSettings().ceilingDbtp)
+                    else null
+                )
+            }
             normalizationJob =
                 scope.launch {
                     combine(
@@ -436,14 +451,23 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                                 preampDb = preamp,
                                 albumMode = false,
                                 ceilingDbtp = ceiling,
+                                limiterHeadroomDb = limiterHeadroomFor(mode, ceiling),
                             )
                         }
                         .collect { settings ->
+                            val external = exo.isExternalMode()
+                            // Keep the stored limiter config and enabled flag current even while
+                            // an external stream is active, then reassert the bypass so radio or
+                            // podcasts never pick up music normalization/limiting.
                             exo.setNormalizationLimiter(
                                 if (settings.mode != LoudnessMode.OFF)
                                     limiterConfig(settings.ceilingDbtp)
                                 else null
                             )
+                            if (external) {
+                                exo.setGainEnabled(settings.mode != LoudnessMode.OFF)
+                                exo.setNormalizationBypass(true)
+                            }
                             gainSettingsVersion++
                             gainResolver.invalidate()
                             replayGainJob?.cancel()
@@ -452,6 +476,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             nextReplayGainJob = null
                             lastPrefetchKey = null
                             prefetchUpcomingAnalysis()
+                            if (external) return@collect
                             // While a composite owns or prepares the engines, never clear or
                             // re-apply the incoming gain; defer the whole refresh until the
                             // handoff or cancellation restores them.
@@ -511,11 +536,19 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             scope.launch {
                 combine(
                         app.library.state,
+                        app.libraryLoaded,
                         sourcePlaylistIdState,
                         mixOverrideState,
-                    ) { state, id, override ->
+                    ) { state, loaded, id, override ->
                         val playlist = id?.let { pid -> state.playlists.firstOrNull { it.id == pid } }
-                        MixContext(id, playlist != null, playlist?.mixEnabled == true, override)
+                        val ready = loaded || state != LibraryState()
+                        MixContext(
+                            id,
+                            playlist != null,
+                            playlist?.mixEnabled == true,
+                            override,
+                            libraryReady = ready,
+                        )
                     }
                     .distinctUntilChanged()
                     .collect { context ->
@@ -540,6 +573,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 var written = ""
                 var writtenPlaylistId: Long? = null
                 var writtenMixOverride = false
+                var writtenSavedMode: PlaybackMode? = null
+                var writtenPathMode: PlaybackMode? = null
                 var playlistWritten = false
                 var writtenPosition: List<Any?>? = null
                 val queuePrefs = app.getSharedPreferences("playback_queue")
@@ -558,7 +593,12 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         !playlistWritten ||
                             writtenPlaylistId != s.sourcePlaylistId ||
                             writtenMixOverride != s.mixOverride
-                    if (written != s.version || contextChanged) {
+                    if (
+                        written != s.version ||
+                            contextChanged ||
+                            writtenSavedMode != s.mode ||
+                            writtenPathMode != s.pathMode
+                    ) {
                         queuePrefs
                             .edit()
                             .putString("version", s.version)
@@ -566,18 +606,26 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             .putString("path", JSONArray(s.path).toString())
                             .putInt("cursor", s.cursor)
                             .putLong("position", s.position)
+                            // Legacy mode keys always carry the saved phone mode. Transient
+                            // Android Auto/controller modes are only reflected by the path
+                            // snapshot fields below so a restart restores the saved mode.
                             .putBoolean("shuffle", s.mode.shuffle)
                             .putString("order", s.mode.order.name)
                             .putInt("repeat", s.mode.repeat)
+                            .putString("path_order", s.pathMode.order.name)
+                            .putInt("path_repeat", s.pathMode.repeat)
                             .putLong("playlist_id", s.sourcePlaylistId ?: 0L)
                             .putBoolean("mix_override", s.mixOverride)
                             .commit()
                         written = s.version
                         writtenPlaylistId = s.sourcePlaylistId
                         writtenMixOverride = s.mixOverride
+                        writtenSavedMode = s.mode
+                        writtenPathMode = s.pathMode
                         playlistWritten = true
                     }
-                    val randomPath = if (s.mode.random) JSONArray(s.path).toString() else null
+                    val randomPath =
+                        if (s.pathMode.random) JSONArray(s.path).toString() else null
                     val positionState =
                         listOf(
                             s.version,
@@ -586,6 +634,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             s.mode.shuffle,
                             s.mode.order.name,
                             s.mode.repeat,
+                            s.pathMode.order.name,
+                            s.pathMode.repeat,
                             randomPath,
                         )
                     if (writtenPosition != positionState) {
@@ -596,6 +646,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             .putLong("position", s.position)
                             .putBoolean("shuffle", s.mode.shuffle)
                             .putString("order", s.mode.order.name)
+                            .putString("path_order", s.pathMode.order.name)
+                            .putInt("path_repeat", s.pathMode.repeat)
                             .putString("random_path", randomPath)
                             .putInt("repeat", s.mode.repeat)
                             .commit()
@@ -744,6 +796,34 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     requestMoodCheck()
                 }
 
+                override fun onRepeatModeChanged(repeatMode: Int) {
+                    if (exo.isExternalMode()) return
+                    if (applyingEngineMode) {
+                        observedRepeatDuringApply = repeatMode
+                        return
+                    }
+                    if (pendingEngineRepeatEcho == repeatMode) {
+                        pendingEngineRepeatEcho = null
+                        handler.removeCallbacks(clearRepeatEcho)
+                        return
+                    }
+                    handleControllerModeChange(repeat = repeatMode)
+                }
+
+                override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                    if (exo.isExternalMode()) return
+                    if (applyingEngineMode) {
+                        observedShuffleDuringApply = shuffleModeEnabled
+                        return
+                    }
+                    if (pendingEngineShuffleEcho == shuffleModeEnabled) {
+                        pendingEngineShuffleEcho = null
+                        handler.removeCallbacks(clearShuffleEcho)
+                        return
+                    }
+                    handleControllerModeChange(shuffle = shuffleModeEnabled)
+                }
+
                 override fun onPositionDiscontinuity(
                     oldPosition: Player.PositionInfo,
                     newPosition: Player.PositionInfo,
@@ -861,7 +941,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     sourcePlaylistIdState.value = restored.sourcePlaylistId
                     mixOverrideState.value = restored.mixOverride
                     lastPrefetchKey = null
-                    if (restored.mode.order != mode.order) resetOrder(current)
+                    if (restored.pathMode.order != mode.order) resetOrder(current)
                     // An active radio stream owns the engine; keep the restored queue in memory
                     // without replacing the stream. A radio last-kind also keeps the saved queue
                     // in memory only, so Android Auto never installs/auto-resumes the wrong item.
@@ -882,6 +962,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 if (pendingForced) moodForced = true
                 restoring = false
                 syncMixContextBaseline()
+                applyPendingControllerMode()
                 changed()
                 prefetchUpcomingAnalysis()
                 app.listeningCache.ready()
@@ -900,6 +981,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 moodPendingStart = null
                 resetMoodQueueState()
                 restoring = false
+                pendingControllerRepeat = null
+                pendingControllerShuffle = null
                 lastPrefetchKey = null
                 syncMixContextBaseline()
                 app.notices.emit(friendly(e))
@@ -1028,14 +1111,21 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         ids = tracks.map { it.id }
         val state = app.library.state.value
         val resolvedSourcePlaylistId =
-            sourcePlaylistId?.takeIf { id -> state.playlists.any { it.id == id } }
+            if (app.isLibraryReady()) {
+                sourcePlaylistId?.takeIf { id -> state.playlists.any { it.id == id } }
+            } else {
+                sourcePlaylistId
+            }
         sourcePlaylistIdState.value = resolvedSourcePlaylistId
         mixOverrideState.value = mixOverride
         syncMixContextBaseline()
         val desiredMode = PlaybackMode(order, normalizedRepeat(order, repeat))
         if (persistMode) {
             transientMode = null
-            if (desiredMode != savedMode) {
+            if (
+                desiredMode != savedMode ||
+                    !app.getSharedPreferences("playback_mode").contains("order")
+            ) {
                 app.persistPlaybackMode(desiredMode)
                 gainResolver.invalidate()
             }
@@ -1183,14 +1273,65 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         cursor = path.indexOf(selected).coerceAtLeast(0)
     }
 
+    /**
+     * Keeps the engine's native repeat/shuffle subordinate to the queue-managed path. The
+     * queue always owns shuffle ordering and REPEAT_ALL path cycling, so the native engine
+     * only ever sees REPEAT_MODE_ONE for repeat-one and REPEAT_MODE_OFF otherwise; native
+     * shuffle is always disabled. Both are applied unconditionally on every window/mode
+     * change so a stale native REPEAT_ALL/shuffle left by a controller cannot loop or
+     * reorder the bounded previous/current/next window.
+     */
+    private fun applyEngineMode() {
+        handler.removeCallbacks(clearRepeatEcho)
+        handler.removeCallbacks(clearShuffleEcho)
+        val previousRepeat =
+            runCatching { exo.repeatMode }.getOrDefault(Player.REPEAT_MODE_OFF)
+        val previousShuffle =
+            runCatching { exo.shuffleModeEnabled }.getOrDefault(false)
+        observedRepeatDuringApply = null
+        observedShuffleDuringApply = null
+        applyingEngineMode = true
+        var appliedRepeat = previousRepeat
+        try {
+            exo.applyPlaybackRepeatMode(mode.repeat)
+            appliedRepeat =
+                runCatching { exo.repeatMode }.getOrDefault(previousRepeat)
+            exo.shuffleModeEnabled = false
+        } finally {
+            applyingEngineMode = false
+        }
+        val observedRepeat = observedRepeatDuringApply
+        val observedShuffle = observedShuffleDuringApply
+        observedRepeatDuringApply = null
+        observedShuffleDuringApply = null
+        pendingEngineRepeatEcho =
+            if (appliedRepeat != previousRepeat && observedRepeat == null) {
+                handler.post(clearRepeatEcho)
+                appliedRepeat
+            } else {
+                null
+            }
+        pendingEngineShuffleEcho =
+            if (previousShuffle && observedShuffle == null) {
+                handler.post(clearShuffleEcho)
+                false
+            } else {
+                null
+            }
+    }
+
     private fun window(preserve: Boolean = false, position: Long? = null) {
         handler.removeCallbacks(slide)
         if (ids.isEmpty()) {
             lastPrefetchKey = null
             app.listeningCache.setWindow(emptyList())
             editing = true
-            exo.clearMediaItems()
-            editing = false
+            try {
+                applyEngineMode()
+                exo.clearMediaItems()
+            } finally {
+                editing = false
+            }
             return
         }
         val n = ids.size
@@ -1228,9 +1369,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         app.listeningCache.setWindow(listOfNotNull(previous, item, next).map { it.mediaId })
         editing = true
         try {
-            exo.repeatMode =
-                if (mode.repeat == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE
-                else Player.REPEAT_MODE_OFF
+            applyEngineMode()
             if (preserve && exo.currentMediaItem?.mediaId == item.mediaId) {
                 val index = exo.currentMediaItemIndex
                 if (index > 0) exo.removeMediaItems(0, index)
@@ -1355,7 +1494,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     }
 
     private fun normalizedGainDb(gainDb: Float?): Float =
-        if (gainDb != null && gainDb.isFinite()) gainDb else 0f
+        normalizationTargetGainDb(gainDb, app.loudnessSettings().preampDb)
 
     /**
      * Applies a resolved gain to the audible item, skipping an identical installed target so a
@@ -1407,9 +1546,16 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private fun currentMixContext(): MixContext {
         val id = sourcePlaylistIdState.value
         val override = mixOverrideState.value
-        if (id == null) return MixContext(null, false, false, override)
+        val libraryReady = app.isLibraryReady()
+        if (id == null) return MixContext(null, false, false, override, libraryReady)
         val playlist = app.library.state.value.playlists.firstOrNull { it.id == id }
-        return MixContext(id, playlist != null, playlist?.mixEnabled == true, override)
+        return MixContext(
+            id,
+            playlist != null,
+            playlist?.mixEnabled == true,
+            override,
+            libraryReady = libraryReady,
+        )
     }
 
     /**
@@ -1471,11 +1617,19 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         val fade = effectiveCrossfadeSeconds()
         val loudnessMode = app.loudnessSettings().mode
         val repeatOne = mode.repeat == Player.REPEAT_MODE_ONE
+        val currentAvailability =
+            currentId?.let { id -> "$id@${app.loudnessAvailabilityKey(id)}" }.orEmpty()
+        val upcomingAvailability =
+            upcoming.joinToString(",") { id -> "$id@${app.loudnessAvailabilityKey(id)}" }
         val key =
             buildString {
                 append(currentId.orEmpty())
                 append('|')
                 append(upcoming.joinToString(","))
+                append('|')
+                append(currentAvailability)
+                append('|')
+                append(upcomingAvailability)
                 append('|')
                 append(fade)
                 append('|')
@@ -1511,7 +1665,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         val previous = lastMixContext
         if (previous == null) {
             lastMixContext = context
-            if (context.playlistId != null && !context.exists) {
+            if (context.libraryReady && context.playlistId != null && !context.exists) {
                 handleMissingSourcePlaylist(context.mixActive, context.mixActive)
             }
             return
@@ -1519,7 +1673,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         if (previous == context) return
         lastMixContext = context
         if (previous.playlistId != context.playlistId) {
-            if (context.playlistId != null && !context.exists) {
+            if (context.libraryReady && context.playlistId != null && !context.exists) {
                 handleMissingSourcePlaylist(previous.mixActive, context.mixActive)
             }
             return
@@ -1529,7 +1683,10 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             return
         }
         if (!context.exists) {
-            handleMissingSourcePlaylist(previous.mixActive, context.mixActive)
+            // While the library is still loading an unknown playlist is deferred, not dropped.
+            if (context.libraryReady) {
+                handleMissingSourcePlaylist(previous.mixActive, context.mixActive)
+            }
             return
         }
         if (previous.mixActive != context.mixActive) handleMixToggled(context.mixActive)
@@ -2852,6 +3009,105 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         job.start()
     }
 
+    /**
+     * Applies a controller-originated repeat/shuffle change as a transient queue mode so the
+     * Android Auto controls stay in sync without overwriting the phone's saved preference.
+     */
+    private fun handleControllerModeChange(
+        repeat: Int? = null,
+        shuffle: Boolean? = null,
+    ) {
+        if (closed) return
+        if (restoring) {
+            if (repeat != null) pendingControllerRepeat = repeat
+            if (shuffle != null) pendingControllerShuffle = shuffle
+            return
+        }
+        if (blockedByCleanup()) return
+        val currentMode = mode
+        val requestedOrder =
+            when (shuffle) {
+                null -> currentMode.order
+                true ->
+                    if (currentMode.shuffle) currentMode.order else PlaybackOrder.SHUFFLE
+                false -> PlaybackOrder.ORDERED
+            }
+        val requestedRepeat =
+            (repeat ?: currentMode.repeat).coerceIn(
+                Player.REPEAT_MODE_OFF,
+                Player.REPEAT_MODE_ALL,
+            )
+        val updated =
+            PlaybackMode(requestedOrder, normalizedRepeat(requestedOrder, requestedRepeat))
+        if (updated == currentMode) {
+            // A controller command can leave the native engine in the raw requested state
+            // (for example REPEAT_ALL on a single engine). Reassert the subordinate mapping
+            // even when the logical queue mode does not change.
+            applyEngineMode()
+            return
+        }
+        val previousOrder = currentMode.order
+        val selected = current
+        moodForced = false
+        interruptMoodContinuation(
+            resetPrompt = true,
+            clearActive = true,
+            resetSuppression = true,
+        )
+        cancelCrossfadeTransition()
+        transientMode = updated
+        if (previousOrder != updated.order) resetOrder(selected)
+        lastPrefetchKey = null
+        window(preserve = true)
+        prefetchUpcomingAnalysis()
+        changed()
+        if (exo.isPlaying) scheduleCrossfade(exo.duration)
+        requestMoodCheck()
+    }
+
+    private fun applyPendingControllerMode() {
+        val repeat = pendingControllerRepeat
+        val shuffle = pendingControllerShuffle
+        pendingControllerRepeat = null
+        pendingControllerShuffle = null
+        if (closed || restoring) return
+        if (repeat != null || shuffle != null) {
+            handleControllerModeChange(repeat = repeat, shuffle = shuffle)
+        }
+    }
+
+    /** True while the startup restore is still running. */
+    fun isRestoring(): Boolean = restoring
+
+    /** True while a start is queued behind startup restore. */
+    fun hasPendingStart(): Boolean = hasPendingQueueStart()
+
+    /** Suspends until the initial restore finishes (successfully or after reporting failure). */
+    suspend fun awaitRestore() {
+        restoringJob?.join()
+    }
+
+    /** Suspends until every queued start behind restore has run or been cancelled. */
+    suspend fun awaitPendingStart() {
+        while (true) {
+            val job = pendingStart ?: moodPendingStart ?: return
+            if (!job.isActive) {
+                if (pendingStart === job) pendingStart = null
+                if (moodPendingStart === job) moodPendingStart = null
+                return
+            }
+            job.join()
+            if (pendingStart === job) pendingStart = null
+            if (moodPendingStart === job) moodPendingStart = null
+        }
+    }
+
+    /** Suspends until restore and any deferred start have installed their window. */
+    suspend fun awaitReady() {
+        awaitRestore()
+        awaitPendingStart()
+    }
+
     fun setMode(
         order: PlaybackOrder = savedMode.order,
         repeat: Int = savedMode.repeat,
@@ -3224,17 +3480,19 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 )
             saves.trySend(
                 Saved(
-                    version,
-                    ids,
-                    path,
-                    cursor,
-                    (cleanupPosition ?: exo.currentPosition.coerceAtLeast(0)).let {
-                        if (exo.duration > 0 && it >= exo.duration) 0 else it
-                    },
-                    mode,
-                    progressUpdates.toMap(),
-                    sourcePlaylistIdState.value,
-                    mixOverrideState.value,
+                    version = version,
+                    ids = ids,
+                    path = path,
+                    cursor = cursor,
+                    position =
+                        (cleanupPosition ?: exo.currentPosition.coerceAtLeast(0)).let {
+                            if (exo.duration > 0 && it >= exo.duration) 0 else it
+                        },
+                    mode = savedMode,
+                    pathMode = mode,
+                    progress = progressUpdates.toMap(),
+                    sourcePlaylistId = sourcePlaylistIdState.value,
+                    mixOverride = mixOverrideState.value,
                 )
             )
             app.playbackCheckpoints.tryEmit(Unit)
@@ -3264,7 +3522,23 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 ?: if (progress.getBoolean(if (legacy) "queue_shuffle" else "shuffle", false))
                     PlaybackOrder.SHUFFLE
                 else PlaybackOrder.ORDERED
-        val random = restoredOrder == PlaybackOrder.RANDOM
+        val restoredRepeat =
+            normalizedRepeat(
+                restoredOrder,
+                progress.getInt(
+                    if (legacy) "queue_repeat" else "repeat",
+                    Player.REPEAT_MODE_OFF,
+                ),
+            )
+        val restoredPathOrder =
+            runCatching { PlaybackOrder.valueOf(progress.getString("path_order", "")!!) }
+                .getOrNull() ?: restoredOrder
+        val restoredPathRepeat =
+            normalizedRepeat(
+                restoredPathOrder,
+                progress.getInt("path_repeat", restoredRepeat),
+            )
+        val random = restoredPathOrder == PlaybackOrder.RANDOM
         val rawOrder =
             if (random)
                 runCatching {
@@ -3283,7 +3557,8 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 restoredPath.chunked(n).any { it.toSet().size != n }
         )
             restoredPath =
-                if (restoredOrder == PlaybackOrder.REVERSED) restoredIds.indices.reversed().toList()
+                if (restoredPathOrder == PlaybackOrder.REVERSED)
+                    restoredIds.indices.reversed().toList()
                 else restoredIds.indices.toList()
         val oldCursor =
             if (legacy) {
@@ -3309,34 +3584,28 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             if (originalId == selectedId)
                 progress.getLong(if (legacy) "queue_position" else "position", 0).coerceAtLeast(0)
             else resumePosition(selectedId)
+        val rawPlaylistId =
+            if (legacy) null else queue.getLong("playlist_id", 0L).takeIf { it > 0L }
         val restoredPlaylistId =
             if (legacy) {
                 null
+            } else if (!app.isLibraryReady()) {
+                rawPlaylistId
             } else {
-                queue
-                    .getLong("playlist_id", 0L)
-                    .takeIf { id ->
-                        id > 0L && app.library.state.value.playlists.any { it.id == id }
-                    }
+                rawPlaylistId?.takeIf { id ->
+                    app.library.state.value.playlists.any { it.id == id }
+                }
             }
         val restoredMixOverride =
             if (legacy) false else queue.getBoolean("mix_override", false)
         return Saved(
-            version,
-            restoredIds,
-            restoredPath,
-            c,
-            if (duration > 0 && pos >= duration) 0 else pos,
-            PlaybackMode(
-                restoredOrder,
-                normalizedRepeat(
-                    restoredOrder,
-                    progress.getInt(
-                        if (legacy) "queue_repeat" else "repeat",
-                        Player.REPEAT_MODE_OFF,
-                    ),
-                ),
-            ),
+            version = version,
+            ids = restoredIds,
+            path = restoredPath,
+            cursor = c,
+            position = if (duration > 0 && pos >= duration) 0 else pos,
+            mode = PlaybackMode(restoredOrder, restoredRepeat),
+            pathMode = PlaybackMode(restoredPathOrder, restoredPathRepeat),
             sourcePlaylistId = restoredPlaylistId,
             mixOverride = restoredMixOverride,
         )
@@ -3349,6 +3618,12 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         moodPendingStart = null
         handler.removeCallbacks(slide)
         handler.removeCallbacks(persistSpeed)
+        handler.removeCallbacks(clearRepeatEcho)
+        handler.removeCallbacks(clearShuffleEcho)
+        pendingControllerRepeat = null
+        pendingControllerShuffle = null
+        pendingEngineRepeatEcho = null
+        pendingEngineShuffleEcho = null
         resetMoodQueueState()
         cancelSleepTimer()
         persistSpeed.run()

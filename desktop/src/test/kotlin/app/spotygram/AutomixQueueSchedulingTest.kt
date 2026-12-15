@@ -17,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Test
 
@@ -1289,9 +1290,582 @@ class AutomixQueueSchedulingTest {
             if (!closed) runBlocking { queue.close().join() }
         }
     }
+
+    @Test
+    fun aaTransientStartIgnoresSavedRepeatOneAndActivatesMixWithEightSeconds() = withQueueApp(
+        mapOf("current.mp3" to analysis(120.0), "next.mp3" to analysis(120.0))
+    ) { app, platform, root ->
+        val currentFile = File(root, "current.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val nextFile = File(root, "next.mp3").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        val current = track("current", currentFile, "current-key")
+        val next = track("next", nextFile, "next-key")
+        app.library.state.value =
+            LibraryState(
+                tracks = listOf(current, next),
+                playlists = listOf(mixPlaylist(id = 1L, mixEnabled = true)),
+            )
+        app.changeMoodContinuationMode(MoodContinuationMode.OFF)
+        app.changeCrossfadeSeconds(0)
+        app.persistPlaybackMode(PlaybackMode(PlaybackOrder.SHUFFLE, Player.REPEAT_MODE_ONE))
+        val player = TrueMixTestPlayer().apply { durationMs = 20_000L }
+        val queue = PlaybackQueue(app, player)
+        try {
+            awaitCondition { !queue.isRestoring() }
+            val mode = autoMusicStartMode()
+            assertTrue(
+                queue.startAndReport(
+                    listOf(current, next),
+                    0,
+                    mode.order,
+                    mode.repeat,
+                    persistMode = false,
+                    sourcePlaylistId = 1L,
+                )
+            )
+            assertEquals(PlaybackMode(PlaybackOrder.SHUFFLE, Player.REPEAT_MODE_ONE), app.playbackMode.value)
+            assertEquals(Player.REPEAT_MODE_OFF, player.repeatMode)
+            assertFalse(player.shuffleModeEnabled)
+            assertTrue(queue.isMixQueueActive())
+            assertEquals(listOf(0, 1), queue.snapshot().order)
+            awaitCondition {
+                app.cachedMixAnalysis(current.id) != null &&
+                    app.cachedMixAnalysis(next.id) != null
+            }
+            // Mix uses the 8s effective fallback even with the general crossfade off.
+            player.setPosition(8_000L)
+            player.notifyPlaying(true)
+            awaitCondition { player.beginTrueMixCalls.get() > 0 }
+            val plan = player.begunPlan.get()
+            assertNotNull(plan)
+            assertEquals(8_000L, plan!!.fadeDurationMs)
+            assertFalse(platform.logs.any { it.contains("reason=repeat_one") })
+            assertEquals(PlaybackMode(PlaybackOrder.SHUFFLE, Player.REPEAT_MODE_ONE), app.playbackMode.value)
+        } finally {
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
+    fun aaSingleSelectedTrackKeepsMixContextAndTransientOrderedMode() = withQueueApp(
+        emptyMap()
+    ) { app, _, root ->
+        val tracks =
+            listOf("a", "b", "c").map { id ->
+                track(
+                    id,
+                    File(root, "$id.mp3").apply { writeBytes(byteArrayOf(id[0].code.toByte())) },
+                    "$id-key",
+                )
+            }
+        app.library.state.value =
+            LibraryState(
+                tracks = tracks,
+                playlists = listOf(mixPlaylist(id = 1L, mixEnabled = true)),
+            )
+        app.changeMoodContinuationMode(MoodContinuationMode.OFF)
+        app.persistPlaybackMode(PlaybackMode(PlaybackOrder.SHUFFLE, Player.REPEAT_MODE_ONE))
+        val player = TrueMixTestPlayer().apply { durationMs = 20_000L }
+        val queue = PlaybackQueue(app, player)
+        try {
+            awaitCondition { !queue.isRestoring() }
+            val mode = autoMusicStartMode()
+            assertTrue(
+                queue.startAndReport(
+                    tracks,
+                    1,
+                    mode.order,
+                    mode.repeat,
+                    persistMode = false,
+                    sourcePlaylistId = 1L,
+                )
+            )
+            awaitCondition { queue.sourcePlaylistId.value == 1L && queue.isMixQueueActive() }
+            assertEquals(listOf(0, 1, 2), queue.snapshot().order)
+            assertEquals(1, queue.snapshot().current)
+            assertEquals("b", player.currentMediaItem?.mediaId)
+            assertEquals(Player.REPEAT_MODE_OFF, player.repeatMode)
+            assertFalse(player.shuffleModeEnabled)
+            assertTrue(queue.snapshot().mixActive)
+        } finally {
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
+    fun controllerRepeatOnePropagatesAndSurvivesWindowRebuildsWithoutPersisting() = withQueueApp(
+        emptyMap()
+    ) { app, platform, root ->
+        val aFile = File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) }
+        val bFile = File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) }
+        val a = track("a", aFile, "a-key")
+        val b = track("b", bFile, "b-key")
+        app.library.state.value = LibraryState(tracks = listOf(a, b))
+        app.changeMoodContinuationMode(MoodContinuationMode.OFF)
+        app.changeCrossfadeSeconds(4)
+        val saved = PlaybackMode(PlaybackOrder.ORDERED, Player.REPEAT_MODE_OFF)
+        app.persistPlaybackMode(saved)
+        val player = TrueMixTestPlayer().apply { durationMs = 20_000L }
+        val queue = PlaybackQueue(app, player)
+        try {
+            awaitCondition { !queue.isRestoring() }
+            queue.start(
+                listOf(a, b),
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+            )
+            player.notifyControllerRepeatMode(Player.REPEAT_MODE_ONE)
+            awaitCondition { player.repeatMode == Player.REPEAT_MODE_ONE }
+            queue.select(1)
+            awaitCondition { player.currentMediaItem?.mediaId == "b" }
+            assertEquals(Player.REPEAT_MODE_ONE, player.repeatMode)
+            player.notifyPlaying(true)
+            awaitCondition {
+                platform.logs.any { it.contains("reason=repeat_one") }
+            }
+            assertEquals(saved, app.playbackMode.value)
+            assertTrue(queue.snapshot().ids == listOf("a", "b"))
+        } finally {
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
+    fun controllerRepeatAllLoopsPathAndShufflePreservesCurrentAndSavedMode() = withQueueApp(
+        emptyMap()
+    ) { app, _, root ->
+        val tracks =
+            listOf("a", "b", "c", "d").map { id ->
+                track(
+                    id,
+                    File(root, "$id.mp3").apply { writeBytes(byteArrayOf(id[0].code.toByte())) },
+                    "$id-key",
+                )
+            }
+        app.library.state.value = LibraryState(tracks = tracks)
+        app.changeMoodContinuationMode(MoodContinuationMode.OFF)
+        val saved = PlaybackMode(PlaybackOrder.REVERSED, Player.REPEAT_MODE_ONE)
+        app.persistPlaybackMode(saved)
+        val player = TrueMixTestPlayer().apply { durationMs = 20_000L }
+        val queue = PlaybackQueue(app, player)
+        try {
+            awaitCondition { !queue.isRestoring() }
+            queue.start(
+                tracks,
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+            )
+            // Repeat-all keeps looping through the queue-managed cycle path. The native
+            // engine repeat stays OFF so the bounded window can never loop on its own.
+            player.notifyControllerRepeatMode(Player.REPEAT_MODE_ALL)
+            assertEquals(Player.REPEAT_MODE_OFF, player.repeatMode)
+            queue.select(3)
+            awaitCondition { player.currentMediaItem?.mediaId == "d" }
+            awaitCondition { player.itemIds().contains("a") }
+            assertEquals(Player.REPEAT_MODE_OFF, player.repeatMode)
+            assertEquals(saved, app.playbackMode.value)
+
+            // Shuffle ON regenerates the path around the current track; native shuffle stays
+            // off so the engine window is never reordered behind the queue.
+            player.notifyControllerShuffleModeChanged(true)
+            awaitCondition { !player.shuffleModeEnabled && queue.snapshot().order.first() == 3 }
+            val shuffled = queue.snapshot()
+            assertEquals(listOf("a", "b", "c", "d"), shuffled.ids)
+            assertEquals(3, shuffled.current)
+            assertEquals(setOf(0, 1, 2, 3), shuffled.order.toSet())
+            assertEquals(3, shuffled.order.first())
+            assertEquals("d", player.currentMediaItem?.mediaId)
+            assertFalse(player.shuffleModeEnabled)
+            assertEquals(saved, app.playbackMode.value)
+
+            // Shuffle OFF restores the ordered path and preserves the current track.
+            player.notifyControllerShuffleModeChanged(false)
+            awaitCondition {
+                queue.snapshot().order == listOf(0, 1, 2, 3)
+            }
+            assertFalse(player.shuffleModeEnabled)
+            assertEquals(3, queue.snapshot().current)
+            assertEquals("d", player.currentMediaItem?.mediaId)
+            assertEquals(saved, app.playbackMode.value)
+        } finally {
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
+    fun sourcePlaylistContextSurvivesColdLibraryThenClearsWhenPlaylistRemoved() = withQueueApp(
+        emptyMap()
+    ) { app, _, root ->
+        val currentFile = File(root, "current.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val current = track("current", currentFile, "current-key")
+        app.library.state.value = LibraryState()
+        val player = TrueMixTestPlayer().apply { durationMs = 20_000L }
+        val queue = PlaybackQueue(app, player)
+        try {
+            awaitCondition { !queue.isRestoring() }
+            queue.start(
+                listOf(current),
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+                sourcePlaylistId = 7L,
+            )
+            // The library has not published any state yet: the requested context is kept.
+            assertEquals(7L, queue.sourcePlaylistId.value)
+            app.library.state.value =
+                LibraryState(
+                    tracks = listOf(current),
+                    playlists = listOf(mixPlaylist(id = 7L, mixEnabled = true)),
+                )
+            awaitCondition { queue.isMixQueueActive() && queue.sourcePlaylistId.value == 7L }
+            // Once the library is loaded and the playlist is truly absent it is cleared.
+            app.library.state.value =
+                LibraryState(tracks = listOf(current), playlists = emptyList())
+            awaitCondition { queue.sourcePlaylistId.value == null }
+            assertFalse(queue.isMixQueueActive())
+        } finally {
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
+    fun deferredRestoreAndStartCompleteThroughAwaitApi() = withStartedQueueApp { app, _, root ->
+        val currentFile = File(root, "current.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val nextFile = File(root, "next.mp3").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        val current = track("current", currentFile, "current-key")
+        val next = track("next", nextFile, "next-key")
+        app.library.state.value =
+            LibraryState(
+                tracks = listOf(current, next),
+                playlists = listOf(mixPlaylist(id = 7L, mixEnabled = true)),
+            )
+        val player = TrueMixTestPlayer().apply { durationMs = 20_000L }
+        val queue = PlaybackQueue(app, player)
+        try {
+            assertTrue(
+                queue.startAndReport(
+                    listOf(current, next),
+                    0,
+                    PlaybackOrder.ORDERED,
+                    Player.REPEAT_MODE_OFF,
+                    persistMode = false,
+                    sourcePlaylistId = 7L,
+                )
+            )
+            withTimeout(3_000L) { queue.awaitRestore() }
+            withTimeout(3_000L) { queue.awaitPendingStart() }
+            withTimeout(3_000L) { queue.awaitReady() }
+            assertFalse(queue.isRestoring())
+            assertFalse(queue.hasPendingStart())
+            assertEquals(listOf("current", "next"), queue.snapshot().ids)
+            assertEquals(7L, queue.sourcePlaylistId.value)
+            assertTrue(queue.isMixQueueActive())
+            assertEquals("current", player.currentMediaItem?.mediaId)
+            assertEquals(2, player.mediaItemCount)
+        } finally {
+            player.notifyPlaying(false)
+            queue.close().join()
+        }
+    }
+
+    @Test
+    fun singleEngineRepeatAllAndShuffleStaySubordinateToQueueWindow() = withQueueApp(
+        emptyMap()
+    ) { app, _, root ->
+        val tracks =
+            listOf("a", "b", "c").map { id ->
+                track(
+                    id,
+                    File(root, "$id.mp3").apply { writeBytes(byteArrayOf(id[0].code.toByte())) },
+                    "$id-key",
+                )
+            }
+        app.library.state.value = LibraryState(tracks = tracks)
+        app.changeMoodContinuationMode(MoodContinuationMode.OFF)
+        app.changeCrossfadeSeconds(0)
+        val saved = PlaybackMode(PlaybackOrder.ORDERED, Player.REPEAT_MODE_OFF)
+        app.persistPlaybackMode(saved)
+        val player =
+            TrueMixTestPlayer(trueCrossfade = false).apply {
+                durationMs = 20_000L
+                emulateNativeShuffleReorder = true
+            }
+        val queue = PlaybackQueue(app, player)
+        try {
+            awaitCondition { !queue.isRestoring() }
+            assertTrue(
+                queue.startAndReport(
+                    tracks,
+                    1,
+                    PlaybackOrder.ORDERED,
+                    Player.REPEAT_MODE_OFF,
+                    persistMode = false,
+                )
+            )
+            awaitCondition { player.currentMediaItem?.mediaId == "b" }
+            assertEquals(listOf("a", "b", "c"), player.itemIds())
+
+            // The raw controller sets native REPEAT_ALL. The queue converts it to a
+            // queue-managed repeat-all path and forces the single engine back to OFF.
+            player.notifyControllerRepeatMode(Player.REPEAT_MODE_ALL)
+            awaitCondition { player.repeatMode == Player.REPEAT_MODE_OFF }
+            assertEquals(Player.REPEAT_MODE_OFF, player.repeatMode)
+            assertFalse(player.shuffleModeEnabled)
+            assertEquals(listOf("a", "b", "c"), player.itemIds())
+
+            // Native auto-advance follows the bounded window and the queue path together.
+            player.simulateTrackEnded()
+            awaitCondition { player.currentMediaItem?.mediaId == "c" }
+            awaitCondition { queue.snapshot().current == 2 }
+            awaitCondition { player.itemIds() == listOf("b", "c", "a") }
+
+            player.simulateTrackEnded()
+            awaitCondition { player.currentMediaItem?.mediaId == "a" }
+            awaitCondition { queue.snapshot().current == 0 }
+            awaitCondition { player.itemIds() == listOf("c", "a", "b") }
+            assertEquals(Player.REPEAT_MODE_OFF, player.repeatMode)
+            assertFalse(player.shuffleModeEnabled)
+
+            // Controller shuffle changes the queue path around the current track. Even a
+            // native implementation that reorders its timeline is normalized back to the
+            // queue window and native shuffle is forced off.
+            player.notifyControllerShuffleModeChanged(true)
+            awaitCondition {
+                !player.shuffleModeEnabled &&
+                    queue.snapshot().current == 0 &&
+                    queue.snapshot().order.first() == 0
+            }
+            assertEquals("a", player.currentMediaItem?.mediaId)
+            assertEquals("a", player.itemIds().first())
+            assertEquals(Player.REPEAT_MODE_OFF, player.repeatMode)
+            assertEquals(saved, app.playbackMode.value)
+        } finally {
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
+    fun singleEngineRepeatOneKeepsQueueCursorAndEngineRepeatConsistent() = withQueueApp(
+        emptyMap()
+    ) { app, platform, root ->
+        val tracks =
+            listOf("a", "b").map { id ->
+                track(
+                    id,
+                    File(root, "$id.mp3").apply { writeBytes(byteArrayOf(id[0].code.toByte())) },
+                    "$id-key",
+                )
+            }
+        app.library.state.value = LibraryState(tracks = tracks)
+        app.changeMoodContinuationMode(MoodContinuationMode.OFF)
+        app.changeCrossfadeSeconds(4)
+        val saved = PlaybackMode(PlaybackOrder.ORDERED, Player.REPEAT_MODE_OFF)
+        app.persistPlaybackMode(saved)
+        val player = TrueMixTestPlayer(trueCrossfade = false).apply { durationMs = 20_000L }
+        val queue = PlaybackQueue(app, player)
+        try {
+            awaitCondition { !queue.isRestoring() }
+            queue.start(
+                tracks,
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+            )
+            player.notifyControllerRepeatMode(Player.REPEAT_MODE_ONE)
+            awaitCondition { player.repeatMode == Player.REPEAT_MODE_ONE }
+            assertEquals(0, queue.snapshot().current)
+            player.notifyPlaying(true)
+            assertFalse(platform.logs.any { it.contains("begin crossfade") })
+
+            player.simulateTrackEnded()
+            assertEquals("a", player.currentMediaItem?.mediaId)
+            assertEquals(0, queue.snapshot().current)
+            assertEquals(Player.REPEAT_MODE_ONE, player.repeatMode)
+            assertEquals(saved, app.playbackMode.value)
+
+            player.notifyControllerRepeatMode(Player.REPEAT_MODE_OFF)
+            awaitCondition { player.repeatMode == Player.REPEAT_MODE_OFF }
+            assertEquals(0, queue.snapshot().current)
+            assertEquals(saved, app.playbackMode.value)
+        } finally {
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
+    fun controllerModeChangesDuringRestoreAreDeferredAndApplied() = withStartedQueueApp {
+        app,
+        platform,
+        root ->
+        val tracks =
+            listOf("a", "b", "c").map { id ->
+                track(
+                    id,
+                    File(root, "$id.mp3").apply { writeBytes(byteArrayOf(id[0].code.toByte())) },
+                    "$id-key",
+                )
+            }
+        app.library.state.value = LibraryState(tracks = tracks)
+        app.changeMoodContinuationMode(MoodContinuationMode.OFF)
+        val saved = PlaybackMode(PlaybackOrder.ORDERED, Player.REPEAT_MODE_OFF)
+        app.persistPlaybackMode(saved)
+        platform
+            .preferences("playback_queue")
+            .edit()
+            .putString("version", "restore-seed")
+            .putString("ids", JSONArray(listOf("a", "b", "c")).toString())
+            .putString("path", JSONArray(listOf(0, 1, 2)).toString())
+            .putInt("cursor", 1)
+            .putLong("position", 0L)
+            .putBoolean("shuffle", false)
+            .putString("order", "ORDERED")
+            .putInt("repeat", Player.REPEAT_MODE_OFF)
+            .commit()
+        val player = TrueMixTestPlayer(trueCrossfade = false).apply { durationMs = 20_000L }
+        val queue = PlaybackQueue(app, player)
+        try {
+            assertTrue(queue.isRestoring())
+            player.notifyControllerRepeatMode(Player.REPEAT_MODE_ALL)
+            player.notifyControllerShuffleModeChanged(true)
+            awaitCondition {
+                !queue.isRestoring() &&
+                    queue.snapshot().ids == listOf("a", "b", "c") &&
+                    queue.snapshot().current == 1 &&
+                    queue.snapshot().order.first() == 1
+            }
+            assertEquals(setOf(0, 1, 2), queue.snapshot().order.toSet())
+            assertEquals(Player.REPEAT_MODE_OFF, player.repeatMode)
+            assertFalse(player.shuffleModeEnabled)
+            assertEquals(saved, app.playbackMode.value)
+        } finally {
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
+    fun aaTransientStartKeepsSavedModeInQueuePrefsAndRestoresAfterRestart() = runBlocking {
+        TestAppText.install()
+        val root = Files.createTempDirectory("mlib-aa-mode-restart").toFile()
+        val platform = AutomixQueuePlatform(root, emptyMap())
+        val tracks =
+            listOf("a", "b", "c").map { id ->
+                track(
+                    id,
+                    File(root, "$id.mp3").apply { writeBytes(byteArrayOf(id[0].code.toByte())) },
+                    "$id-key",
+                )
+            }
+        val saved = PlaybackMode(PlaybackOrder.SHUFFLE, Player.REPEAT_MODE_ALL)
+        platform
+            .preferences("playback_queue")
+            .edit()
+            .putString("version", "legacy-seed")
+            .putString("ids", JSONArray(listOf("a", "b", "c")).toString())
+            .putString("path", JSONArray(listOf(0, 1, 2)).toString())
+            .putInt("cursor", 0)
+            .putLong("position", 0L)
+            .putBoolean("shuffle", true)
+            .putString("order", "SHUFFLE")
+            .putInt("repeat", Player.REPEAT_MODE_ALL)
+            .putLong("playlist_id", 0L)
+            .putBoolean("mix_override", false)
+            .commit()
+        val app1 = SpotygramApp(platform)
+        app1.start()
+        app1.awaitLibrary()
+        app1.library.state.value = LibraryState(tracks = tracks)
+        app1.changeMoodContinuationMode(MoodContinuationMode.OFF)
+        app1.changeCrossfadeSeconds(0)
+        assertEquals(saved, app1.playbackMode.value)
+        val player1 = TrueMixTestPlayer().apply { durationMs = 20_000L }
+        val queue1 = PlaybackQueue(app1, player1)
+        try {
+            awaitCondition {
+                !queue1.isRestoring() && queue1.snapshot().ids == listOf("a", "b", "c")
+            }
+            assertTrue(
+                queue1.startAndReport(
+                    tracks,
+                    1,
+                    PlaybackOrder.ORDERED,
+                    Player.REPEAT_MODE_OFF,
+                    persistMode = false,
+                )
+            )
+            awaitCondition {
+                queue1.snapshot().current == 1 &&
+                    player1.currentMediaItem?.mediaId == "b"
+            }
+            awaitCondition {
+                val queuePrefs = platform.preferences("playback_queue")
+                val positionPrefs = platform.preferences("playback_position")
+                queuePrefs.getBoolean("shuffle", false) &&
+                    queuePrefs.getString("order", "") == "SHUFFLE" &&
+                    queuePrefs.getInt("repeat", -1) == Player.REPEAT_MODE_ALL &&
+                    queuePrefs.getString("path_order", "") == "ORDERED" &&
+                    queuePrefs.getInt("path_repeat", -1) == Player.REPEAT_MODE_OFF &&
+                    positionPrefs.getBoolean("shuffle", false) &&
+                    positionPrefs.getString("order", "") == "SHUFFLE" &&
+                    positionPrefs.getInt("repeat", -1) == Player.REPEAT_MODE_ALL &&
+                    positionPrefs.getString("path_order", "") == "ORDERED"
+            }
+            assertFalse(player1.shuffleModeEnabled)
+            assertEquals(Player.REPEAT_MODE_OFF, player1.repeatMode)
+            assertEquals(saved, app1.playbackMode.value)
+        } finally {
+            player1.notifyPlaying(false)
+            queue1.close().join()
+            app1.library.close()
+            app1.scope.cancel()
+        }
+
+        val app2 = SpotygramApp(platform)
+        app2.start()
+        app2.awaitLibrary()
+        app2.library.state.value = LibraryState(tracks = tracks)
+        app2.changeMoodContinuationMode(MoodContinuationMode.OFF)
+        try {
+            assertEquals(saved, app2.playbackMode.value)
+            val player2 = TrueMixTestPlayer().apply { durationMs = 20_000L }
+            val queue2 = PlaybackQueue(app2, player2)
+            try {
+                awaitCondition {
+                    !queue2.isRestoring() &&
+                        queue2.snapshot().ids == listOf("a", "b", "c") &&
+                        queue2.snapshot().current == 1
+                }
+                val restored = queue2.snapshot()
+                assertEquals(1, restored.order.first())
+                assertEquals(setOf(0, 1, 2), restored.order.toSet())
+                assertFalse(player2.shuffleModeEnabled)
+                assertEquals(Player.REPEAT_MODE_OFF, player2.repeatMode)
+                assertEquals(saved, app2.playbackMode.value)
+            } finally {
+                player2.notifyPlaying(false)
+                queue2.close().join()
+            }
+        } finally {
+            app2.library.close()
+            app2.scope.cancel()
+            root.deleteRecursively()
+        }
+    }
 }
 
-private class TrueMixTestPlayer : Player {
+private class TrueMixTestPlayer(private val trueCrossfade: Boolean = true) : Player {
     private val listeners = CopyOnWriteArrayList<Player.Listener>()
     private val items = CopyOnWriteArrayList<MediaItem>()
     @Volatile private var index = 0
@@ -1303,7 +1877,25 @@ private class TrueMixTestPlayer : Player {
     @Volatile private var baseTimeNs = System.nanoTime()
     @Volatile var durationMs = 20_000L
     @Volatile private var playbackParams = PlaybackParameters()
-    @Volatile override var repeatMode = Player.REPEAT_MODE_OFF
+    @Volatile private var repeat = Player.REPEAT_MODE_OFF
+    @Volatile private var shuffle = false
+    @Volatile var emulateNativeShuffleReorder = false
+    @Volatile var emulateNativeRepeatAllLoop = false
+    override var repeatMode: Int
+        get() = repeat
+        set(value) {
+            if (repeat == value) return
+            repeat = value
+            notifyRepeat(value)
+        }
+    override var shuffleModeEnabled: Boolean
+        get() = shuffle
+        set(value) {
+            if (shuffle == value) return
+            shuffle = value
+            if (value && emulateNativeShuffleReorder) reorderNativeShuffleTimeline()
+            notifyShuffle(value)
+        }
     @Volatile override var volume = 1f
     @Volatile var advancePosition = true
     val prepareTrueMixCalls = AtomicInteger()
@@ -1340,7 +1932,7 @@ private class TrueMixTestPlayer : Player {
     override val playbackParameters: PlaybackParameters
         get() = playbackParams
     override val supportsTrueCrossfade: Boolean
-        get() = true
+        get() = trueCrossfade
 
     fun setPosition(position: Long) {
         basePosition = position
@@ -1351,6 +1943,77 @@ private class TrueMixTestPlayer : Player {
         playbackParams = PlaybackParameters(speed)
         listeners.toList().forEach { it.onPlaybackParametersChanged(playbackParams) }
     }
+
+    private fun notifyRepeat(mode: Int) {
+        listeners.toList().forEach { it.onRepeatModeChanged(mode) }
+    }
+
+    private fun notifyShuffle(enabled: Boolean) {
+        listeners.toList().forEach { it.onShuffleModeEnabledChanged(enabled) }
+    }
+
+    fun notifyControllerRepeatMode(mode: Int) {
+        repeat = mode
+        notifyRepeat(mode)
+    }
+
+    fun notifyControllerShuffleModeChanged(enabled: Boolean) {
+        shuffle = enabled
+        if (enabled && emulateNativeShuffleReorder) reorderNativeShuffleTimeline()
+        notifyShuffle(enabled)
+    }
+
+    private fun reorderNativeShuffleTimeline() {
+        if (items.size <= 1) return
+        val current = items.getOrNull(index) ?: return
+        val reordered =
+            listOf(current) + items.filter { it.mediaId != current.mediaId }.reversed()
+        val newIndex = reordered.indexOfFirst { it.mediaId == current.mediaId }.coerceAtLeast(0)
+        items.clear()
+        items.addAll(reordered)
+        index = newIndex
+    }
+
+    fun simulateTrackEnded() {
+        val current = items.getOrNull(index) ?: return
+        val nextIndex =
+            when {
+                repeat == Player.REPEAT_MODE_ONE -> index
+                repeat == Player.REPEAT_MODE_ALL || emulateNativeRepeatAllLoop ->
+                    if (index < items.lastIndex) index + 1 else 0
+                index < items.lastIndex -> index + 1
+                else -> -1
+            }
+        if (nextIndex < 0) {
+            state = Player.STATE_ENDED
+            playing = false
+            basePosition = durationMs
+            listeners.toList().forEach {
+                it.onEvents(this, Player.Events(Player.EVENT_PLAYBACK_STATE_CHANGED))
+            }
+            return
+        }
+        val oldIndex = index
+        val oldPosition = currentPosition
+        val reason =
+            if (repeat == Player.REPEAT_MODE_ONE) Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+            else Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+        index = nextIndex
+        setPosition(0)
+        val nextItem = items[nextIndex]
+        val oldInfo = Player.PositionInfo(oldIndex, current, oldPosition)
+        val newInfo = Player.PositionInfo(nextIndex, nextItem, 0L)
+        listeners.toList().forEach {
+            it.onPositionDiscontinuity(
+                oldInfo,
+                newInfo,
+                Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+            )
+            it.onMediaItemTransition(nextItem, reason)
+        }
+    }
+
+    fun itemIds(): List<String> = items.map { it.mediaId }
 
     override fun prepare() {
         ready = true
@@ -1437,14 +2100,22 @@ private class TrueMixTestPlayer : Player {
         updated.subList(from, to).clear()
         items.clear()
         items.addAll(updated)
-        index = if (items.isEmpty()) 0 else index.coerceIn(0, items.lastIndex)
+        index =
+            when {
+                items.isEmpty() -> 0
+                index >= to -> index - (to - from)
+                index >= from -> from.coerceAtMost(items.lastIndex)
+                else -> index.coerceIn(0, items.lastIndex)
+            }
     }
 
     override fun addMediaItem(index: Int, item: MediaItem) {
+        val at = index.coerceIn(0, items.size)
         val updated = items.toMutableList()
-        updated.add(index.coerceIn(0, updated.size), item)
+        updated.add(at, item)
         items.clear()
         items.addAll(updated)
+        if (at <= this.index) this.index += 1
     }
 
     override fun addListener(listener: Player.Listener) {

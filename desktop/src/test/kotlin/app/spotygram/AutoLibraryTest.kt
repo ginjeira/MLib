@@ -6,9 +6,18 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.After
 import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
 import org.junit.Test
 
 class AutoLibraryTest {
+    companion object {
+        @JvmStatic
+        @BeforeClass
+        fun installText() {
+            TestAppText.install()
+        }
+    }
+
     private val labels =
         AutoLibrary.Labels(
             home = "Home",
@@ -781,5 +790,47 @@ class AutoLibraryTest {
         assertNull(AutoLibrary.decodeDataUri("data:image/jpeg,notbase64"))
         assertNull(AutoLibrary.decodeDataUri("data:image/png;base64,"))
         assertNull(AutoLibrary.decodeDataUri("https://example.invalid/x.jpg"))
+    }
+
+    @Test
+    fun playlistNodesAndChildrenCarryDurableSourcePlaylistId() {
+        val state =
+            library(
+                tracks = listOf(track("1"), track("2")),
+                playlists =
+                    listOf(
+                        Playlist(id = 7, name = "Mix road", tracks = listOf("2", "1"), mixEnabled = true)
+                    ),
+            )
+        val playlistNode = AutoLibrary.children(AutoLibrary.PLAYLISTS, state, labels).single()
+        assertEquals(7L, playlistNode.sourcePlaylistId)
+        val detailNode = AutoLibrary.item("playlist:7", state, labels)
+        assertEquals(7L, detailNode?.sourcePlaylistId)
+        val playlistTracks = AutoLibrary.children("playlist:7", state, labels)
+        assertEquals(listOf("track:2", "track:1"), playlistTracks.map { it.id })
+        assertTrue(playlistTracks.all { it.sourcePlaylistId == 7L })
+        assertTrue(
+            AutoLibrary.children(AutoLibrary.ALL_TRACKS, state, labels)
+                .all { it.sourcePlaylistId == null }
+        )
+
+        val recommendationNode = AutoRecommendations.playlistNode("rec:playlist:7", state)
+        assertEquals(7L, recommendationNode?.sourcePlaylistId)
+        val recommendationItem =
+            RecommendationItem(
+                id = "rec:playlist:7",
+                category = RecommendationCategory.MY_PLAYLISTS,
+                kind = RecommendationKind.PLAYLIST,
+                mediaId = "rec:playlist:7",
+                title = "Mix road",
+                subtitle = "2 tracks",
+                artworkUri = null,
+            )
+        assertEquals(7L, AutoRecommendations.node(recommendationItem)?.sourcePlaylistId)
+        assertEquals(
+            "app.spotygram.SOURCE_PLAYLIST_ID",
+            EXTRA_SOURCE_PLAYLIST_ID,
+        )
+        assertEquals(EXTRA_SOURCE_PLAYLIST_ID, AutoLibrary.EXTRA_SOURCE_PLAYLIST_ID)
     }
 }

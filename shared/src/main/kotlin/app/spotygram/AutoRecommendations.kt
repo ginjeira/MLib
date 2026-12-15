@@ -52,6 +52,7 @@ object AutoRecommendations {
             artworkUrl = artwork.first,
             artworkData = artwork.second,
             playable = true,
+            sourcePlaylistId = playlist.id,
         )
     }
 
@@ -72,6 +73,12 @@ object AutoRecommendations {
                     artworkUrl = artwork.first,
                     artworkData = artwork.second,
                     playable = true,
+                    sourcePlaylistId =
+                        if (item.kind == RecommendationKind.PLAYLIST) {
+                            playlistId(item.mediaId)
+                        } else {
+                            null
+                        },
                 )
             }
             else -> null

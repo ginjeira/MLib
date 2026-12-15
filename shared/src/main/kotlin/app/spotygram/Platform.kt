@@ -54,6 +54,15 @@ interface Platform {
      * synchronously, so callers must run this off the main thread.
      */
     fun analyzeLoudness(file: java.io.File): LoudnessAnalysis? = null
+    /**
+     * Structured loudness analysis outcome. The default wraps [analyzeLoudness] so existing
+     * hosts/fakes keep working: a result is [LoudnessAnalyzeOutcome.Success] and null is
+     * treated as a genuinely unsupported input. Android overrides this to distinguish
+     * permanent format failures from retryable I/O, interruption or codec errors.
+     */
+    fun analyzeLoudnessOutcome(file: java.io.File): LoudnessAnalyzeOutcome =
+        analyzeLoudness(file)?.let { LoudnessAnalyzeOutcome.Success(it) }
+            ?: LoudnessAnalyzeOutcome.Unsupported()
     /** Whether [analyzeLoudness] is implemented. Only Android decodes PCM today. */
     val supportsLoudnessAnalysis: Boolean get() = false
     fun analyzeCrossfadeEnvelope(file: java.io.File): TrackEnvelopeSummary? = null
@@ -106,6 +115,21 @@ interface Platform {
     fun logPlaybackError(code: String)
     /** Diagnostic log for the crossfade/gain handoff, visible with `adb logcat -s MLibCrossfade`. */
     fun logCrossfade(message: String) {}
+}
+
+/** Result of a host loudness analysis attempt. */
+sealed class LoudnessAnalyzeOutcome {
+    /** Measured result; [analysis] carries the BS.1770 values and optional envelope/mix. */
+    data class Success(val analysis: LoudnessAnalysis) : LoudnessAnalyzeOutcome()
+
+    /** Permanent unsupported input/format/mime; callers may cache [LoudnessStatus.UNSUPPORTED]. */
+    data class Unsupported(val reason: String = "") : LoudnessAnalyzeOutcome()
+
+    /**
+     * Transient/retryable failure (missing or changing file, interruption, I/O or codec
+     * hiccup). Callers cache [LoudnessStatus.ERROR] and retry with bounded backoff.
+     */
+    data class Retryable(val reason: String = "") : LoudnessAnalyzeOutcome()
 }
 
 data class AudioMetadata(

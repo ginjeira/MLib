@@ -30,11 +30,20 @@ fun shouldAutoResumeOnCarConnection(
 fun shouldInstallRestoredMusic(kind: LastMediaKind): Boolean = kind == LastMediaKind.MUSIC
 
 /**
+ * Every Android Auto music start (collection, recommended playlist or single/multi track)
+ * uses a transient ordered, repeat-off mode without overwriting the phone preference.
+ */
+fun autoMusicStartMode(): PlaybackMode =
+    PlaybackMode(order = PlaybackOrder.ORDERED, repeat = Player.REPEAT_MODE_OFF)
+
+/**
  * Android Auto play-all of a normal collection starts in stored order with repeat off,
  * without overwriting the user's persisted shuffle/repeat preference.
  */
-fun autoCollectionStartMode(): Pair<PlaybackOrder, Int> =
-    PlaybackOrder.ORDERED to Player.REPEAT_MODE_OFF
+fun autoCollectionStartMode(): Pair<PlaybackOrder, Int> {
+    val mode = autoMusicStartMode()
+    return mode.order to mode.repeat
+}
 
 /**
  * Selects the stored station to restart for car auto-resume. A missing station or a music

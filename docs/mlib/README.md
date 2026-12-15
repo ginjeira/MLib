@@ -2,9 +2,14 @@
 
 This directory contains the product specification, architecture, source-project feature matrix, MCat integration assessment, decisions, roadmap and implementation records.
 
-**Release status:** 0.1.99 is the latest published release (14-12-2026, tag v0.1.99 on 12fa65c, release run 49586342573). Device/Android Auto acceptance for 0.1.99 is still pending.
+**Release status:** 0.1.99 is the latest published release (14-12-2026, tag v0.1.99 on 12fa65c, release run 49586342573). 0.2.0 is in preparation (versionCode 2000; 1539 desktop tests, 0 failures) and is not published. Device/Android Auto acceptance for 0.1.99 remains pending.
 
-**Device validation:** 0.1.99 — published and tested (1456 desktop tests, 0 failures); device validation pending.
+**Device validation:** 0.2.0 — in preparation, pending validation (1539 desktop tests, 0 failures; Android build/lint pending CI). 0.1.99 — published and tested (1456 desktop tests, 0 failures); device validation pending.
+
+| Version | Release status | Validation status |
+| --- | --- | --- |
+| 0.2.0 | In preparation (not published; versionCode 2000) | Pending — 1539 desktop tests, 0 failures; Android build/lint pending CI; device/Android Auto validation pending |
+| 0.1.99 | Published 14-12-2026 (tag v0.1.99 on 12fa65c, release run 49586342573) | Published and tested — 1456 desktop tests, 0 failures; device/Android Auto validation pending |
 
 | Document | Purpose |
 | --- | --- |
@@ -18,11 +23,11 @@ This directory contains the product specification, architecture, source-project 
 | [News/traffic plan](NEWS-TRAFFIC-PLAN.md) | Proposed/backlog RDS-TA-like automatic news/traffic interruption for IP radio; not implemented |
 | [Implementation audit](IMPLEMENTATION-AUDIT.md) | Current source state, identity changes and validation evidence |
 | [Crossfade and normalization audit](CROSSFADE-NORMALIZATION-AUDIT.md) | Crossfade gain/timing findings, P0 status, P1 track-level loudness status and remaining album/device validation |
-| [Loudness normalization](LOUDNESS-NORMALIZATION.md) | Measured loudness (P1) modes, pipeline, gain math, formats, cache, background job and limitations |
+| [Loudness normalization](LOUDNESS-NORMALIZATION.md) | 0.2.0 normalization architecture: measurement, unified DSP/EQ/true-peak limiter, ReplayGain/fallback policy, retries, cache, CTA-2075 disabled and limitations |
 | [Audio gaps](AUDIO-GAPS.md) | Current audio state, open product gaps (gapless, custom EQ, per-surface EQ) and evidence |
 | [Audio quality plan](AUDIO-QUALITY-PLAN.md) | Equalizer presets, normalization/ReplayGain, measured loudness, crossfade implementation detail, custom EQ MVP implemented and per-surface backlog |
 | [Crossfade visibility](CROSSFADE-VISIBILITY.md) | Crossfade UI state, per-surface presentation and configuration |
-| [Device validation](DEVICE-VALIDATION.md) | Pending 0.1.99 device/Android Auto acceptance checklist and status (0.1.99 published 14-12-2026; device acceptance still pending) |
+| [Device validation](DEVICE-VALIDATION.md) | Pending 0.2.0 device/Android Auto acceptance checklist and status (0.1.99 published 14-12-2026; 0.2.0 in preparation; device acceptance still pending) |
 | [Independent identity](INDEPENDENT-IDENTITY.md) | Separate installation, storage, signing and release identity |
 | [Persistence and sync](PERSISTENCE-AND-SYNC.md) | Local schema, CloudSync protocol and recovery-key model |
 | [MCat Player port status](MCAT-PLAYER-PORT-STATUS.md) | Current parity matrix, remaining port work and release impact |

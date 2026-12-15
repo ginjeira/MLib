@@ -14,6 +14,7 @@ class AutoNode(
     val artworkData: ByteArray? = null,
     val playable: Boolean = false,
     val playableCollection: Boolean = false,
+    val sourcePlaylistId: Long? = null,
 ) {
     override fun equals(other: Any?): Boolean =
         other is AutoNode &&
@@ -24,11 +25,20 @@ class AutoNode(
             artworkUrl == other.artworkUrl &&
             artworkData.contentEquals(other.artworkData) &&
             playable == other.playable &&
-            playableCollection == other.playableCollection
+            playableCollection == other.playableCollection &&
+            sourcePlaylistId == other.sourcePlaylistId
 
     override fun hashCode(): Int =
-        listOf(id, title, artist, album, artworkUrl, playable, playableCollection).hashCode() * 31 +
-            (artworkData?.contentHashCode() ?: 0)
+        listOf(
+            id,
+            title,
+            artist,
+            album,
+            artworkUrl,
+            playable,
+            playableCollection,
+            sourcePlaylistId,
+        ).hashCode() * 31 + (artworkData?.contentHashCode() ?: 0)
 }
 
 enum class AutoMediaKind {
@@ -101,6 +111,7 @@ object AutoLibrary {
     const val RADIO_PREFIX = "radio:"
     const val RECENT_LIMIT = 100
     const val SEARCH_LIMIT = 100
+    const val EXTRA_SOURCE_PLAYLIST_ID = "app.spotygram.SOURCE_PLAYLIST_ID"
 
     const val TRACK_ART_LIMIT = 512 * 1024
     const val COLLECTION_ART_LIMIT = 2 * 1024 * 1024
@@ -304,7 +315,10 @@ object AutoLibrary {
             parentId.startsWith(PLAYLIST_PREFIX) -> {
                 val playlistId = parentId.removePrefix(PLAYLIST_PREFIX).toLongOrNull()
                 val playlist = library.playlists.firstOrNull { it.id == playlistId }
-                playlist?.let { library.playablePlaylistTracks(it) }.orEmpty().map(::trackNode)
+                playlist
+                    ?.let { library.playablePlaylistTracks(it) }
+                    .orEmpty()
+                    .map { trackNode(it, sourcePlaylistId = playlistId) }
             }
             parentId.startsWith(ARTIST_PREFIX) -> {
                 val artist = parentId.removePrefix(ARTIST_PREFIX)
@@ -379,6 +393,7 @@ object AutoLibrary {
             artworkUrl = fallback.first,
             artworkData = fallback.second,
             playableCollection = playableTracks.isNotEmpty(),
+            sourcePlaylistId = playlist.id,
         )
     }
 
@@ -397,10 +412,14 @@ object AutoLibrary {
         )
     }
 
-    private fun trackNode(track: Track): AutoNode =
-        trackNode(track, emptyMap())
+    private fun trackNode(track: Track, sourcePlaylistId: Long? = null): AutoNode =
+        trackNode(track, emptyMap(), sourcePlaylistId)
 
-    private fun trackNode(track: Track, albumTitles: Map<String, String>): AutoNode {
+    private fun trackNode(
+        track: Track,
+        albumTitles: Map<String, String>,
+        sourcePlaylistId: Long? = null,
+    ): AutoNode {
         val artwork = artworkOf(track.art, TRACK_ART_LIMIT)
         return AutoNode(
             id = "$TRACK_PREFIX${track.id}",
@@ -410,6 +429,7 @@ object AutoLibrary {
             artworkUrl = artwork.first,
             artworkData = artwork.second,
             playable = true,
+            sourcePlaylistId = sourcePlaylistId,
         )
     }
 

@@ -85,7 +85,7 @@ private class Mp4Parser(private val data: ByteArray, private val size: Int) {
         }
 
         val effectiveGain = gain ?: albumGain ?: return null
-        return ReplayGainInfo(effectiveGain, peak, albumGain, albumPeak)
+        return ReplayGainInfo(effectiveGain, peak, albumGain, albumPeak, gain)
     }
 
     private fun parseFreeform(item: Box, accept: (String, String, String) -> Unit) {

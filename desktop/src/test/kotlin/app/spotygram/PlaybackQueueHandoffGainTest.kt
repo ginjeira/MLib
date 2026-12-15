@@ -71,11 +71,12 @@ class PlaybackQueueHandoffGainTest {
 
     private fun withQueueApp(
         mixAnalysis: Boolean = false,
+        loudnessOutcome: ((File) -> LoudnessAnalyzeOutcome)? = null,
         block: suspend (SpotygramApp, HandoffGainPlatform, File) -> Unit,
     ) = runBlocking {
         TestAppText.install()
         val root = Files.createTempDirectory("mlib-handoff-gain").toFile()
-        val platform = HandoffGainPlatform(root, mixAnalysis)
+        val platform = HandoffGainPlatform(root, mixAnalysis, loudnessOutcome)
         val app = SpotygramApp(platform)
         app.library = Library(platform)
         app.telegram = Telegram(platform, app.scope) {}
@@ -293,6 +294,40 @@ class PlaybackQueueHandoffGainTest {
                 "first automatic transition must not ramp from the outgoing target",
                 player.trackGainCalls.single().immediate,
             )
+        } finally {
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
+    fun unsupportedLoudnessCompletionNotifiesPlaybackGainRefresh() = withQueueApp(
+        loudnessOutcome = { LoudnessAnalyzeOutcome.Unsupported("audio/made-up") },
+    ) { app, platform, root ->
+        val file = File(root, "unsupported.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val item = track("unsupported", file).copy(fileId = 7, size = file.length())
+        app.telegram.files[7] =
+            FileState(
+                id = 7,
+                path = file.path,
+                size = file.length(),
+                downloaded = file.length(),
+                offset = 0,
+                prefix = 0,
+                complete = true,
+                active = false,
+            )
+        val player = HandoffGainPlayer()
+        val queue = startedQueue(app, listOf(item), player)
+        try {
+            awaitCondition {
+                app.library.loudnessStore().track("fk:key-unsupported")?.status ==
+                    LoudnessStatus.UNSUPPORTED
+            }
+            // The terminal UNSUPPORTED completion must trigger a playback gain refresh even
+            // though the fallback gain value itself stays the same.
+            awaitCondition { platform.logs.any { it.contains("reapply gain id=unsupported") } }
+            assertFalse(app.ensureTrackLoudness(item.id))
         } finally {
             player.notifyPlaying(false)
             runBlocking { queue.close().join() }
@@ -555,7 +590,13 @@ private class HandoffGainPlayer : Player, ImmediateGainPlayer {
 private class HandoffGainPlatform(
     override val filesDir: File,
     private val mixAnalysis: Boolean,
+    private val loudnessOutcome: ((File) -> LoudnessAnalyzeOutcome)? = null,
 ) : Platform {
+    override val supportsLoudnessAnalysis: Boolean
+        get() = loudnessOutcome != null
+
+    override fun analyzeLoudnessOutcome(file: File): LoudnessAnalyzeOutcome =
+        loudnessOutcome?.invoke(file) ?: super.analyzeLoudnessOutcome(file)
     override val cacheDir = File(filesDir, "cache").apply { mkdirs() }
     override val fullOptics = true
     override val deviceModel = "handoff-gain-test"

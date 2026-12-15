@@ -202,13 +202,23 @@ class LoudnessStore(private val db: SqlDatabase) {
             if (cursor.moveToFirst()) cursor.getInt(0) else 0
         }
 
-    /** Deletes track rows from other contract versions and returns the removed count. */
-    fun deleteStale(analysisVersion: Int = LOUDNESS_ANALYSIS_VERSION): Int =
+    /**
+     * Deletes track and album rows from other contract versions and returns the removed
+     * track-row count. Links are left in place; a link without a record resolves as missing
+     * and triggers fresh analysis.
+     */
+    fun deleteStale(analysisVersion: Int = LOUDNESS_ANALYSIS_VERSION): Int {
         db.delete(
+            "loudness_albums",
+            "analysis_version<>?",
+            arrayOf(analysisVersion.toString()),
+        )
+        return db.delete(
             "loudness_tracks",
             "analysis_version<>?",
             arrayOf(analysisVersion.toString()),
         )
+    }
 
     private fun SqlCursor.track() = LoudnessTrackRecord(
         contentKey = getString(0),

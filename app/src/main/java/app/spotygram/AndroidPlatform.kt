@@ -227,6 +227,10 @@ class AndroidPlatform(val context: AndroidApplication) : Platform {
     override fun analyzeLoudness(file: java.io.File): LoudnessAnalysis? =
         AndroidLoudnessAnalyzer.analyze(file)
 
+    /** Structured analysis outcome used by on-demand retry/terminal policy. */
+    override fun analyzeLoudnessOutcome(file: java.io.File): LoudnessAnalyzeOutcome =
+        AndroidLoudnessAnalyzer.analyzeOutcome(file)
+
     override val supportsLoudnessAnalysis = true
 
     override fun analyzeCrossfadeEnvelope(file: java.io.File): TrackEnvelopeSummary? =

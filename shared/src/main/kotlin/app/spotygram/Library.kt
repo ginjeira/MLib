@@ -526,6 +526,7 @@ class Library(private val platform: Platform) : AutoCloseable {
         ensurePlaylistMixStorage(db)
         ensureTrackOriginStorage(db)
         createLoudnessStorage(db)
+        LoudnessStore(db).deleteStale()
         createRadioHistoryStorage(db)
         createCrossfadeEnvelopeStorage(db)
         createAutomationStorage(db)
@@ -1118,12 +1119,15 @@ class Library(private val platform: Platform) : AutoCloseable {
             val copy = File(path)
             val size = copy.length()
             if (!copy.isFile || size <= 0) return@withContext false
+            // Bind by TDLib file id alone: catalog metadata size can legitimately differ from
+            // the completed bytes (for example a stale/rounded document size), and refusing
+            // the path would leave streaming analysis and playback permanently pathless.
             val changed =
                 writableDatabase.update(
                     "tracks",
                     Values().apply { put("path", path) },
-                    "file=? AND (size=0 OR size=?)",
-                    arrayOf(fileId.toString(), size.toString()),
+                    "file=?",
+                    arrayOf(fileId.toString()),
                 )
             if (changed > 0) reload()
             changed > 0

@@ -1,8 +1,8 @@
 package app.spotygram
 
 /**
- * Safety true-peak limiter settings. Times are in seconds; the Android effect API takes
- * milliseconds, so the attach layer converts them.
+ * Safety true-peak limiter settings. Times are in seconds; the unified Android DSP consumes
+ * the ceiling directly and keeps its own lookahead/release timing.
  */
 data class LimiterConfig(
     val limitDbtp: Float,
@@ -48,4 +48,20 @@ fun limiterConfig(ceilingDbtp: Float?): LimiterConfig? {
             ),
         ratio = LIMITER_DEFAULT_RATIO.coerceIn(LIMITER_MIN_RATIO, LIMITER_MAX_RATIO),
     )
+}
+
+/** Default true-peak ceiling (dBTP) used when a limiter is enabled without a valid limit. */
+const val DEFAULT_NORMALIZATION_CEILING_DBTP = -1f
+
+/**
+ * Maps a [LimiterConfig] to the unified normalization DSP ceiling. A null configuration
+ * explicitly disables the limiter (`null` result); a present but non-finite limit keeps the
+ * conservative -1 dBTP default while still enabling the limiter. The DSP applies its own
+ * 0.25 dB safety margin below this value.
+ */
+fun normalizationProcessorCeilingDb(config: LimiterConfig?): Float? {
+    if (config == null) return null
+    val limit = config.limitDbtp
+    if (!limit.isFinite()) return DEFAULT_NORMALIZATION_CEILING_DBTP
+    return limit.coerceIn(LIMITER_MIN_LIMIT_DBTP, LIMITER_MAX_LIMIT_DBTP)
 }

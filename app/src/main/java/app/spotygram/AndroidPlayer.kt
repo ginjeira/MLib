@@ -15,16 +15,28 @@ class AndroidPlayer(
     val native: NativePlayer,
     private val allowedArtworkRoots: List<File> = emptyList(),
     private val contentAuthority: String? = null,
+    gainProcessor: GainAudioProcessor? = null,
 ) : Player, ImmediateGainPlayer {
     private val listeners = mutableMapOf<Player.Listener, NativePlayer.Listener>()
     private val exoPlayer = native as? ExoPlayer
     private val crossfadePlayer = native as? CrossfadePlayer
-    private val effects = exoPlayer?.let { AudioEffects(it) }
+    private val effects =
+        exoPlayer?.let { engine ->
+            val processor =
+                gainProcessor
+                    ?: GainAudioProcessor().also {
+                        Log.w(
+                            TAG,
+                            "single engine has no attached GainAudioProcessor; " +
+                                "normalization gain will not reach the audio sink",
+                        )
+                    }
+            AudioEffects(engine, "single", processor)
+        }
     @Volatile private var released = false
     private var baseVolume = runCatching { native.volume }.getOrDefault(1f).coerceIn(0f, 1f)
 
     init {
-        effects?.onVolumeFactorChanged = { applyVolume() }
         crossfadePlayer?.setHandoffListener { item ->
             listeners.keys.toList().forEach { listener ->
                 runCatching { listener.onCrossfadeHandoff(item?.shared()) }
@@ -42,10 +54,31 @@ class AndroidPlayer(
     override val playbackState get() = native.playbackState
     override val playWhenReady get() = native.playWhenReady
     override val playbackParameters get() = PlaybackParameters(native.playbackParameters.speed)
-    override val shuffleModeEnabled get() = native.shuffleModeEnabled
+    override var shuffleModeEnabled: Boolean
+        get() = native.shuffleModeEnabled
+        set(value) {
+            // CrossfadePlayer keeps only a logical shuffle flag (its engines never shuffle).
+            // The single-engine fallback must never let native shuffle reorder the bounded
+            // previous/current/next window; the queue owns order/shuffle path cycling.
+            if (crossfadePlayer != null) native.setShuffleModeEnabled(value)
+            else native.setShuffleModeEnabled(false)
+        }
+    private fun engineRepeatMode(repeatMode: Int): Int =
+        if (crossfadePlayer != null) {
+            repeatMode
+        } else if (repeatMode == Player.REPEAT_MODE_ONE) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
     override var repeatMode: Int
         get() = native.repeatMode
-        set(value) { native.repeatMode = value }
+        set(value) { native.repeatMode = engineRepeatMode(value) }
+    override fun applyPlaybackRepeatMode(repeatMode: Int) {
+        // Apply unconditionally: a stale native REPEAT_ALL from a controller must be
+        // downgraded to OFF even when the logical queue repeat mode is REPEAT_ALL.
+        native.repeatMode = engineRepeatMode(repeatMode)
+    }
     override var volume: Float
         get() = baseVolume
         set(value) {
@@ -78,6 +111,8 @@ class AndroidPlayer(
         return runCatching {
             val item =
                 radioNativeMediaItem(uri, title, artist, artworkUri, mimeType, isLive, mediaId)
+            // Single-engine external playback must bypass normalization and the limiter.
+            effects?.setNormalizationBypass(true)
             native.setMediaItems(listOf(item))
             native.prepare()
             native.play()
@@ -164,13 +199,9 @@ class AndroidPlayer(
     }
     private fun applyVolume() {
         if (released) return
-        if (crossfadePlayer != null) {
-            // The composite owns the envelope and applies each engine's effects factor itself.
-            runCatching { native.volume = baseVolume }
-        } else {
-            val factor = effects?.volumeFactor ?: 1f
-            runCatching { native.volume = (baseVolume * factor).coerceIn(0f, 1f) }
-        }
+        // The composite owns the crossfade envelope; single-engine volume is user volume only.
+        // Normalization gain/limiting lives in the per-engine GainAudioProcessor, never here.
+        runCatching { native.volume = baseVolume.coerceIn(0f, 1f) }
     }
     override fun prepare() = native.prepare()
     override fun play() = native.play()
@@ -191,6 +222,10 @@ class AndroidPlayer(
     override fun setNormalizationLimiter(config: LimiterConfig?) {
         crossfadePlayer?.setNormalizationLimiter(config)
             ?: effects?.setNormalizationLimiter(config)
+    }
+    override fun setNormalizationBypass(bypass: Boolean) {
+        crossfadePlayer?.setNormalizationBypass(bypass)
+            ?: effects?.setNormalizationBypass(bypass)
     }
     override fun setTrackReplayGain(gainDb: Float?, peak: Float?) {
         crossfadePlayer?.setTrackReplayGain(gainDb, peak)
@@ -232,8 +267,10 @@ class AndroidPlayer(
     override fun isCommandAvailable(command: Int) = native.isCommandAvailable(
         if (command == Player.COMMAND_SET_SPEED_AND_PITCH) NativePlayer.COMMAND_SET_SPEED_AND_PITCH else command,
     )
-    override fun setMediaItems(items: List<MediaItem>, index: Int, position: Long) =
+    override fun setMediaItems(items: List<MediaItem>, index: Int, position: Long) {
+        if (crossfadePlayer == null) effects?.setNormalizationBypass(false)
         native.setMediaItems(items.map { it.native() }, index, position)
+    }
     override fun clearMediaItems() = native.clearMediaItems()
     override fun removeMediaItems(from: Int, to: Int) = native.removeMediaItems(from, to)
     override fun addMediaItem(index: Int, item: MediaItem) = native.addMediaItem(index, item.native())
@@ -248,6 +285,12 @@ class AndroidPlayer(
             override fun onPositionDiscontinuity(old: NativePlayer.PositionInfo,
                 new: NativePlayer.PositionInfo, reason: Int) =
                 listener.onPositionDiscontinuity(old.shared(), new.shared(), reason)
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                listener.onRepeatModeChanged(repeatMode)
+            }
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                listener.onShuffleModeEnabledChanged(shuffleModeEnabled)
+            }
             override fun onEvents(player: NativePlayer, events: NativePlayer.Events) {
                 val changed = buildList {
                     if (events.contains(NativePlayer.EVENT_POSITION_DISCONTINUITY))
@@ -256,6 +299,10 @@ class AndroidPlayer(
                         add(Player.EVENT_PLAY_WHEN_READY_CHANGED)
                     if (events.contains(NativePlayer.EVENT_PLAYBACK_STATE_CHANGED))
                         add(Player.EVENT_PLAYBACK_STATE_CHANGED)
+                    if (events.contains(NativePlayer.EVENT_REPEAT_MODE_CHANGED))
+                        add(Player.EVENT_REPEAT_MODE_CHANGED)
+                    if (events.contains(NativePlayer.EVENT_SHUFFLE_MODE_ENABLED_CHANGED))
+                        add(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)
                 }
                 listener.onEvents(this@AndroidPlayer, Player.Events(*changed.toIntArray()))
             }
