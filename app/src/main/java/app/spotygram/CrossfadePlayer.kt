@@ -16,6 +16,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -64,6 +65,17 @@ class CrossfadePlayer(
     private var userPlaybackParameters: PlaybackParameters = PlaybackParameters.DEFAULT
     private var preparedMixPlan: MixTransitionPlan? = null
     private var activeMixPlan: MixTransitionPlan? = null
+    private val phaseLock = MixPhaseLock()
+    private var phaseLockLastAppliedSpeed: Float? = null
+    private var phaseLockLastLogMs = 0L
+    private var phaseLockTicks = 0
+    private var phaseLockInitialErrorMs = 0.0
+    private var phaseLockInitialErrorBeats = 0.0
+    private var phaseLockLastErrorMs = 0.0
+    private var phaseLockLastErrorBeats = 0.0
+    private var phaseLockMaxApplied = 0.0
+    private var phaseLockMinApplied = 0.0
+    private var phaseLockLastReason = "idle"
     private var released = false
     private var exitingExternal = false
     private var handoffListener: ((MediaItem?) -> Unit)? = null
@@ -82,6 +94,10 @@ class CrossfadePlayer(
     private val ticker =
         object : Runnable {
             override fun run() = tick()
+        }
+    private val phaseLockTicker =
+        object : Runnable {
+            override fun run() = phaseLockTick()
         }
 
     init {
@@ -288,17 +304,25 @@ class CrossfadePlayer(
             incoming.playWhenReady = false
             val mixSpeed = incomingMixPlaybackSpeed(plan)
             incoming.playbackParameters = PlaybackParameters(mixSpeed, 1f)
-            if (abs(incoming.currentPosition - plan.incomingStartMs) > MIX_SEEK_TOLERANCE_MS) {
+            val incomingPositionBefore = runCatching { incoming.currentPosition }.getOrDefault(-1L)
+            val needsSeek =
+                abs(incomingPositionBefore - plan.incomingStartMs) > MIX_SEEK_TOLERANCE_MS
+            if (needsSeek) {
                 incoming.seekTo(plan.incomingStartMs)
             }
+            val incomingPositionAfter = runCatching { incoming.currentPosition }.getOrDefault(-1L)
             applyVolumes()
             preparedMixPlan = plan
             Log.d(
                 TAG,
                 "prepare true mix incoming=${labelOf(incoming)} next=${next.mediaId} " +
+                    "outgoingStartMs=${plan.outgoingStartMs} " +
                     "incomingStartMs=${plan.incomingStartMs} fadeMs=${plan.fadeDurationMs} " +
                     "beats=${plan.beats} ratio=${plan.incomingTempoRatio} " +
-                    "incomingSpeed=$mixSpeed userSpeed=${userPlaybackParameters.speed}",
+                    "confidence=${plan.confidence} incomingSpeed=$mixSpeed pitch=1 " +
+                    "userSpeed=${userPlaybackParameters.speed} " +
+                    "incomingBeforeMs=$incomingPositionBefore seek=$needsSeek " +
+                    "incomingAfterMs=$incomingPositionAfter",
             )
             true
         } catch (t: Exception) {
@@ -328,17 +352,43 @@ class CrossfadePlayer(
         }
         val outgoing = active
         val incoming = other(outgoing)
+        val incomingMediaOk = incoming.currentMediaItem?.mediaId == next.mediaId
         val ready =
-            incoming.playbackState == Player.STATE_READY &&
-                incoming.currentMediaItem?.mediaId == next.mediaId
-        val positionOk =
-            abs(incoming.currentPosition - plan.incomingStartMs) <=
-                MIX_INCOMING_POSITION_TOLERANCE_MS
+            incoming.playbackState == Player.STATE_READY && incomingMediaOk
         val outgoingDuration = runCatching { outgoing.duration }.getOrDefault(0L)
-        val outgoingPosition = outgoing.currentPosition.coerceAtLeast(0L)
+        val outgoingPosition = runCatching { outgoing.currentPosition }
+            .getOrDefault(-1L)
+            .coerceAtLeast(0L)
+        val incomingPositionRaw = runCatching { incoming.currentPosition }.getOrDefault(-1L)
+        val incomingPosition = if (incomingPositionRaw >= 0L) incomingPositionRaw else -1L
+        val outgoingErrorMs = outgoingPosition - plan.outgoingStartMs
+        val incomingErrorMs =
+            if (incomingPosition >= 0L) incomingPosition - plan.incomingStartMs else 0L
+        val outgoingBeatMs = plan.fadeDurationMs.toDouble() / plan.beats.toDouble()
+        val incomingBeatMs = outgoingBeatMs * plan.incomingTempoRatio
+        val outgoingErrorBeats =
+            if (outgoingBeatMs > 0.0 && outgoingBeatMs.isFinite()) {
+                outgoingErrorMs.toDouble() / outgoingBeatMs
+            } else {
+                0.0
+            }
+        val incomingErrorBeats =
+            if (incomingBeatMs > 0.0 && incomingBeatMs.isFinite()) {
+                incomingErrorMs.toDouble() / incomingBeatMs
+            } else {
+                0.0
+            }
+        val phaseError =
+            if (incomingPosition >= 0L) {
+                mixPhaseError(plan, outgoingPosition, incomingPosition)
+            } else {
+                null
+            }
+        val positionOk =
+            incomingPosition >= 0L &&
+                abs(incomingErrorMs) <= MIX_INCOMING_POSITION_TOLERANCE_MS
         val outgoingPositionOk =
-            abs(outgoingPosition - plan.outgoingStartMs) <=
-                MIX_OUTGOING_POSITION_TOLERANCE_MS
+            abs(outgoingErrorMs) <= MIX_OUTGOING_POSITION_TOLERANCE_MS
         val outgoingRemaining =
             if (outgoingDuration > 0L) {
                 (outgoingDuration - outgoingPosition).coerceAtLeast(0L)
@@ -357,18 +407,28 @@ class CrossfadePlayer(
                 (incomingFadeMs > 0L &&
                     incomingDuration - plan.incomingStartMs >=
                         incomingFadeMs - MIX_START_TOLERANCE_MS)
-        if (
-            !ready ||
-                !positionOk ||
-                !outgoingPositionOk ||
-                !enoughOutgoing ||
-                !enoughIncoming
-        ) {
+        val rejectReason =
+            when {
+                !incomingMediaOk -> "incoming_media"
+                !ready -> "incoming_not_ready"
+                !positionOk -> "incoming_position"
+                !outgoingPositionOk -> "outgoing_position"
+                !enoughOutgoing -> "outgoing_tail"
+                !enoughIncoming -> "incoming_tail"
+                else -> null
+            }
+        if (rejectReason != null) {
             Log.d(
                 TAG,
-                "reject true mix ready=$ready positionOk=$positionOk " +
-                    "outgoingPositionOk=$outgoingPositionOk outgoingPos=$outgoingPosition " +
-                    "outgoingStart=${plan.outgoingStartMs} " +
+                "reject true mix reason=$rejectReason kind=trueMix fallback=normal_advance " +
+                    "active=${labelOf(outgoing)} incoming=${labelOf(incoming)} " +
+                    "ready=$ready positionOk=$positionOk outgoingPositionOk=$outgoingPositionOk " +
+                    "outgoingStartMs=${plan.outgoingStartMs} actualOutgoingMs=$outgoingPosition " +
+                    "outgoingErrorMs=$outgoingErrorMs outgoingErrorBeats=${fmt(outgoingErrorBeats)} " +
+                    "incomingStartMs=${plan.incomingStartMs} actualIncomingMs=$incomingPosition " +
+                    "incomingErrorMs=$incomingErrorMs incomingErrorBeats=${fmt(incomingErrorBeats)} " +
+                    "incomingToleranceMs=$MIX_INCOMING_POSITION_TOLERANCE_MS " +
+                    "outgoingToleranceMs=$MIX_OUTGOING_POSITION_TOLERANCE_MS " +
                     "outgoingMs=$outgoingRemaining incomingDurationMs=$incomingDuration " +
                     "fadeMs=${plan.fadeDurationMs} incomingFadeMs=$incomingFadeMs",
             )
@@ -386,13 +446,20 @@ class CrossfadePlayer(
         if (fade <= 0L) {
             Log.d(
                 TAG,
-                "reject true mix fadeMs=0 outgoingSpeed=$outgoingSpeed " +
-                    "outgoingMs=$outgoingRemaining fadeMediaMs=${plan.fadeDurationMs}",
+                "reject true mix reason=fade_zero kind=trueMix fallback=normal_advance " +
+                    "outgoingSpeed=$outgoingSpeed outgoingMs=$outgoingRemaining " +
+                    "fadeMediaMs=${plan.fadeDurationMs} outgoingStartMs=${plan.outgoingStartMs} " +
+                    "actualOutgoingMs=$outgoingPosition outgoingErrorMs=$outgoingErrorMs",
             )
             abortPreparedTrueMix()
             return false
         }
         if (!machine.begin(nowMs(), fade, logicalRepeatMode, true, ready, curve = CrossfadeCurve.MIX)) {
+            Log.d(
+                TAG,
+                "reject true mix reason=machine_begin kind=trueMix fallback=normal_advance " +
+                    "phase=${machine.phase} fadeMs=$fade",
+            )
             abortPreparedTrueMix()
             return false
         }
@@ -406,20 +473,41 @@ class CrossfadePlayer(
             applyVolumes()
             incoming.playWhenReady = true
             incoming.play()
+            resetPhaseLockTracking()
+            phaseLock.seed(outgoingPosition, incomingPosition)
+            phaseLockInitialErrorMs = phaseError?.phaseErrorMs ?: 0.0
+            phaseLockInitialErrorBeats = phaseError?.phaseErrorBeats ?: 0.0
+            phaseLockLastErrorMs = phaseLockInitialErrorMs
+            phaseLockLastErrorBeats = phaseLockInitialErrorBeats
+            phaseLockLastLogMs = nowMs()
+            phaseLockLastAppliedSpeed =
+                runCatching { incoming.playbackParameters.speed }.getOrNull()
+            val (outgoingBpm, incomingBpm) = planBpms(plan)
             Log.d(
                 TAG,
                 "begin true mix active=${labelOf(outgoing)} incoming=${labelOf(incoming)} " +
+                    "kind=trueMix fallbackReason=none " +
+                    "bpm=${fmt(outgoingBpm)}/${fmt(incomingBpm)} " +
+                    "confidence=${plan.confidence} phraseAligned=${plan.phraseAligned} " +
                     "fadeMs=$fade mediaFadeMs=${plan.fadeDurationMs} " +
                     "outgoingSpeed=$outgoingSpeed beats=${plan.beats} " +
-                    "outgoingStartMs=${plan.outgoingStartMs} " +
-                    "incomingStartMs=${plan.incomingStartMs} " +
-                    "ratio=${plan.incomingTempoRatio} ${engineVolumes()} ${engineSessions()}",
+                    "outgoingStartMs=${plan.outgoingStartMs} actualOutgoingMs=$outgoingPosition " +
+                    "outgoingErrorMs=$outgoingErrorMs outgoingErrorBeats=${fmt(outgoingErrorBeats)} " +
+                    "incomingStartMs=${plan.incomingStartMs} actualIncomingMs=$incomingPosition " +
+                    "incomingErrorMs=$incomingErrorMs incomingErrorBeats=${fmt(incomingErrorBeats)} " +
+                    "initialPhaseErrorMs=${fmt(phaseLockInitialErrorMs)} " +
+                    "initialPhaseErrorBeats=${fmt(phaseLockInitialErrorBeats)} " +
+                    "correctionRange=[0.0000,0.0000] " +
+                    "ratio=${plan.incomingTempoRatio} initialCompensation=" +
+                    "${abs(outgoingErrorMs) > MIX_PHASE_LOCK_INITIAL_COMPENSATION_MS} " +
+                    "${engineVolumes()} ${engineSessions()}",
             )
             beginMetadata(fadeMs = fade, mode = CrossfadeMetadataMode.MIX)
             publishUiState(CrossfadePhase.CROSSFADING, 0f, fade)
             activeMixPlan = plan
             preparedMixPlan = null
             handler.postDelayed(ticker, CROSSFADE_STEP_MS)
+            handler.postDelayed(phaseLockTicker, MIX_PHASE_LOCK_INTERVAL_MS)
             true
         } catch (t: Exception) {
             Log.e(TAG, "begin true mix failed; resetting", t)
@@ -542,6 +630,7 @@ class CrossfadePlayer(
 
     fun cancelCrossfade() {
         handler.removeCallbacks(ticker)
+        handler.removeCallbacks(phaseLockTicker)
         val incoming = incomingEngine
         val phaseBefore = machine.phase
         val wasFading =
@@ -549,6 +638,7 @@ class CrossfadePlayer(
         val hadMetadata = metadataMode != CrossfadeMetadataMode.NONE
         val hadPreparedMix = preparedMixPlan != null
         val hadMix = hadPreparedMix || activeMixPlan != null
+        val summary = if (activeMixPlan != null) mixDiagnosticsSummary("cancel") else ""
         val mixIncoming = incoming ?: if (hadPreparedMix) other(active) else null
         machine.cancel()
         outgoingEngine = null
@@ -557,6 +647,7 @@ class CrossfadePlayer(
         lastTickLogProgress = -1
         preparedMixPlan = null
         activeMixPlan = null
+        resetPhaseLockTracking()
         if (hadMix && mixIncoming != null && mixIncoming !== active) {
             restoreMixPlaybackParameters(mixIncoming)
         }
@@ -572,7 +663,7 @@ class CrossfadePlayer(
                 TAG,
                 "cancel phase=$phaseBefore incoming=${mixIncoming?.let(::labelOf)} " +
                     "metadata=$metadataMode trueMix=$hadMix " +
-                    "preparedMix=$hadPreparedMix ${engineVolumes()}"
+                    "preparedMix=$hadPreparedMix $summary ${engineVolumes()}"
             )
         }
         clearMetadata(invalidate = false)
@@ -831,6 +922,8 @@ class CrossfadePlayer(
         logicalPlayWhenReady = false
         if (externalMode) {
             handler.removeCallbacks(ticker)
+            handler.removeCallbacks(phaseLockTicker)
+            resetPhaseLockTracking()
             clearMixStateAndRestoreParameters(rewindPreparedIncoming = true)
             machine.reset()
             normalAdvanceArmed = false
@@ -1003,6 +1096,8 @@ class CrossfadePlayer(
         if (released) return Futures.immediateVoidFuture()
         released = true
         handler.removeCallbacks(ticker)
+        handler.removeCallbacks(phaseLockTicker)
+        resetPhaseLockTracking()
         clearMixStateAndRestoreParameters(rewindPreparedIncoming = true)
         machine.reset()
         transitionKind = CrossfadeTransitionKind.CROSSFADE
@@ -1069,12 +1164,14 @@ class CrossfadePlayer(
     }
 
     private fun finishHandoff() {
+        handler.removeCallbacks(phaseLockTicker)
         val outgoing = outgoingEngine ?: active
         val incoming = incomingEngine ?: other(active)
         if (incoming.currentMediaItem == null) {
             cancelCrossfade()
             return
         }
+        val summary = if (activeMixPlan != null) mixDiagnosticsSummary("handoff") else ""
         runCatching {
             outgoing.pause()
             outgoing.playWhenReady = false
@@ -1084,6 +1181,7 @@ class CrossfadePlayer(
             "handoff ${labelOf(outgoing)}->${labelOf(incoming)} " +
                 "outgoing=${outgoing.currentMediaItem?.mediaId} " +
                 "incoming=${incoming.currentMediaItem?.mediaId} " +
+                "$summary " +
                 "targetGain=$currentTargetGainDb->$nextTargetGainDb " +
                 "targetPeak=$currentTargetPeak->$nextTargetPeak " +
                 "userVolume=$userVolume gains=$currentGains " +
@@ -1101,6 +1199,7 @@ class CrossfadePlayer(
             // tempo ratio never leaks into exposed playback parameters or persisted speed.
             restoreMixPlaybackParameters(incoming)
         }
+        resetPhaseLockTracking()
         activeMixPlan = null
         preparedMixPlan = null
         transferFocus(incoming)
@@ -1272,6 +1371,13 @@ class CrossfadePlayer(
                 target.mediaItemCount == 1
         if (preparedMixPlan != null && (next == null || !already)) {
             clearPreparedMixState(rewindIncoming = true, incoming = target)
+        }
+        if (activeMixPlan != null && (next == null || !already)) {
+            // Replacing the incoming engine invalidates an active phase-lock correction; never
+            // leak the temporary ratio/correction into the new preload.
+            handler.removeCallbacks(phaseLockTicker)
+            resetPhaseLockTracking()
+            if (target !== active) restoreMixPlaybackParameters(target)
         }
         if (next == null) {
             runCatching {
@@ -1551,6 +1657,193 @@ class CrossfadePlayer(
         }
     }
 
+    private fun resetPhaseLockTracking() {
+        handler.removeCallbacks(phaseLockTicker)
+        phaseLock.reset()
+        phaseLockLastAppliedSpeed = null
+        phaseLockLastLogMs = 0L
+        phaseLockTicks = 0
+        phaseLockInitialErrorMs = 0.0
+        phaseLockInitialErrorBeats = 0.0
+        phaseLockLastErrorMs = 0.0
+        phaseLockLastErrorBeats = 0.0
+        phaseLockMaxApplied = 0.0
+        phaseLockMinApplied = 0.0
+        phaseLockLastReason = "idle"
+    }
+
+    private fun applyIncomingMixSpeed(
+        engine: ExoPlayer,
+        plan: MixTransitionPlan,
+        correction: Double,
+    ) {
+        val speed = incomingMixPlaybackSpeed(plan, correction)
+        val previous = phaseLockLastAppliedSpeed
+        if (previous != null && abs(previous - speed) <= 1e-4f) return
+        runCatching { engine.playbackParameters = PlaybackParameters(speed, 1f) }
+            .onSuccess { phaseLockLastAppliedSpeed = speed }
+            .onFailure {
+                phaseLockLastAppliedSpeed = null
+                Log.w(TAG, "phase lock apply failed ${labelOf(engine)} speed=$speed", it)
+            }
+    }
+
+    /**
+     * Dedicated monotonic monitor for active true mixes. It only reads both engines' positions
+     * and adjusts the incoming engine speed (pitch preserved); the outgoing engine, the user
+     * speed and the final handoff parameters are never changed here.
+     */
+    private fun phaseLockTick() {
+        if (released || externalMode) return
+        val plan = activeMixPlan ?: return
+        if (machine.phase != CrossfadePhase.CROSSFADING) return
+        val outgoing = outgoingEngine ?: return
+        val incoming = incomingEngine ?: return
+        try {
+            val now = nowMs()
+            val elapsed = (now - machine.startedAtMs).coerceAtLeast(0L)
+            val remainingFadeMs = (machine.fadeMs - elapsed).coerceAtLeast(0L)
+            val outgoingPosition = runCatching { outgoing.currentPosition }.getOrDefault(-1L)
+            val incomingPosition = runCatching { incoming.currentPosition }.getOrDefault(-1L)
+            val nextId = logicalItems.getOrNull(currentIndex + 1)?.mediaId
+            val ready =
+                incoming.playbackState == Player.STATE_READY &&
+                    incoming.currentMediaItem?.mediaId == nextId &&
+                    runCatching { incoming.isPlaying }.getOrDefault(false)
+            val result =
+                phaseLock.update(
+                    plan = plan,
+                    userSpeed = userPlaybackParameters.speed,
+                    outgoingPositionMs = outgoingPosition,
+                    incomingPositionMs = incomingPosition,
+                    remainingFadeMs = remainingFadeMs,
+                    ready = ready,
+                )
+            phaseLockTicks++
+            phaseLockLastErrorMs = result.phaseErrorMs
+            phaseLockLastErrorBeats = result.phaseErrorBeats
+            applyIncomingMixSpeed(incoming, plan, result.correction)
+            if (result.reason == "correcting") {
+                if (result.correction > phaseLockMaxApplied) {
+                    phaseLockMaxApplied = result.correction
+                }
+                if (result.correction < phaseLockMinApplied) {
+                    phaseLockMinApplied = result.correction
+                }
+            }
+            logPhaseLockTick(
+                plan,
+                result,
+                outgoingPosition,
+                incomingPosition,
+                now,
+                force = result.reason == "remaining_too_short" && remainingFadeMs <= 0L,
+            )
+            if (remainingFadeMs <= 0L) return
+            handler.postDelayed(phaseLockTicker, MIX_PHASE_LOCK_INTERVAL_MS)
+        } catch (t: Exception) {
+            Log.e(TAG, "phase lock tick failed; restoring base mix speed", t)
+            runCatching { applyIncomingMixSpeed(incoming, plan, 0.0) }
+            handler.removeCallbacks(phaseLockTicker)
+            phaseLock.reset()
+            phaseLockLastAppliedSpeed = null
+        }
+    }
+
+    private fun logPhaseLockTick(
+        plan: MixTransitionPlan,
+        result: MixPhaseLockResult,
+        outgoingPosition: Long,
+        incomingPosition: Long,
+        now: Long,
+        force: Boolean = false,
+    ) {
+        val reasonChanged = result.reason != phaseLockLastReason
+        phaseLockLastReason = result.reason
+        if (!force && !reasonChanged && now - phaseLockLastLogMs < MIX_PHASE_LOCK_LOG_INTERVAL_MS) {
+            return
+        }
+        phaseLockLastLogMs = now
+        val (outgoingBpm, incomingBpm) = planBpms(plan)
+        Log.d(
+            TAG,
+            "phase lock tick kind=trueMix fallbackReason=none active=${labelOf(active)} " +
+                "bpm=${fmt(outgoingBpm)}/${fmt(incomingBpm)} confidence=${plan.confidence} " +
+                "outgoingStartMs=${plan.outgoingStartMs} incomingStartMs=${plan.incomingStartMs} " +
+                "fadeMs=${plan.fadeDurationMs} beats=${plan.beats} ratio=${plan.incomingTempoRatio} " +
+                "remainingFadeMs=${result.remainingFadeMs} actualOutgoingMs=$outgoingPosition " +
+                "actualIncomingMs=$incomingPosition " +
+                "plannedIncomingMs=${fmt(result.plannedIncomingPositionMs)} " +
+                "initialErrorMs=${fmt(phaseLockInitialErrorMs)} " +
+                "initialErrorBeats=${fmt(phaseLockInitialErrorBeats)} " +
+                "errorMs=${fmt(result.phaseErrorMs)} errorBeats=${fmt(result.phaseErrorBeats)} " +
+                "rawCorrection=${fmtCorrection(result.rawCorrection)} " +
+                "correction=${fmtCorrection(result.correction)} " +
+                "correctionRange=[${fmtCorrection(phaseLockMinApplied)},${fmtCorrection(phaseLockMaxApplied)}] " +
+                "baseSpeed=${fmtCorrection(result.baseSpeed)} " +
+                "appliedSpeed=${fmtCorrection(result.appliedSpeed)} pitch=1 " +
+                "ticks=$phaseLockTicks reason=${result.reason}",
+        )
+    }
+
+    private fun mixDiagnosticsSummary(stage: String): String {
+        val plan = activeMixPlan ?: return ""
+        val outgoing = outgoingEngine ?: active
+        val incoming = incomingEngine ?: other(active)
+        val outgoingPosition = runCatching { outgoing.currentPosition }.getOrDefault(-1L)
+        val incomingPosition = runCatching { incoming.currentPosition }.getOrDefault(-1L)
+        val finalError =
+            if (outgoingPosition >= 0L && incomingPosition >= 0L) {
+                mixPhaseError(plan, outgoingPosition, incomingPosition)
+            } else {
+                null
+            }
+        val finalErrorMs = finalError?.phaseErrorMs ?: phaseLockLastErrorMs
+        val finalErrorBeats = finalError?.phaseErrorBeats ?: phaseLockLastErrorBeats
+        val (outgoingBpm, incomingBpm) = planBpms(plan)
+        val maxAbs = maxOf(abs(phaseLockMaxApplied), abs(phaseLockMinApplied))
+        return "mixStage=$stage kind=trueMix fallbackReason=none " +
+            "bpm=${fmt(outgoingBpm)}/${fmt(incomingBpm)} confidence=${plan.confidence} " +
+            "outgoingStartMs=${plan.outgoingStartMs} incomingStartMs=${plan.incomingStartMs} " +
+            "fadeMs=${plan.fadeDurationMs} beats=${plan.beats} ratio=${plan.incomingTempoRatio} " +
+            "actualOutgoingMs=$outgoingPosition actualIncomingMs=$incomingPosition " +
+            "initialPhaseErrorMs=${fmt(phaseLockInitialErrorMs)} " +
+            "initialPhaseErrorBeats=${fmt(phaseLockInitialErrorBeats)} " +
+            "finalPhaseErrorMs=${fmt(finalErrorMs)} " +
+            "finalPhaseErrorBeats=${fmt(finalErrorBeats)} " +
+            "correctionRange=[${fmtCorrection(phaseLockMinApplied)},${fmtCorrection(phaseLockMaxApplied)}] " +
+            "maxAbsCorrection=${fmtCorrection(maxAbs)} ticks=$phaseLockTicks " +
+            "appliedSpeed=restored pitch=1"
+    }
+
+    private fun planBpms(plan: MixTransitionPlan): Pair<Double, Double> {
+        val derivedOutgoing =
+            if (plan.fadeDurationMs > 0L && plan.beats > 0) {
+                plan.beats.toDouble() * 60_000.0 / plan.fadeDurationMs.toDouble()
+            } else {
+                0.0
+            }
+        val derivedIncoming =
+            if (plan.incomingTempoRatio.isFinite() && plan.incomingTempoRatio > 0.0) {
+                derivedOutgoing / plan.incomingTempoRatio
+            } else {
+                0.0
+            }
+        val outgoing =
+            if (plan.outgoingBpm.isFinite() && plan.outgoingBpm > 0.0) plan.outgoingBpm
+            else derivedOutgoing
+        val incoming =
+            if (plan.incomingBpm.isFinite() && plan.incomingBpm > 0.0) plan.incomingBpm
+            else derivedIncoming
+        return outgoing to incoming
+    }
+
+    private fun fmt(value: Double): String =
+        if (value.isFinite()) String.format(Locale.US, "%.2f", value) else value.toString()
+
+    private fun fmtCorrection(value: Double): String =
+        if (value.isFinite()) String.format(Locale.US, "%.4f", value) else value.toString()
+
     private fun isUsableMixPlan(plan: MixTransitionPlan): Boolean {
         if (plan.outgoingStartMs < 0L || plan.incomingStartMs < 0L) return false
         if (plan.fadeDurationMs <= 0L) return false
@@ -1570,12 +1863,16 @@ class CrossfadePlayer(
                 a.confidence == b.confidence &&
                 a.phraseAligned == b.phraseAligned)
 
-    private fun incomingMixPlaybackSpeed(plan: MixTransitionPlan): Float {
+    private fun incomingMixPlaybackSpeed(
+        plan: MixTransitionPlan,
+        correction: Double = 0.0,
+    ): Float {
         val userSpeed = userPlaybackParameters.speed
         val safeUser = if (userSpeed.isFinite() && userSpeed > 0f) userSpeed else 1f
         val ratio = plan.incomingTempoRatio
         if (!ratio.isFinite() || ratio <= 0.0) return safeUser
-        val matched = (safeUser.toDouble() * ratio).toFloat()
+        val safeCorrection = if (correction.isFinite()) correction else 0.0
+        val matched = (safeUser.toDouble() * ratio * (1.0 + safeCorrection)).toFloat()
         return if (matched.isFinite() && matched > 0f) {
             matched.coerceIn(MIX_MIN_PLAYBACK_SPEED, MIX_MAX_PLAYBACK_SPEED)
         } else {
@@ -1608,6 +1905,10 @@ class CrossfadePlayer(
     ) {
         if (preparedMixPlan == null) return
         preparedMixPlan = null
+        if (activeMixPlan == null) {
+            handler.removeCallbacks(phaseLockTicker)
+            resetPhaseLockTracking()
+        }
         val engine = incoming ?: other(active)
         restoreMixIncoming(engine, rewind = rewindIncoming, pause = rewindIncoming)
     }
@@ -1616,6 +1917,8 @@ class CrossfadePlayer(
         val hadPrepared = preparedMixPlan != null
         val hadActive = activeMixPlan != null
         if (!hadPrepared && !hadActive) return
+        handler.removeCallbacks(phaseLockTicker)
+        resetPhaseLockTracking()
         val mixIncoming = incomingEngine ?: other(active)
         preparedMixPlan = null
         activeMixPlan = null
@@ -1782,10 +2085,13 @@ class CrossfadePlayer(
 
     private companion object {
         private const val TAG = "MLibCrossfade"
-        private const val MIX_SEEK_TOLERANCE_MS = 50L
-        private const val MIX_INCOMING_POSITION_TOLERANCE_MS = 300L
-        private const val MIX_OUTGOING_POSITION_TOLERANCE_MS = 300L
-        private const val MIX_START_TOLERANCE_MS = 300L
+        private const val MIX_SEEK_TOLERANCE_MS = 20L
+        private const val MIX_INCOMING_POSITION_TOLERANCE_MS = 40L
+        private const val MIX_OUTGOING_POSITION_TOLERANCE_MS = 90L
+        private const val MIX_START_TOLERANCE_MS = 40L
+        private const val MIX_PHASE_LOCK_INTERVAL_MS = 20L
+        private const val MIX_PHASE_LOCK_LOG_INTERVAL_MS = 500L
+        private const val MIX_PHASE_LOCK_INITIAL_COMPENSATION_MS = 10L
         private const val MIX_MIN_PLAYBACK_SPEED = 0.05f
         private const val MIX_MAX_PLAYBACK_SPEED = 8f
 

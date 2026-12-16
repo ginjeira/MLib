@@ -2,12 +2,13 @@
 
 This directory contains the product specification, architecture, source-project feature matrix, MCat integration assessment, decisions, roadmap and implementation records.
 
-**Release status:** 0.2.0 is the latest published release (14-12-2026, tag v0.2.0 on/after a06c1cc, release run 49677937304; versionCode 2000; 1539 desktop tests, 0 failures). Device/Android Auto acceptance for 0.2.0 remains pending.
+**Release status:** 0.2.0 is the latest published release (14-12-2026, tag v0.2.0 on/after a06c1cc, release run 49677937304; versionCode 2000; 1539 desktop tests, 0 failures). 0.2.1 is in preparation (versionCode 2001; 1570 desktop tests, 0 failures; unreleased). Device/Android Auto acceptance for 0.2.0 and 0.2.1 remains pending.
 
-**Device validation:** 0.2.0 — published and tested, device validation pending (1539 desktop tests, 0 failures). 0.1.99 — published and tested (1456 desktop tests, 0 failures); device validation pending.
+**Device validation:** 0.2.1 — in preparation and tested, device validation pending (1570 desktop tests, 0 failures). 0.2.0 — published and tested, device validation pending (1539 desktop tests, 0 failures). 0.1.99 — published and tested (1456 desktop tests, 0 failures); device validation pending.
 
 | Version | Release status | Validation status |
 | --- | --- | --- |
+| 0.2.1 | In preparation (unreleased; versionCode 2001) | Tested — 1570 desktop tests, 0 failures; device/Android Auto validation pending |
 | 0.2.0 | Published 14-12-2026 (tag v0.2.0 on/after a06c1cc, release run 49677937304; versionCode 2000) | Published and tested — 1539 desktop tests, 0 failures; device/Android Auto validation pending |
 | 0.1.99 | Published 14-12-2026 (tag v0.1.99 on 12fa65c, release run 49586342573) | Published and tested — 1456 desktop tests, 0 failures; device/Android Auto validation pending |
 
@@ -23,11 +24,11 @@ This directory contains the product specification, architecture, source-project 
 | [News/traffic plan](NEWS-TRAFFIC-PLAN.md) | Proposed/backlog RDS-TA-like automatic news/traffic interruption for IP radio; not implemented |
 | [Implementation audit](IMPLEMENTATION-AUDIT.md) | Current source state, identity changes and validation evidence |
 | [Crossfade and normalization audit](CROSSFADE-NORMALIZATION-AUDIT.md) | Crossfade gain/timing findings, P0 status, P1 track-level loudness status and remaining album/device validation |
-| [Loudness normalization](LOUDNESS-NORMALIZATION.md) | 0.2.0 normalization architecture: measurement, unified DSP/EQ/true-peak limiter, ReplayGain/fallback policy, retries, cache, CTA-2075 disabled and limitations |
+| [Loudness normalization](LOUDNESS-NORMALIZATION.md) | 0.2.0 normalization architecture plus 0.2.1 Mix beat analysis, gapless timeline and phase-lock: measurement, unified DSP/EQ/true-peak limiter, ReplayGain/fallback policy, retries, cache, CTA-2075 disabled and limitations |
 | [Audio gaps](AUDIO-GAPS.md) | Current audio state, open product gaps (gapless, custom EQ, per-surface EQ) and evidence |
 | [Audio quality plan](AUDIO-QUALITY-PLAN.md) | Equalizer presets, normalization/ReplayGain, measured loudness, crossfade implementation detail, custom EQ MVP implemented and per-surface backlog |
 | [Crossfade visibility](CROSSFADE-VISIBILITY.md) | Crossfade UI state, per-surface presentation and configuration |
-| [Device validation](DEVICE-VALIDATION.md) | Pending 0.2.0 device/Android Auto acceptance checklist and status (0.2.0 published 14-12-2026; device acceptance still pending) |
+| [Device validation](DEVICE-VALIDATION.md) | Pending 0.2.1 device/Android Auto acceptance checklist and status (0.2.0 published 14-12-2026; 0.2.1 in preparation; device acceptance still pending) |
 | [Independent identity](INDEPENDENT-IDENTITY.md) | Separate installation, storage, signing and release identity |
 | [Persistence and sync](PERSISTENCE-AND-SYNC.md) | Local schema, CloudSync protocol and recovery-key model |
 | [MCat Player port status](MCAT-PLAYER-PORT-STATUS.md) | Current parity matrix, remaining port work and release impact |

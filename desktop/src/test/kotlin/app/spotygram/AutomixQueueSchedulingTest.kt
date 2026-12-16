@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -137,7 +138,7 @@ class AutomixQueueSchedulingTest {
             assertEquals(2, platform.analyzedFiles.size)
 
             // At 120 BPM with a 4 s fade the plan starts at 16 s in a 20 s track.
-            player.setPosition(16_000L)
+            player.setPosition(15_900L)
             player.notifyPlaying(true)
             awaitCondition { player.beginTrueMixCalls.get() > 0 }
             assertTrue(platform.logs.any { it.contains("true mix schedule") })
@@ -428,7 +429,7 @@ class AutomixQueueSchedulingTest {
                     app.cachedMixAnalysis(next.id) != null
             }
             // With the effective 8 s fade the 120 BPM phrase start is 8 s in a 20 s track.
-            player.setPosition(8_000L)
+            player.setPosition(7_900L)
             player.notifyPlaying(true)
             awaitCondition { player.beginTrueMixCalls.get() > 0 }
             val plan = player.begunPlan.get()
@@ -741,6 +742,72 @@ class AutomixQueueSchedulingTest {
     }
 
     @Test
+    fun slowNextGainResolutionPreWaitsEarlyAndStillBeginsPreparedTrueMix() = withQueueApp(
+        mapOf("current.mp3" to analysis(120.0), "next.mp3" to analysis(120.0))
+    ) { app, platform, root ->
+        val currentFile = File(root, "current.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val nextFile = File(root, "next.mp3").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        val current = track("current", currentFile, "current-key")
+        val next = track("next", nextFile, "next-key")
+        app.library.state.value =
+            LibraryState(tracks = listOf(current, next), playlists = listOf(mixPlaylist()))
+        app.changeCrossfadeSeconds(4)
+        val player = TrueMixTestPlayer().apply { durationMs = 20_000L }
+        val queue = PlaybackQueue(app, player)
+        fun setQueueField(name: String, value: Any?) {
+            val field = PlaybackQueue::class.java.getDeclaredField(name)
+            field.isAccessible = true
+            field.set(queue, value)
+        }
+        try {
+            delay(150)
+            queue.start(
+                listOf(current, next),
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+                sourcePlaylistId = 1L,
+            )
+            awaitCondition {
+                app.cachedMixAnalysis(current.id) != null &&
+                    app.cachedMixAnalysis(next.id) != null
+            }
+            // Emulate a slow asynchronous gain resolution (300 ms) starting 1 s before the
+            // planned beat. The scheduler must pre-wait it before its long timing sleep,
+            // recompute the plan afterwards and still begin the prepared true mix.
+            val slowResolution = app.scope.launch {
+                delay(300)
+                setQueueField("nextGain", NextGainTarget(next.id, null, true, null))
+            }
+            setQueueField("nextGain", NextGainTarget(next.id, null, false, null))
+            setQueueField("nextReplayGainJob", slowResolution)
+            player.setPosition(15_000L)
+            player.notifyPlaying(true)
+            awaitCondition(timeoutMs = 4_000L) { player.beginTrueMixCalls.get() > 0 }
+            assertEquals(0, player.beginMixCrossfadeCalls.get())
+            assertEquals(0, player.beginCrossfadeCalls.get())
+            val plan = player.begunPlan.get()
+            assertNotNull(plan)
+            assertEquals(16_000L, plan!!.outgoingStartMs)
+            assertTrue(
+                "prepared mix started too late: ${player.lastBeginOutgoingPosition.get()}",
+                player.lastBeginOutgoingPosition.get() <= 16_060L,
+            )
+            assertTrue(
+                platform.logs.none {
+                    it.contains("next gain not ready") ||
+                        it.contains("automixFallback=missed") ||
+                        it.contains("begin mix crossfade")
+                }
+            )
+        } finally {
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
     fun restoreValidatesSourcePlaylistContextAndLegacyHasNone() = withStartedQueueApp { app, platform, root ->
         val currentFile = File(root, "current.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
         val nextFile = File(root, "next.mp3").apply { writeBytes(byteArrayOf(4, 5, 6)) }
@@ -885,7 +952,7 @@ class AutomixQueueSchedulingTest {
                 app.cachedMixAnalysis(current.id) != null &&
                     app.cachedMixAnalysis(next.id) != null
             }
-            player.setPosition(8_000L)
+            player.setPosition(7_900L)
             player.notifyPlaying(true)
             awaitCondition { player.beginTrueMixCalls.get() > 0 }
             val plan = player.begunPlan.get()
@@ -1174,6 +1241,110 @@ class AutomixQueueSchedulingTest {
     }
 
     @Test
+    fun trueMixSchedulerWaitsResidualAndStartsNearPlannedBeat() = withQueueApp(
+        mapOf("current.mp3" to analysis(120.0), "next.mp3" to analysis(120.0))
+    ) { app, platform, root ->
+        val currentFile = File(root, "current.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val nextFile = File(root, "next.mp3").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        val current = track("current", currentFile, "current-key")
+        val next = track("next", nextFile, "next-key")
+        app.library.state.value =
+            LibraryState(tracks = listOf(current, next), playlists = listOf(mixPlaylist()))
+        app.changeCrossfadeSeconds(4)
+        val player = TrueMixTestPlayer().apply { durationMs = 20_000L }
+        val queue = PlaybackQueue(app, player)
+        try {
+            delay(150)
+            queue.start(
+                listOf(current, next),
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+                sourcePlaylistId = 1L,
+            )
+            awaitCondition {
+                app.cachedMixAnalysis(current.id) != null &&
+                    app.cachedMixAnalysis(next.id) != null
+            }
+            // 50 ms before the planned 16 s beat; the old <=50 ms grace returned immediately
+            // (up to ~50 ms early), while the tightened loop waits the exact residual.
+            player.setPosition(15_950L)
+            player.notifyPlaying(true)
+            awaitCondition { player.beginTrueMixCalls.get() > 0 }
+            val begunAt = player.lastBeginOutgoingPosition.get()
+            assertTrue("begunAt=$begunAt was too early", begunAt >= 15_995L)
+            assertTrue("begunAt=$begunAt overshot", begunAt <= 16_080L)
+            assertTrue(
+                platform.logs.any {
+                    it.contains("begin true mix") && it.contains("outgoingErrorMs=")
+                }
+            )
+            val plan = player.begunPlan.get()
+            assertNotNull(plan)
+            assertEquals(16_000L, plan!!.outgoingStartMs)
+        } finally {
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
+    fun trueMixBeginRejectionLogsFallbackAndDoesNotStartAdaptiveMix() = withQueueApp(
+        mapOf("current.mp3" to analysis(120.0), "next.mp3" to analysis(120.0))
+    ) { app, platform, root ->
+        val currentFile = File(root, "current.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val nextFile = File(root, "next.mp3").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        val current = track("current", currentFile, "current-key")
+        val next = track("next", nextFile, "next-key")
+        app.library.state.value =
+            LibraryState(tracks = listOf(current, next), playlists = listOf(mixPlaylist()))
+        app.changeCrossfadeSeconds(4)
+        val player = TrueMixTestPlayer().apply {
+            durationMs = 20_000L
+            acceptBeginTrueMix = false
+        }
+        val queue = PlaybackQueue(app, player)
+        try {
+            delay(150)
+            queue.start(
+                listOf(current, next),
+                0,
+                PlaybackOrder.ORDERED,
+                Player.REPEAT_MODE_OFF,
+                persistMode = false,
+                sourcePlaylistId = 1L,
+            )
+            awaitCondition {
+                app.cachedMixAnalysis(current.id) != null &&
+                    app.cachedMixAnalysis(next.id) != null
+            }
+            player.setPosition(15_900L)
+            player.notifyPlaying(true)
+            awaitCondition { player.beginTrueMixCalls.get() > 0 }
+            awaitCondition {
+                platform.logs.any { it.contains("true mix begin rejected") }
+            }
+            assertEquals(0, player.beginMixCrossfadeCalls.get())
+            assertEquals(0, player.beginCrossfadeCalls.get())
+            assertFalse(platform.logs.any { it.contains("begin mix crossfade") })
+            assertTrue(
+                platform.logs.any {
+                    it.contains("true mix begin rejected") &&
+                        it.contains("kind=trueMix") &&
+                        it.contains("fallbackReason=begin_position_or_state") &&
+                        it.contains("outgoingErrorMs=") &&
+                        it.contains("reason=begin_false")
+                }
+            )
+            assertTrue(platform.logs.any { it.contains("schedule skip reason=begin_rejected") })
+        } finally {
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
     fun fileCompleteRequestsMixAnalysisOnlyForActiveMixQueue() = withStartedQueueApp(
         mapOf(
             "current.mp3" to analysis(120.0),
@@ -1332,7 +1503,7 @@ class AutomixQueueSchedulingTest {
                     app.cachedMixAnalysis(next.id) != null
             }
             // Mix uses the 8s effective fallback even with the general crossfade off.
-            player.setPosition(8_000L)
+            player.setPosition(7_900L)
             player.notifyPlaying(true)
             awaitCondition { player.beginTrueMixCalls.get() > 0 }
             val plan = player.begunPlan.get()
@@ -1905,8 +2076,10 @@ private class TrueMixTestPlayer(private val trueCrossfade: Boolean = true) : Pla
     val cancelCrossfadeCalls = AtomicInteger()
     val preparedPlan = AtomicReference<MixTransitionPlan?>(null)
     val begunPlan = AtomicReference<MixTransitionPlan?>(null)
+    val lastBeginOutgoingPosition = AtomicLong(-1L)
     val lastCrossfadeFadeMs = AtomicLong(0L)
     val lastMixFadeMs = AtomicLong(0L)
+    @Volatile var acceptBeginTrueMix = true
 
     override val isPlaying: Boolean
         get() = playing && ready
@@ -2057,6 +2230,11 @@ private class TrueMixTestPlayer(private val trueCrossfade: Boolean = true) : Pla
 
     override fun beginTrueMix(plan: MixTransitionPlan): Boolean {
         beginTrueMixCalls.incrementAndGet()
+        lastBeginOutgoingPosition.set(currentPosition)
+        if (!acceptBeginTrueMix) {
+            preparedPlan.set(null)
+            return false
+        }
         if (preparedPlan.get() != plan) return false
         begunPlan.set(plan)
         preparedPlan.set(null)

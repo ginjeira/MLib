@@ -200,6 +200,25 @@ class MixAnalysisOnDemandTest {
             assertEquals(2, calls.get())
             assertEquals(MIX_ANALYSIS_VERSION, store.get(track.id)?.analysisVersion)
             assertMixEquals(fresh, store.get(track.id)?.analysis)
+
+            app.invalidateMixAnalysis(track.id)
+            store.put(
+                MixAnalysisRecord(
+                    trackId = track.id,
+                    fileKey = track.fileKey,
+                    sourceSize = cached.length(),
+                    sourceMtime = cached.lastModified(),
+                    analysisVersion = MIX_ANALYSIS_VERSION - 1,
+                    analyzedAt = 3L,
+                    analysis = analysis(98.0),
+                ),
+            )
+            assertNull(app.cachedMixAnalysis(track.id))
+            app.requestMixAnalysis(track.id)
+            assertEquals(fresh, awaitMix(app, track.id))
+            assertEquals(3, calls.get())
+            assertEquals(MIX_ANALYSIS_VERSION, store.get(track.id)?.analysisVersion)
+            assertMixEquals(fresh, store.get(track.id)?.analysis)
             assertNull(app.cachedMixAnalysis("missing"))
             assertNull(app.cachedMixAnalysis("  "))
         }

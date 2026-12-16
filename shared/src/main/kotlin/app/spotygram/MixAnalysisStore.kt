@@ -71,6 +71,8 @@ internal fun createMixAnalysisStorage(db: SqlDatabase) {
     db.execSQL(
         "DELETE FROM mix_analyses WHERE rowid NOT IN (SELECT MAX(rowid) FROM mix_analyses GROUP BY track_id)"
     )
+    // Old analysis contracts are reanalyzed; never keep stale grids across version bumps.
+    MixAnalysisStore(db).deleteStale()
     db.execSQL(
         "CREATE UNIQUE INDEX IF NOT EXISTS mix_analyses_track_id ON mix_analyses(track_id)"
     )
@@ -145,6 +147,26 @@ class MixAnalysisStore(private val db: SqlDatabase) {
                 ),
             )
             true
+        }
+
+    /** Number of rows whose analysis was produced by another contract version. */
+    fun staleCount(analysisVersion: Int = MIX_ANALYSIS_VERSION): Int =
+        safe(0) {
+            db.rawQuery(
+                    "SELECT COUNT(*) FROM mix_analyses WHERE analysis_version<>?",
+                    arrayOf(analysisVersion.toString()),
+                )
+                .use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+        }
+
+    /** Deletes rows from other contract versions and returns the removed row count. */
+    fun deleteStale(analysisVersion: Int = MIX_ANALYSIS_VERSION): Int =
+        safe(0) {
+            db.delete(
+                "mix_analyses",
+                "analysis_version<>?",
+                arrayOf(analysisVersion.toString()),
+            )
         }
 
     fun delete(trackId: String): Boolean =

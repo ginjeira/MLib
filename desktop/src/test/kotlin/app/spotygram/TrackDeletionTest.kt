@@ -705,18 +705,18 @@ class TrackDeletionTest {
             )
             assertEquals(tracks[1].id, queue.snapshot().let { it.ids.getOrNull(it.current) })
             val cancelsBefore = player.cancelCrossfadeCalls
-            queue.removeTracks(listOf(tracks[1].id, tracks[2].id))
+            queue.removeTracks(listOf(tracks[1].id, tracks[2].id), suppressMoodContinuation = true)
             assertEquals(listOf(tracks[0].id, tracks[3].id), queue.snapshot().ids)
             assertEquals(tracks[3].id, queue.snapshot().let { it.ids.getOrNull(it.current) })
             assertEquals(tracks[3].id, player.currentMediaItem?.mediaId)
             assertTrue(player.cancelCrossfadeCalls > cancelsBefore)
 
-            queue.removeTracks(listOf(tracks[3].id))
+            queue.removeTracks(listOf(tracks[3].id), suppressMoodContinuation = true)
             assertEquals(listOf(tracks[0].id), queue.snapshot().ids)
             assertEquals(tracks[0].id, queue.snapshot().let { it.ids.getOrNull(it.current) })
             assertEquals(tracks[0].id, player.currentMediaItem?.mediaId)
 
-            queue.removeTracks(listOf(tracks[0].id))
+            queue.removeTracks(listOf(tracks[0].id), suppressMoodContinuation = true)
             assertTrue(queue.snapshot().ids.isEmpty())
             assertEquals(0, player.mediaItemCount)
             assertEquals(Player.STATE_IDLE, player.playbackState)
@@ -746,7 +746,7 @@ class TrackDeletionTest {
                 Player.REPEAT_MODE_OFF,
                 persistMode = false,
             )
-            queue.removeTracks(listOf(tracks[0].id))
+            queue.removeTracks(listOf(tracks[0].id), suppressMoodContinuation = true)
             assertEquals(listOf(tracks[1].id, tracks[2].id), queue.snapshot().ids)
             assertEquals(tracks[1].id, queue.snapshot().let { it.ids.getOrNull(it.current) })
             assertEquals(tracks[1].id, player.currentMediaItem?.mediaId)

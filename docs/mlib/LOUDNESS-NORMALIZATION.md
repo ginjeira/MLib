@@ -1,10 +1,10 @@
 # MLib — Normalização de loudness
 
-**Data:** 15-12-2026
-**Versão:** 0.2.0 publicada em 14-12-2026 (versionCode 2000; tag `v0.2.0` em/a partir de `a06c1cc`, release run `49677937304`); 0.1.99 e 0.1.65–0.1.98 publicadas em 11–14-12-2026.
-**Âmbito:** medição de loudness/true peak, política de ganho, DSP unificado de reprodução (EQ, ganho, limiter true-peak), fallback ReplayGain, cache local, retries, CTA-2075/Android 15 e limitações. A normalização medida e o DSP existem apenas no Android; desktop e servidor mantêm ReplayGain legado via mpv.
+**Data:** 16-12-2026
+**Versão:** 0.2.1 em preparação (versionCode 2001; 1570 testes desktop, 0 falhas; não publicada). 0.2.0 publicada em 14-12-2026 (versionCode 2000; tag `v0.2.0` em/a partir de `a06c1cc`, release run `49677937304`); 0.1.99 e 0.1.65–0.1.98 publicadas em 11–14-12-2026.
+**Âmbito:** medição de loudness/true peak, política de ganho, DSP unificado de reprodução (EQ, ganho, limiter true-peak), fallback ReplayGain, cache local, retries, CTA-2075/Android 15, análise de batida Mix/gapless/phase-lock (0.2.1) e limitações. A normalização medida e o DSP existem apenas no Android; desktop e servidor mantêm ReplayGain legado via mpv.
 
-> **Natureza:** este documento descreve o comportamento atual da 0.2.0 (publicada em 14-12-2026). Substitui as descrições antigas baseadas apenas no teto estático de true peak, `LoudnessEnhancer`, `DynamicsProcessing` e `Equalizer` do sistema, que foram removidos do caminho de reprodução. O histórico detalhado das fases 0.1.60–0.1.99 permanece no registo de decisões ([`DECISIONS.md`](DECISIONS.md)) e na auditoria ([`CROSSFADE-NORMALIZATION-AUDIT.md`](CROSSFADE-NORMALIZATION-AUDIT.md)).
+> **Natureza:** este documento descreve o comportamento atual da 0.2.1 em preparação sobre a arquitetura de normalização publicada na 0.2.0. Substitui as descrições antigas baseadas apenas no teto estático de true peak, `LoudnessEnhancer`, `DynamicsProcessing` e `Equalizer` do sistema, que foram removidos do caminho de reprodução. Também substitui as afirmações antigas de envelope Mix limitado aos primeiros 60 s/hop de 10 ms, tolerâncias Mix de ±300 ms/±100 ms e testes de fase de 55 ms: a 0.2.1 usa análise de faixa completa a 5 ms (limite 20 min), tolerâncias 12/40/90/20 ms e phase-lock ±2%. O histórico detalhado das fases 0.1.60–0.2.0 permanece no registo de decisões ([`DECISIONS.md`](DECISIONS.md)) e na auditoria ([`CROSSFADE-NORMALIZATION-AUDIT.md`](CROSSFADE-NORMALIZATION-AUDIT.md)).
 
 ---
 
@@ -38,10 +38,13 @@ Em `MEASURED`, a normalização é **sempre por faixa e independente**, mesmo em
 ficheiro local ou cache TDLib COMPLETA (nunca parcial; caminho endurecido)
   └─ AndroidLoudnessAnalyzer: MediaExtractor + MediaCodec (ou PCM cru/WAV)
        └─ LoudnessDecode: PCM 8/16/24/32/float, WAV header, frames parciais,
-          remap/canonicalização de canais, taxas >= 8 kHz
-            └─ LoudnessMeter (BS.1770-4 + true peak 4x) + EnvelopeMeter + MixAnalyzer
+          remap/canonicalização de canais, taxas >= 8 kHz, timeline gapless
+          (trim MP3 LAME/Xing, Opus pre-skip, MP4 iTunSMPB/HE-AAC core rate)
+            └─ LoudnessMeter (BS.1770-4 + true peak 4x) + EnvelopeMeter + MixAnalyzer v2
+                 (faixa completa, 5 ms hop, multibanda 30-150/150-2k/>2k/full, limite 20 min)
                  └─ LoudnessAnalyzeOutcome (Success / Unsupported / Retryable)
                       └─ LoudnessStore (cache local; analysis_version 2)
+                         + MixAnalysisStore (cache local; MIX_ANALYSIS_VERSION 2)
                            └─ PlaybackGainResolver (medido → ReplayGain → fallback -6 dB → neutro)
                                 └─ PlaybackQueue (ganho por faixa, pré-carga, lookahead)
                                      └─ GainAudioProcessor / NormalizationDsp por motor
@@ -71,6 +74,8 @@ ficheiro local ou cache TDLib COMPLETA (nunca parcial; caminho endurecido)
 - `loudness_albums` — agregado de álbum legado (energy-weighted, true peak máximo, fingerprint de membros); mantido para compatibilidade, ignorado no resolver `MEASURED` desde a 0.1.98.
 
 A identidade do payload (`loudnessContentKey`) é `fk:<fileKey>` quando existe chave Telegram, senão `sha256:<hash>`. **`LOUDNESS_ANALYSIS_VERSION = 2`** invalida registos antigos (versão 1): são reanalisados on-demand e as linhas obsoletas são limpas na abertura da biblioteca (`LoudnessStore.deleteStale()` em `Library.onOpen`). Registos `fk:`/`sha256:` sobrevivem a mudança de mtime; registos só por caminho exigem tamanho e mtime coincidentes. A cache é local ao dispositivo e nunca entra no CloudSync/exportação.
+
+A cache local de beat/Mix `mix_analyses` (schema 22, mantido no schema **24**) usa **`MIX_ANALYSIS_VERSION = 2`** a partir da 0.2.1: linhas de versões anteriores são apagadas na abertura (`createMixAnalysisStorage`/`deleteStale`) e registos stale são rejeitados/reanalisados on-demand, pelo que a análise multibanda de faixa completa substitui a grelha antiga de 60 s/10 ms. Continua a ser apenas local (sem exportação, CloudSync ou `LibrarySync`); o schema permanece 24 e o formato de sync permanece 6.
 
 ### 2.3 Fontes, retries e conclusão de ficheiro
 
@@ -155,6 +160,14 @@ Toda a normalização aplicada (ganho positivo **e** negativo), o equalizador e 
 - Motores pré-carregados começam no fallback seguro -6 dB; `clear`/`preload` são guardados. Rádio/podcasts externos ficam em bypass.
 - Desktop: `Player.setReplayGainAlbum`/mpv `replaygain` continuam o caminho legado; não há medição nem DSP no desktop.
 
+### 5.1 Sincronização de batida Mix, gapless e phase-lock (0.2.1)
+
+- **Análise S1 (MixAnalysis versão 2):** `MixAnalyzer` analisa a faixa completa até 20 min (`MIX_ANALYSIS_MAX_ENVELOPE_MS`), com envelope de 5 ms de hop, janelas Hann centradas e crescimento preguiçoso de memória; filtros biquad multibanda por canal que preservam energia (kick 30–150 Hz, mid 150–2000 Hz, agudo >2 kHz e full), fluxo positivo com compressão logarítmica, peak picking adaptativo e refinamento sub-frame parabólico; autocorrelação/comb/harmónicos de faixa completa e mínimos quadrados ponderados de período/fase sobre picos ativos (reduz a deriva de extrapolação em cues tardios, incluindo um caso de 3 min dentro de 10 ms); região ativa/intros/outros; acentos/novidade de downbeat 4/4 melhorados; potência média por canal para estéreo anti-fase e multicanal. Testes cobrem sincopado, suave, anti-fase, desequilíbrio de canais, potência e deriva de tempo.
+- **Timeline gapless:** helpers/parsers partilhados fazem trim de MP3 LAME/Xing (incluindo CRC), pre-skip de Ogg Opus e MP4 iTunSMPB com escala da taxa core de HE-AAC a partir de MP4/ASC ou fallback da entrada. O Android usa as chaves `encoder-delay`/`encoder-padding` (chaves literais para evitar `InlinedApi` em API 30) e PTS negativos/trimmers, evita trim duplo e aplica o mesmo corte aos sinks de Loudness/Envelope/Mix. O trim depende dos metadados do descodificador/contentor; o trim silencioso do descodificador ainda requer validação em dispositivo.
+- **Execução S2:** o planeador aperta a tolerância de atraso de 100 ms para 12 ms; o agendador usa tolerância/passo de 8 ms, esperas residuais exatas e 40 ms de graça para atraso do dispatcher; a espera prévia de ganho é movida para antes da janela crítica e recalculada após a espera; CF-01 com ganho não resolvido continua a saltar a sobreposição e o fallback volta a buscar o item seguinte; `begin` limita entrada a ±40 ms, saída a ±90 ms e seek a 20 ms, rejeitando limpo com fallback quando fora.
+- **Phase-lock:** `MixPhaseLock` é puro, amortecido e com deadband, limitado a ±2%; calcula o erro da entrada face ao alvo derivado da posição real da saída, mantém durante stall/buffering e decai suavemente perto do handoff. O `CrossfadePlayer` monitoriza a cada 20 ms e ajusta apenas a velocidade da faixa a entrar (`userSpeed * ratio * (1 + correction)`, pitch 1), nunca antes de o relógio da entrada avançar; restaura os parâmetros exatos do utilizador no handoff/cancelamento/stop/seek/pré-carregamento/erro. Diagnósticos registam BPM/confiança, posições/plano/fade/batidas/ratio, posições reais, erro de fase inicial/final, intervalo de correção e motivo de fallback; os metadados continuam `MIX`.
+- **Limitações (0.2.1):** grelha global constante de BPM/fase (os mínimos quadrados absorvem deriva ligeira, não rampas de tempo por troço); heurística 4/4 de downbeat; envelope de batida limitado a 20 min; phase-lock limitado a ±2% (fora dos limites recua); trim gapless dependente do descodificador/contentor; a latência de DSP/arranque/seek do motor é validada por phase-lock e ainda não por um mixer unificado sample-accurate.
+
 ---
 
 ## 6. Segurança e privacidade
@@ -167,7 +180,7 @@ Toda a normalização aplicada (ganho positivo **e** negativo), o equalizador e 
 
 ## 7. Testes
 
-Suite desktop atual: **1539 testes, 0 falhas** (build/lint Android pendentes em CI; validação em dispositivo pendente). Suites relevantes:
+Suite desktop atual: **1570 testes, 0 falhas** (build/lint Android pendentes em CI; validação em dispositivo pendente). Suites relevantes:
 
 | Suite | Cobertura |
 |---|---|
@@ -182,6 +195,9 @@ Suite desktop atual: **1539 testes, 0 falhas** (build/lint Android pendentes em 
 | `LimiterConfigTest` | Mapeamento `limiterConfig`/`normalizationProcessorCeilingDb`, null desativa, clamp e relação limite/threshold. |
 | `PlaybackQueuePrefetchTest` / handoff | Lookahead atual+5/2/atual+3, disponibilidade, modo/fade/repeat-one, handoff/Mix. |
 | `ReplayGainTest` / `ReplayGainOggTest` / `ReplayGainMp4Test` | Tags por formato, `trackGainDb` separado do ganho efetivo de álbum. |
+| `MixAnalysisTest` / `MixAnalysisStoreTest` / `MixAnalysisOnDemandTest` | Envelope multibanda de faixa completa a 5 ms, BPM/fase/downbeat, cue tardio de 3 min ≤10 ms, sincopado/suave/anti-fase/canais/potência/deriva, versão 2 e stale purge/reanálise on-demand. |
+| `MixTransitionTest` / `MixPhaseLockTest` / `AutomixSchedulingTest` / `AutomixQueueSchedulingTest` | Tolerâncias 12/40/90/20 ms, fase ±2% amortecida/deadband, hold em stall/buffering, decaimento no handoff, restauro de velocidade, fallback/CF-01 e agendamento com espera residual. |
+| `LoudnessDecodeTest` | Trim gapless MP3 LAME/Xing/CRC, Ogg Opus pre-skip, MP4 iTunSMPB/HE-AAC core-rate, PTS negativo e trim consistente. |
 | `LocalizationGuardTest` | Paridade EN/PT de chaves/placeholders e manual. |
 
 ---
@@ -195,12 +211,13 @@ Suite desktop atual: **1539 testes, 0 falhas** (build/lint Android pendentes em 
 5. **CTA-2075:** desativado deliberadamente na API 35+ (controlador nulo); não há tratamento de loudness da plataforma nem stacking.
 6. **Desktop:** sem medição medida nem DSP; apenas ReplayGain legado/tags via mpv.
 7. **Streaming:** análise on-demand só mede ficheiros locais ou cache TDLib completos; linhas parciais nunca são medidas e ficam no fallback -6 dB até completar.
-8. **Validação em dispositivo:** Android build/lint e validação física/Android Auto/DHU continuam pendentes; ver [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md).
-9. **Schema/sync:** schema 24 sem alteração; caches e preferências são locais e não sincronizadas; o formato de sync permanece 6.
+8. **Mix/beat Sync (0.2.1):** grelha global constante de BPM/fase (sem rampas de tempo por troço), downbeat heurístico 4/4, envelope limitado a 20 min, correção de fase limitada a ±2% com fallback fora dos limites, trim gapless dependente do descodificador/contentor; a latência de DSP/arranque/seek é validada por phase-lock, não por um mixer unificado sample-accurate.
+9. **Validação em dispositivo:** Android build/lint e validação física/Android Auto/DHU continuam pendentes; ver [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md).
+10. **Schema/sync:** schema 24 sem alteração; caches e preferências são locais e não sincronizadas; o formato de sync permanece 6; `mix_analyses` usa versão 2 com purge/reanálise local.
 
 ---
 
-## 9. Checklist de validação em dispositivo (0.2.0)
+## 9. Checklist de validação em dispositivo (0.2.1)
 
 - [ ] Medição em matriz de formatos: MP3, FLAC, M4A/MP4, OGG Vorbis, Opus, WAV PCM 8/16/24/32/float; verificar LUFS/true peak coerentes e ausência de crash.
 - [ ] Medição em matriz de taxas: 8 kHz, 16 kHz, 22,05 kHz, 44,1 kHz, 48 kHz, 88,2/96/192 kHz; confirmar K-weighting correto e que 44,1/48 mantêm os valores exatos.
@@ -217,4 +234,5 @@ Suite desktop atual: **1539 testes, 0 falhas** (build/lint Android pendentes em 
 - [ ] Android 15 (API 35+) AAC/xHE-AAC com metadados: confirmar ausência de dupla normalização CTA-2075 (plataforma desativada) em música local/cache e em crossfade/mix A/B.
 - [ ] Android 8–14 (API 26–34): sem crash/class-load do caminho CTA-2075 e DSP/limiter ativos.
 - [ ] DSP/EOS/handoff/Mix: sem perda de frames no fim da faixa, rampa contínua, ganho consistente no handoff Mix/normal, motor único e composto A/B; Mix/Crossfade sem dip/queda; CPU/ bateria sem uso anormal; Bluetooth/headset e foco de áudio coerentes.
-- [ ] Ver [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md) para as checklists completas de 0.2.0, Android Auto e regressões.
+- [ ] **[0.2.1] Beat Sync S1/S2:** faixa completa >60 s e cue tardio ≤10 ms; multibanda kick/snare/hat, sincopado, suave, esparso, anti-fase, desequilíbrio de canais, deriva de tempo e downbeat 4/4 vs métrica errada; timeline gapless em MP3/LAME-Xing, AAC-HE/iTunSMPB e Opus pre-skip em reprodução/seek; agendador com jitter/atraso/antecipação/graça de 40 ms; phase-lock ±2% converge até ao handoff, restaura velocidade do utilizador e cobre cancelamento/stop/seek/pré-carga/erro; espera prévia de ganho sem falso fallback e CF-01; motivos de fallback e diagnósticos (BPM/confiança, posições, erros de fase, correção) nos logs; crossfade adaptativo inalterado; sincronização audível em Android Auto; CPU/memória/bateria.
+- [ ] Ver [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md) para as checklists completas de 0.2.0/0.2.1, Android Auto e regressões.

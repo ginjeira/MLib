@@ -63,6 +63,8 @@ class MixTransitionTest {
         assertEquals(16, result.beats)
         assertEquals(8_000L, result.fadeDurationMs)
         assertEquals(0.8f, result.confidence, 0f)
+        assertEquals(120.0, result.outgoingBpm, 1e-9)
+        assertEquals(124.0, result.incomingBpm, 1e-9)
         assertTrue(result.phraseAligned)
         assertTrue(result.outgoingStartMs >= 0L)
         assertTrue(result.outgoingStartMs + result.fadeDurationMs <= 180_000L)
@@ -221,7 +223,7 @@ class MixTransitionTest {
         )
         assertNull(
             planMixTransition(
-                valid.copy(analysisVersion = 2),
+                valid.copy(analysisVersion = MIX_ANALYSIS_VERSION - 1),
                 valid,
                 180_000L,
                 8_000L,
@@ -523,6 +525,17 @@ class MixTransitionTest {
         assertEquals(0L, mixTransitionStartDelayMs(plan, 6_100L, 1f, toleranceMs = 100L))
         assertNull(mixTransitionStartDelayMs(plan, 6_101L, 1f, toleranceMs = 100L))
         assertNull(mixTransitionStartDelayMs(plan, 6_500L, 1f))
+        // Default late tolerance is tight (12 ms) instead of 100 ms, while early positions
+        // still return the remaining residual wall delay (rounded up, never early).
+        assertEquals(
+            0L,
+            mixTransitionStartDelayMs(plan, 6_000L + MIX_TRANSITION_START_TOLERANCE_MS, 1f),
+        )
+        assertNull(
+            mixTransitionStartDelayMs(plan, 6_001L + MIX_TRANSITION_START_TOLERANCE_MS, 1f),
+        )
+        assertEquals(1L, mixTransitionStartDelayMs(plan, 5_999L, 1f))
+        assertEquals(77L, mixTransitionStartDelayMs(plan, 5_900L, 1.3f))
     }
 
     @Test

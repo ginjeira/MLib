@@ -279,7 +279,7 @@ class AutomixSchedulingTest {
             resolveCrossfadeTransition(
                 configuredFadeMs = 8_000L,
                 durationMs = 180_000L,
-                positionMs = 168_050L,
+                positionMs = 168_000L + MIX_TRANSITION_START_TOLERANCE_MS,
                 speed = 1f,
                 mixActive = true,
                 outgoingMix = outgoingMix,
@@ -292,7 +292,7 @@ class AutomixSchedulingTest {
             resolveCrossfadeTransition(
                 configuredFadeMs = 8_000L,
                 durationMs = 180_000L,
-                positionMs = 168_101L,
+                positionMs = 168_001L + MIX_TRANSITION_START_TOLERANCE_MS,
                 speed = 1f,
                 mixActive = true,
                 outgoingMix = outgoingMix,
@@ -301,6 +301,19 @@ class AutomixSchedulingTest {
         assertNull(missed.plan)
         assertEquals(CrossfadeTransitionKind.MIX, missed.kind)
         assertEquals("missed", missed.automixFallbackReason)
+        // Early positions still wait the exact remaining residual.
+        val early =
+            resolveCrossfadeTransition(
+                configuredFadeMs = 8_000L,
+                durationMs = 180_000L,
+                positionMs = 167_950L,
+                speed = 1f,
+                mixActive = true,
+                outgoingMix = outgoingMix,
+                incomingMix = incomingMix,
+            )
+        assertTrue(early.trueMix)
+        assertEquals(50L, early.delayMs)
     }
 
     @Test

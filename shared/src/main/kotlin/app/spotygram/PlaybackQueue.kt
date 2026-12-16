@@ -15,9 +15,14 @@ import org.json.JSONArray
 private val playbackRandom = SecureRandom()
 
 private const val CROSSFADE_GAIN_WAIT_MS = 750L
-private const val CROSSFADE_ADAPTIVE_RESCHEDULE_TOLERANCE_MS = CROSSFADE_STEP_MS
+private const val CROSSFADE_ADAPTIVE_RESCHEDULE_TOLERANCE_MS = 8L
+private const val CROSSFADE_RESIDUAL_SLEEP_MIN_MS = 1L
+private const val CROSSFADE_SCHEDULER_LATE_ALLOWANCE_MS = 40L
 private const val CROSSFADE_MAX_RESCHEDULES = 4
 private const val MIX_ANALYSIS_WAIT_STEP_MS = 1_000L
+
+private fun fmtMixValue(value: Double): String =
+    if (value.isFinite()) String.format(java.util.Locale.US, "%.2f", value) else value.toString()
 
 const val DEFAULT_MIX_CROSSFADE_SECONDS = 8
 
@@ -185,6 +190,8 @@ data class CrossfadeTransitionTarget(
     val adaptive: Boolean,
     val outgoingBpm: Double? = null,
     val incomingBpm: Double? = null,
+    val outgoingConfidence: Float? = null,
+    val incomingConfidence: Float? = null,
     val automixFallbackReason: String? = null,
     val kind: CrossfadeTransitionKind = CrossfadeTransitionKind.CROSSFADE,
 ) {
@@ -242,6 +249,8 @@ fun resolveCrossfadeTransition(
                     adaptive = false,
                     outgoingBpm = outgoingMix.bpm,
                     incomingBpm = incomingMix.bpm,
+                    outgoingConfidence = outgoingMix.confidence,
+                    incomingConfidence = incomingMix.confidence,
                     kind = CrossfadeTransitionKind.MIX,
                 )
             }
@@ -260,6 +269,10 @@ fun resolveCrossfadeTransition(
         fadeMs = adaptive.fadeMs,
         delayMs = delay,
         adaptive = adaptive.adaptive,
+        outgoingBpm = if (mix) outgoingMix?.bpm else null,
+        incomingBpm = if (mix) incomingMix?.bpm else null,
+        outgoingConfidence = if (mix) outgoingMix?.confidence else null,
+        incomingConfidence = if (mix) incomingMix?.confidence else null,
         automixFallbackReason = fallbackReason,
         kind = if (mix) CrossfadeTransitionKind.MIX else CrossfadeTransitionKind.CROSSFADE,
     )
@@ -2591,9 +2604,12 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         fun logTrueMix(stage: String, nextId: String?, target: CrossfadeTransitionTarget) {
             val plan = target.plan ?: return
             app.platform.logCrossfade(
-                "true mix $stage outgoing=$id next=$nextId " +
-                    "bpm=${target.outgoingBpm}/${target.incomingBpm} beats=${plan.beats} " +
-                    "fadeMs=${plan.fadeDurationMs} incomingStart=${plan.incomingStartMs} " +
+                "true mix $stage outgoing=$id next=$nextId kind=trueMix fallbackReason=none " +
+                    "bpm=${target.outgoingBpm}/${target.incomingBpm} " +
+                    "confidence=${target.outgoingConfidence}/${target.incomingConfidence} " +
+                    "planConfidence=${plan.confidence} phraseAligned=${plan.phraseAligned} " +
+                    "beats=${plan.beats} fadeMs=${plan.fadeDurationMs} " +
+                    "outgoingStart=${plan.outgoingStartMs} incomingStart=${plan.incomingStartMs} " +
                     "ratio=${plan.incomingTempoRatio} delay=${target.delayMs}"
             )
         }
@@ -2657,7 +2673,10 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             logTrueMix("schedule", nextEnvelopeItem?.mediaId, initialTarget)
         } else if (initialTarget.kind == CrossfadeTransitionKind.MIX) {
             app.platform.logCrossfade(
-                "$adaptiveLog automixFallback=${initialTarget.automixFallbackReason ?: "adaptive"}"
+                "$adaptiveLog kind=adaptiveMix trueMix=false " +
+                    "bpm=${initialTarget.outgoingBpm}/${initialTarget.incomingBpm} " +
+                    "confidence=${initialTarget.outgoingConfidence}/${initialTarget.incomingConfidence} " +
+                    "automixFallback=${initialTarget.automixFallbackReason ?: "adaptive"}"
             )
         } else {
             app.platform.logCrossfade(adaptiveLog)
@@ -2691,13 +2710,10 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             var nextItem: MediaItem? = null
             var fadeMs = initialFadeMs
             var currentTarget = initialTarget
-            var pendingDelayMs =
-                if (waitingForMixAnalysis(initialTarget, nextEnvelopeItem?.mediaId)) {
-                    minOf(delayMs, MIX_ANALYSIS_WAIT_STEP_MS)
-                } else {
-                    delayMs
-                }
             var reschedules = 0
+            var nextChangeReschedules = 0
+            var planNextId: String? =
+                if (initialTarget.plan != null) nextEnvelopeItem?.mediaId else null
             var loggedPlan: MixTransitionPlan? = initialTarget.plan
             fun noteTarget(
                 target: CrossfadeTransitionTarget,
@@ -2713,126 +2729,65 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 } else if (loggedPlan != null) {
                     loggedPlan = null
                     app.platform.logCrossfade(
-                        "true mix fallback outgoing=$id next=$nextId " +
+                        "true mix fallback outgoing=$id next=$nextId kind=adaptiveMix " +
+                            "trueMix=false bpm=${target.outgoingBpm}/${target.incomingBpm} " +
+                            "confidence=${target.outgoingConfidence}/${target.incomingConfidence} " +
                             "reason=${target.automixFallbackReason ?: "adaptive"} " +
                             "fadeMs=${target.fadeMs} delay=${target.delayMs}"
                     )
                 }
             }
 
-            suspend fun awaitAdaptiveStart(): Boolean {
-                while (true) {
-                    if (pendingDelayMs > 0L) delay(pendingDelayMs)
-                    pendingDelayMs = 0L
-                    if (exo.currentMediaItem?.mediaId != id) {
-                        skip("id_changed", id)
-                        return false
-                    }
-                    if (!exo.isPlaying) {
-                        skip("not_playing_after_wait", id)
-                        return false
-                    }
-                    val candidate = nextQueueItem()
-                    if (candidate == null) {
-                        skip("no_next", id)
-                        return false
-                    }
-                    nextItem = candidate
-                    val liveDuration = exo.duration.takeIf { it > 0L } ?: durationMs
-                    val target =
-                        resolveTarget(
-                            candidate.mediaId,
-                            liveDuration,
-                            exo.currentPosition,
-                            exo.playbackParameters.speed,
-                        )
-                    noteTarget(target, candidate.mediaId, "schedule")
-                    if (target.delayMs < 0L) {
-                        skip("ended", id)
-                        return false
-                    }
-                    fadeMs = target.fadeMs
-                    currentTarget = target
-                    if (target.delayMs <= CROSSFADE_ADAPTIVE_RESCHEDULE_TOLERANCE_MS) {
-                        return true
-                    }
-                    if (waitingForMixAnalysis(target, candidate.mediaId)) {
-                        // Cached analyses arrive asynchronously; wake in bounded steps so a
-                        // true-mix plan can replace the adaptive fallback before its start.
-                        pendingDelayMs = minOf(target.delayMs, MIX_ANALYSIS_WAIT_STEP_MS)
-                        continue
-                    }
-                    if (reschedules < CROSSFADE_MAX_RESCHEDULES) {
-                        reschedules++
-                        pendingDelayMs = target.delayMs
-                        continue
-                    }
-                    // Bounded fallback: wait the remaining delay once, then revalidate the
-                    // cheap gates and accept the newest decision without another loop.
-                    delay(target.delayMs)
-                    if (exo.currentMediaItem?.mediaId != id) {
-                        skip("id_changed", id)
-                        return false
-                    }
-                    if (!exo.isPlaying) {
-                        skip("not_playing_after_wait", id)
-                        return false
-                    }
-                    val finalItem = nextQueueItem()
-                    if (finalItem == null) {
-                        skip("no_next", id)
-                        return false
-                    }
-                    nextItem = finalItem
-                    val finalDuration = exo.duration.takeIf { it > 0L } ?: durationMs
-                    val finalTarget =
-                        resolveTarget(
-                            finalItem.mediaId,
-                            finalDuration,
-                            exo.currentPosition,
-                            exo.playbackParameters.speed,
-                        )
-                    noteTarget(finalTarget, finalItem.mediaId, "schedule")
-                    if (finalTarget.delayMs < 0L) {
-                        skip("ended", id)
-                        return false
-                    }
-                    fadeMs = finalTarget.fadeMs
-                    currentTarget = finalTarget
-                    return true
-                }
+            fun logGainNotReady(nextId: String) {
+                // A timeout means "skip the overlap", never "fade without gain". The
+                // composite keeps the normal advance armed, so playback is safe (CF-01).
+                // Clearing the key lets a later tick retry the lookup instead of latching.
+                app.platform.logCrossfade(
+                    "next gain not ready after up to ${CROSSFADE_GAIN_WAIT_MS}ms " +
+                        "id=$nextId ready=${nextGain.ready}; " +
+                        "skipping overlap (normal advance) reason=gain_not_ready"
+                )
             }
 
             try {
                 while (true) {
-                    if (!awaitAdaptiveStart()) {
+                    if (exo.currentMediaItem?.mediaId != id) {
+                        skip("id_changed", id)
                         crossfadeStartKey = null
                         return@launch
                     }
-                    val currentNext =
-                        nextItem
+                    if (!exo.isPlaying) {
+                        skip("not_playing_after_wait", id)
+                        crossfadeStartKey = null
+                        return@launch
+                    }
+                    val candidate =
+                        nextQueueItem()
                             ?: run {
                                 skip("no_next", id)
                                 crossfadeStartKey = null
                                 return@launch
                             }
+                    nextItem = candidate
+                    // Preload and pre-wait the next gain before any long/residual timing
+                    // sleep. Waiting early leaves the timing pass free to recompute the plan
+                    // from the live position while still enforcing the CF-01 gate.
                     if (
                         shouldPreloadNextGain(
-                            currentNext.mediaId,
+                            candidate.mediaId,
                             nextGain,
                             nextReplayGainJob?.isActive == true,
                         )
                     ) {
-                        preloadNextReplayGain(currentNext, allowPrepared = true)
+                        preloadNextReplayGain(candidate, allowPrepared = true)
                     }
                     val gainJob = nextReplayGainJob?.takeIf { it.isActive }
                     val needsWait =
-                        !crossfadeTargetResolved(currentNext.mediaId, nextGain) &&
+                        !crossfadeTargetResolved(candidate.mediaId, nextGain) &&
                             gainJob != null
                     if (needsWait) {
                         withTimeoutOrNull(CROSSFADE_GAIN_WAIT_MS) { gainJob.join() }
                     }
-                    // The wait may outlast a pause, handoff or queue edit.
                     if (exo.currentMediaItem?.mediaId != id) {
                         skip("id_changed", id)
                         crossfadeStartKey = null
@@ -2845,53 +2800,90 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     }
                     if (needsWait) {
                         app.platform.logCrossfade(
-                            "next gain wait result id=${currentNext.mediaId} " +
-                                "resolved=${crossfadeTargetResolved(currentNext.mediaId, nextGain)} " +
+                            "next gain wait result id=${candidate.mediaId} " +
+                                "resolved=${crossfadeTargetResolved(candidate.mediaId, nextGain)} " +
                                 "ready=${nextGain.ready}"
                         )
                     }
-                    if (!crossfadeTargetResolved(currentNext.mediaId, nextGain)) {
-                        // A timeout means "skip the overlap", never "fade without gain". The
-                        // composite keeps the normal advance armed, so playback is safe (CF-01).
-                        // Clearing the key lets a later tick retry the lookup instead of latching.
-                        app.platform.logCrossfade(
-                            "next gain not ready after up to ${CROSSFADE_GAIN_WAIT_MS}ms " +
-                                "id=${currentNext.mediaId} ready=${nextGain.ready}; " +
-                                "skipping overlap (normal advance) reason=gain_not_ready"
-                        )
+                    if (!crossfadeTargetResolved(candidate.mediaId, nextGain)) {
+                        logGainNotReady(candidate.mediaId)
                         crossfadeStartKey = null
                         return@launch
                     }
-                    // Recompute once more after the gain wait so a summary or analysis that
-                    // arrived while waiting can delay the start or switch to a true mix.
-                    val finalDuration = exo.duration.takeIf { it > 0L } ?: durationMs
-                    val finalTarget =
-                        resolveTarget(
-                            currentNext.mediaId,
-                            finalDuration,
-                            exo.currentPosition,
-                            exo.playbackParameters.speed,
-                        )
-                    noteTarget(finalTarget, currentNext.mediaId, "schedule")
-                    val finalDelay = finalTarget.delayMs
-                    if (finalDelay < 0L) {
+                    val confirmed = nextQueueItem()
+                    if (confirmed == null) {
+                        skip("no_next", id)
+                        crossfadeStartKey = null
+                        return@launch
+                    }
+                    if (confirmed.mediaId != candidate.mediaId) {
+                        nextItem = confirmed
+                        if (nextChangeReschedules < CROSSFADE_MAX_RESCHEDULES) {
+                            nextChangeReschedules++
+                            continue
+                        }
+                        skip("next_changed", id)
+                        crossfadeStartKey = null
+                        return@launch
+                    }
+                    nextItem = confirmed
+                    // Always recompute the plan after the gain wait: the wait can consume
+                    // real time and analyses/envelopes can arrive while it is in flight.
+                    val liveDuration = exo.duration.takeIf { it > 0L } ?: durationMs
+                    val resumePosition = exo.currentPosition
+                    val savedPlan = currentTarget.plan
+                    val savedLateMs =
+                        if (savedPlan != null) resumePosition - savedPlan.outgoingStartMs else 0L
+                    // Main-dispatcher jitter or a short gain wait can wake slightly past the
+                    // beat. Keep a prepared true mix within the scheduler's late allowance
+                    // (bounded by the composite's begin check and phase lock) instead of
+                    // degrading to fallback for a few milliseconds of delay.
+                    val latePlan: MixTransitionPlan? =
+                        if (
+                            savedPlan != null &&
+                                planNextId == confirmed.mediaId &&
+                                savedLateMs > CROSSFADE_ADAPTIVE_RESCHEDULE_TOLERANCE_MS &&
+                                savedLateMs <= CROSSFADE_SCHEDULER_LATE_ALLOWANCE_MS &&
+                                prepareTrueMixOnce(savedPlan)
+                        ) {
+                            savedPlan
+                        } else {
+                            null
+                        }
+                    var target =
+                        if (latePlan != null) {
+                            currentTarget.copy(
+                                plan = latePlan,
+                                fadeMs = latePlan.fadeDurationMs,
+                                delayMs = 0L,
+                                adaptive = false,
+                                automixFallbackReason = null,
+                                kind = CrossfadeTransitionKind.MIX,
+                            )
+                        } else {
+                            resolveTarget(
+                                confirmed.mediaId,
+                                liveDuration,
+                                resumePosition,
+                                exo.playbackParameters.speed,
+                            )
+                        }
+                    noteTarget(target, confirmed.mediaId, "schedule")
+                    if (target.delayMs < 0L) {
                         skip("ended", id)
                         crossfadeStartKey = null
                         return@launch
                     }
-                    fadeMs = finalTarget.fadeMs
-                    currentTarget = finalTarget
-                    if (finalDelay > CROSSFADE_ADAPTIVE_RESCHEDULE_TOLERANCE_MS) {
-                        if (waitingForMixAnalysis(finalTarget, currentNext.mediaId)) {
-                            pendingDelayMs = minOf(finalDelay, MIX_ANALYSIS_WAIT_STEP_MS)
-                            continue
-                        }
-                        if (reschedules < CROSSFADE_MAX_RESCHEDULES) {
-                            reschedules++
-                            pendingDelayMs = finalDelay
-                            continue
-                        }
-                        delay(finalDelay)
+                    planNextId = if (target.plan != null) confirmed.mediaId else null
+                    fadeMs = target.fadeMs
+                    currentTarget = target
+
+                    val delayNow = target.delayMs
+                    if (delayNow <= CROSSFADE_ADAPTIVE_RESCHEDULE_TOLERANCE_MS) {
+                        // Wait the remaining residual instead of returning early inside the
+                        // tolerance window. Dispatcher jitter after this wait is bounded by the
+                        // composite's begin position checks + phase lock.
+                        if (delayNow > 0L) delay(delayNow)
                         if (exo.currentMediaItem?.mediaId != id) {
                             skip("id_changed", id)
                             crossfadeStartKey = null
@@ -2902,91 +2894,209 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             crossfadeStartKey = null
                             return@launch
                         }
-                        if (!crossfadeTargetResolved(currentNext.mediaId, nextGain)) {
-                            app.platform.logCrossfade(
-                                "next gain not ready after up to ${CROSSFADE_GAIN_WAIT_MS}ms " +
-                                    "id=${currentNext.mediaId} ready=${nextGain.ready}; " +
-                                    "skipping overlap (normal advance) reason=gain_not_ready"
-                            )
+                        if (!crossfadeTargetResolved(confirmed.mediaId, nextGain)) {
+                            logGainNotReady(confirmed.mediaId)
                             crossfadeStartKey = null
                             return@launch
                         }
-                        if (isMixQueueActive()) {
-                            val lateDuration = exo.duration.takeIf { it > 0L } ?: durationMs
-                            val lateTarget =
-                                resolveTarget(
-                                    currentNext.mediaId,
-                                    lateDuration,
-                                    exo.currentPosition,
-                                    exo.playbackParameters.speed,
-                                )
-                            noteTarget(lateTarget, currentNext.mediaId, "schedule")
-                            if (lateTarget.delayMs < 0L) {
-                                skip("ended", id)
-                                crossfadeStartKey = null
-                                return@launch
+                        val afterWaitNext = nextQueueItem()
+                        if (afterWaitNext?.mediaId != confirmed.mediaId) {
+                            if (nextChangeReschedules < CROSSFADE_MAX_RESCHEDULES) {
+                                nextChangeReschedules++
+                                continue
                             }
-                            fadeMs = lateTarget.fadeMs
-                            currentTarget = lateTarget
-                        }
-                    }
-                    currentCoroutineContext().ensureActive()
-                    val info = nextGain.info
-                    val target = nextGain.target
-                    val plan = currentTarget.plan
-                    if (plan != null) {
-                        app.platform.logCrossfade(
-                            "begin true mix outgoing=$id next=${currentNext.mediaId} " +
-                                "bpm=${currentTarget.outgoingBpm}/${currentTarget.incomingBpm} " +
-                                "beats=${plan.beats} fadeMs=${plan.fadeDurationMs} " +
-                                "incomingStart=${plan.incomingStartMs} " +
-                                "ratio=${plan.incomingTempoRatio} delay=${currentTarget.delayMs} " +
-                                "gain=${target?.gainDb ?: info?.gainDb} " +
-                                "source=${target?.source} peak=${info?.peak}"
-                        )
-                        if (exo.beginTrueMix(plan)) {
-                            preparedTrueMix = false
+                            skip("next_changed", id)
+                            crossfadeStartKey = null
                             return@launch
                         }
-                        preparedTrueMix = false
-                        app.platform.logCrossfade(
-                            "true mix begin rejected outgoing=$id next=${currentNext.mediaId} " +
-                                "fadeMs=${plan.fadeDurationMs} reason=begin_false; " +
-                                "falling back to normal advance"
+                        break
+                    }
+                    if (waitingForMixAnalysis(target, confirmed.mediaId)) {
+                        // Cached analyses arrive asynchronously; wake in bounded steps so a
+                        // true-mix plan can replace the adaptive fallback before its start.
+                        delay(minOf(delayNow, MIX_ANALYSIS_WAIT_STEP_MS))
+                        continue
+                    }
+                    if (reschedules < CROSSFADE_MAX_RESCHEDULES) {
+                        reschedules++
+                        // Wake just before the target so the final residual is recomputed from
+                        // the live position instead of oversleeping through the beat.
+                        delay(
+                            (delayNow - CROSSFADE_ADAPTIVE_RESCHEDULE_TOLERANCE_MS)
+                                .coerceAtLeast(CROSSFADE_RESIDUAL_SLEEP_MIN_MS)
                         )
-                        skip("begin_rejected", id)
+                        continue
+                    }
+                    // Bounded fallback: wait through the start once, revalidate the cheap gates
+                    // and accept/recompute the newest decision without another reschedule loop.
+                    delay(delayNow)
+                    if (exo.currentMediaItem?.mediaId != id) {
+                        skip("id_changed", id)
                         crossfadeStartKey = null
                         return@launch
                     }
-                    val automixFallback =
-                        if (currentTarget.kind == CrossfadeTransitionKind.MIX) {
-                            currentTarget.automixFallbackReason?.let {
-                                "automixFallback=$it "
-                            } ?: ""
-                        } else {
-                            ""
+                    if (!exo.isPlaying) {
+                        skip("not_playing_after_wait", id)
+                        crossfadeStartKey = null
+                        return@launch
+                    }
+                    val afterBudgetNext = nextQueueItem()
+                    if (afterBudgetNext == null) {
+                        skip("no_next", id)
+                        crossfadeStartKey = null
+                        return@launch
+                    }
+                    if (afterBudgetNext.mediaId != confirmed.mediaId) {
+                        nextItem = afterBudgetNext
+                        if (nextChangeReschedules < CROSSFADE_MAX_RESCHEDULES) {
+                            nextChangeReschedules++
+                            reschedules = 0
+                            continue
                         }
-                    if (currentTarget.kind == CrossfadeTransitionKind.MIX) {
-                        app.platform.logCrossfade(
-                            "begin mix crossfade outgoing=$id next=${currentNext.mediaId} " +
-                                "fadeMs=$fadeMs configuredMs=$configuredFadeMs " +
-                                "adaptive=${currentTarget.adaptive} " +
-                                "$automixFallback" +
-                                "gain=${target?.gainDb ?: info?.gainDb} source=${target?.source} " +
-                                "peak=${info?.peak}"
-                        )
-                        preparedTrueMix = false
-                        if (exo.beginMixCrossfade(fadeMs)) return@launch
-                        app.platform.logCrossfade(
-                            "begin mix crossfade rejected outgoing=$id " +
-                                "next=${currentNext.mediaId} fadeMs=$fadeMs reason=begin_false; " +
-                                "falling back to normal advance"
-                        )
+                        skip("next_changed", id)
                         crossfadeStartKey = null
                         return@launch
                     }
+                    if (!crossfadeTargetResolved(confirmed.mediaId, nextGain)) {
+                        logGainNotReady(confirmed.mediaId)
+                        crossfadeStartKey = null
+                        return@launch
+                    }
+                    val afterBudgetDuration = exo.duration.takeIf { it > 0L } ?: durationMs
+                    val afterBudgetTarget =
+                        resolveTarget(
+                            confirmed.mediaId,
+                            afterBudgetDuration,
+                            exo.currentPosition,
+                            exo.playbackParameters.speed,
+                        )
+                    noteTarget(afterBudgetTarget, confirmed.mediaId, "schedule")
+                    if (afterBudgetTarget.delayMs < 0L) {
+                        skip("ended", id)
+                        crossfadeStartKey = null
+                        return@launch
+                    }
+                    planNextId = if (afterBudgetTarget.plan != null) confirmed.mediaId else null
+                    target = afterBudgetTarget
+                    fadeMs = target.fadeMs
+                    currentTarget = target
+                    val remainingDelay = target.delayMs
+                    if (remainingDelay > 0L) {
+                        delay(remainingDelay)
+                        if (exo.currentMediaItem?.mediaId != id) {
+                            skip("id_changed", id)
+                            crossfadeStartKey = null
+                            return@launch
+                        }
+                        if (!exo.isPlaying) {
+                            skip("not_playing_after_wait", id)
+                            crossfadeStartKey = null
+                            return@launch
+                        }
+                        val afterRemainingNext = nextQueueItem()
+                        if (afterRemainingNext == null) {
+                            skip("no_next", id)
+                            crossfadeStartKey = null
+                            return@launch
+                        }
+                        if (afterRemainingNext.mediaId != confirmed.mediaId) {
+                            nextItem = afterRemainingNext
+                            if (nextChangeReschedules < CROSSFADE_MAX_RESCHEDULES) {
+                                nextChangeReschedules++
+                                reschedules = 0
+                                continue
+                            }
+                            skip("next_changed", id)
+                            crossfadeStartKey = null
+                            return@launch
+                        }
+                        if (!crossfadeTargetResolved(confirmed.mediaId, nextGain)) {
+                            logGainNotReady(confirmed.mediaId)
+                            crossfadeStartKey = null
+                            return@launch
+                        }
+                    }
+                    break
+                }
+                currentCoroutineContext().ensureActive()
+                val currentNext =
+                    nextItem
+                        ?: run {
+                            skip("no_next", id)
+                            crossfadeStartKey = null
+                            return@launch
+                        }
+                val info = nextGain.info
+                val target = nextGain.target
+                val plan = currentTarget.plan
+                if (plan != null) {
+                    val actualOutgoingMs = exo.currentPosition
+                    val outgoingErrorMs = actualOutgoingMs - plan.outgoingStartMs
+                    val outgoingBeatMs =
+                        plan.fadeDurationMs.toDouble() / plan.beats.toDouble()
+                    val outgoingErrorBeats =
+                        if (outgoingBeatMs > 0.0 && outgoingBeatMs.isFinite()) {
+                            outgoingErrorMs.toDouble() / outgoingBeatMs
+                        } else {
+                            0.0
+                        }
+                    val expectedIncomingMs =
+                        plan.incomingStartMs.toDouble() +
+                            (actualOutgoingMs - plan.outgoingStartMs).toDouble() *
+                                plan.incomingTempoRatio
                     app.platform.logCrossfade(
-                        "begin crossfade outgoing=$id next=${currentNext.mediaId} " +
+                        "begin true mix outgoing=$id next=${currentNext.mediaId} " +
+                            "kind=trueMix fallbackReason=none " +
+                            "bpm=${currentTarget.outgoingBpm}/${currentTarget.incomingBpm} " +
+                            "confidence=${currentTarget.outgoingConfidence}/${currentTarget.incomingConfidence} " +
+                            "beats=${plan.beats} fadeMs=${plan.fadeDurationMs} " +
+                            "outgoingStart=${plan.outgoingStartMs} " +
+                            "incomingStart=${plan.incomingStartMs} " +
+                            "ratio=${plan.incomingTempoRatio} delay=${currentTarget.delayMs} " +
+                            "actualOutgoingMs=$actualOutgoingMs " +
+                            "outgoingErrorMs=$outgoingErrorMs " +
+                            "outgoingErrorBeats=${fmtMixValue(outgoingErrorBeats)} " +
+                            "expectedIncomingAtActualOutgoingMs=${fmtMixValue(expectedIncomingMs)} " +
+                            "gain=${target?.gainDb ?: info?.gainDb} " +
+                            "source=${target?.source} peak=${info?.peak}"
+                    )
+                    if (exo.beginTrueMix(plan)) {
+                        preparedTrueMix = false
+                        return@launch
+                    }
+                    preparedTrueMix = false
+                    app.platform.logCrossfade(
+                        "true mix begin rejected outgoing=$id next=${currentNext.mediaId} " +
+                            "kind=trueMix fallbackReason=begin_position_or_state " +
+                            "bpm=${currentTarget.outgoingBpm}/${currentTarget.incomingBpm} " +
+                            "confidence=${currentTarget.outgoingConfidence}/${currentTarget.incomingConfidence} " +
+                            "fadeMs=${plan.fadeDurationMs} " +
+                            "outgoingStart=${plan.outgoingStartMs} " +
+                            "incomingStart=${plan.incomingStartMs} " +
+                            "delay=${currentTarget.delayMs} " +
+                            "actualOutgoingMs=$actualOutgoingMs " +
+                            "outgoingErrorMs=$outgoingErrorMs " +
+                            "outgoingErrorBeats=${fmtMixValue(outgoingErrorBeats)} " +
+                            "reason=begin_false; falling back to normal advance"
+                    )
+                    skip("begin_rejected", id)
+                    crossfadeStartKey = null
+                    return@launch
+                }
+                val automixFallback =
+                    if (currentTarget.kind == CrossfadeTransitionKind.MIX) {
+                        currentTarget.automixFallbackReason?.let {
+                            "automixFallback=$it "
+                        } ?: ""
+                    } else {
+                        ""
+                    }
+                if (currentTarget.kind == CrossfadeTransitionKind.MIX) {
+                    app.platform.logCrossfade(
+                        "begin mix crossfade outgoing=$id next=${currentNext.mediaId} " +
+                            "kind=adaptiveMix trueMix=false " +
+                            "bpm=${currentTarget.outgoingBpm}/${currentTarget.incomingBpm} " +
+                            "confidence=${currentTarget.outgoingConfidence}/${currentTarget.incomingConfidence} " +
                             "fadeMs=$fadeMs configuredMs=$configuredFadeMs " +
                             "adaptive=${currentTarget.adaptive} " +
                             "$automixFallback" +
@@ -2994,13 +3104,32 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             "peak=${info?.peak}"
                     )
                     preparedTrueMix = false
-                    if (exo.beginCrossfade(fadeMs)) return@launch
-                    // No true overlap was possible. The composite keeps the normal transition; no
-                    // fade-out/fade-in is applied.
-                    skip("begin_rejected", id)
+                    if (exo.beginMixCrossfade(fadeMs)) return@launch
+                    app.platform.logCrossfade(
+                        "begin mix crossfade rejected outgoing=$id " +
+                            "next=${currentNext.mediaId} kind=adaptiveMix trueMix=false " +
+                            "fallbackReason=begin_position_or_state fadeMs=$fadeMs " +
+                            "reason=begin_false; falling back to normal advance"
+                    )
                     crossfadeStartKey = null
                     return@launch
                 }
+                app.platform.logCrossfade(
+                    "begin crossfade outgoing=$id next=${currentNext.mediaId} " +
+                        "kind=crossfade trueMix=false " +
+                        "fadeMs=$fadeMs configuredMs=$configuredFadeMs " +
+                        "adaptive=${currentTarget.adaptive} " +
+                        "$automixFallback" +
+                        "gain=${target?.gainDb ?: info?.gainDb} source=${target?.source} " +
+                        "peak=${info?.peak}"
+                )
+                preparedTrueMix = false
+                if (exo.beginCrossfade(fadeMs)) return@launch
+                // No true overlap was possible. The composite keeps the normal transition; no
+                // fade-out/fade-in is applied.
+                skip("begin_rejected", id)
+                crossfadeStartKey = null
+                return@launch
             } finally {
                 if (crossfadeSchedule === selfJob) crossfadeSchedule = null
             }

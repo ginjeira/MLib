@@ -173,6 +173,57 @@ class MixAnalysisStoreTest {
     }
 
     @Test
+    fun staleVersionsArePurgedOnDeleteAndDatabaseOpen() = runBlocking {
+        val root = Files.createTempDirectory("mlib-mix-stale").toFile()
+        try {
+            val library = mixLibrary(root)
+            try {
+                library.reload()
+                val store = library.mixAnalysisStore
+                val current =
+                    MixAnalysisRecord(
+                        trackId = "current",
+                        fileKey = "fk-current",
+                        analysisVersion = MIX_ANALYSIS_VERSION,
+                        analysis = analysis(bpm = 128.0),
+                    )
+                val stale =
+                    current.copy(
+                        trackId = "stale",
+                        fileKey = "fk-stale",
+                        analysisVersion = MIX_ANALYSIS_VERSION - 1,
+                    )
+                assertTrue(store.put(current))
+                assertTrue(store.put(stale))
+                assertEquals(1, store.staleCount())
+                assertEquals(1, store.staleCount(MIX_ANALYSIS_VERSION - 1))
+                assertEquals(1, store.deleteStale())
+                assertNull(store.get("stale"))
+                assertNotNull(store.get("current"))
+                assertEquals(0, store.staleCount())
+
+                assertTrue(store.put(stale))
+                assertTrue(store.put(current.copy(trackId = "current-2", fileKey = "fk-2")))
+            } finally {
+                library.close()
+            }
+            val reopened = mixLibrary(root)
+            try {
+                reopened.reload()
+                val store = reopened.mixAnalysisStore
+                assertNull(store.get("stale"))
+                assertNotNull(store.get("current"))
+                assertNotNull(store.get("current-2"))
+                assertEquals(0, store.staleCount())
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun defensiveAgainstBlankIdsInvalidValuesAndMissingTables() = runBlocking {
         val root = Files.createTempDirectory("mlib-mix-defensive").toFile()
         try {
@@ -347,13 +398,13 @@ class MixAnalysisStoreTest {
                     "CREATE TABLE mix_analyses(track_id TEXT,file_key TEXT,source_size INTEGER,source_mtime INTEGER,analysis_version INTEGER,analyzed_at INTEGER,bpm REAL,beat_period_ms REAL,first_beat_ms INTEGER,first_downbeat_ms INTEGER,first_audible_ms INTEGER,phrase_beats INTEGER,confidence REAL,energy REAL,duration_ms INTEGER)"
                 )
                 db.execSQL(
-                    "INSERT INTO mix_analyses(track_id,file_key,analysis_version,analyzed_at,bpm) VALUES('dup','old',0,0,90)"
+                    "INSERT INTO mix_analyses(track_id,file_key,analysis_version,analyzed_at,bpm) VALUES('dup','old',${MIX_ANALYSIS_VERSION},0,90)"
                 )
                 db.execSQL(
-                    "INSERT INTO mix_analyses(track_id,file_key,analysis_version,analyzed_at,bpm) VALUES('dup','new',0,0,128)"
+                    "INSERT INTO mix_analyses(track_id,file_key,analysis_version,analyzed_at,bpm) VALUES('dup','new',${MIX_ANALYSIS_VERSION},0,128)"
                 )
                 db.execSQL(
-                    "INSERT INTO mix_analyses(track_id,file_key,analysis_version,analyzed_at,bpm) VALUES(NULL,'null-key',0,0,100)"
+                    "INSERT INTO mix_analyses(track_id,file_key,analysis_version,analyzed_at,bpm) VALUES(NULL,'null-key',${MIX_ANALYSIS_VERSION},0,100)"
                 )
             }
             val repaired = mixLibrary(duplicateRoot)

@@ -154,6 +154,7 @@ object AndroidLoudnessAnalyzer {
             return if (isRaw)
                 decodeRaw(
                     extractor,
+                    format,
                     sampleRate,
                     channels,
                     channelMask,
@@ -170,6 +171,7 @@ object AndroidLoudnessAnalyzer {
                     channels,
                     channelMask,
                     initialEncoding,
+                    runCatching { parseContainerEncoderTrim(file, mime, sampleRate) }.getOrNull(),
                     file,
                     withMix,
                 )
@@ -191,6 +193,23 @@ object AndroidLoudnessAnalyzer {
         return -1
     }
 
+    private fun formatLong(format: MediaFormat?, key: String): Long? {
+        if (format == null) return null
+        return try {
+            if (!format.containsKey(key)) return null
+            format.getInteger(key).toLong().coerceAtLeast(0L)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun readFormatEncoderTrim(format: MediaFormat?): Pair<Long?, Long?> {
+        if (format == null) return null to null
+        val delay = formatLong(format, "encoder-delay")
+        val padding = formatLong(format, "encoder-padding")
+        return delay to padding
+    }
+
     private fun unsupportedOutputReason(
         sampleRate: Int,
         channels: Int,
@@ -208,6 +227,7 @@ object AndroidLoudnessAnalyzer {
     /** WAV/PCM tracks already hold interleaved samples; no decoder is involved. */
     private fun decodeRaw(
         extractor: MediaExtractor,
+        format: MediaFormat,
         sampleRate: Int,
         channels: Int,
         channelMask: Int,
@@ -218,6 +238,13 @@ object AndroidLoudnessAnalyzer {
         if (!LoudnessPcmEncoding.isSupported(encoding)) {
             return LoudnessAnalyzeOutcome.Unsupported("unsupported raw PCM encoding $encoding")
         }
+        val rawFormatTrim = readFormatEncoderTrim(format)
+        val trimPlan =
+            resolveDecodeTimelineTrim(
+                sampleRate = sampleRate,
+                formatEncoderDelay = rawFormatTrim.first,
+                formatEncoderPadding = rawFormatTrim.second,
+            )
         val sink =
             try {
                 LoudnessPcmSink(
@@ -226,6 +253,8 @@ object AndroidLoudnessAnalyzer {
                     sourceChannels = channels,
                     channelMask = channelMask,
                     withMix = withMix,
+                    trimStartFrames = trimPlan.trimStartFrames,
+                    trimEndFrames = trimPlan.trimEndFrames,
                 )
             } catch (e: IllegalArgumentException) {
                 return LoudnessAnalyzeOutcome.Unsupported(e.message ?: "unsupported layout")
@@ -268,6 +297,7 @@ object AndroidLoudnessAnalyzer {
         channels: Int,
         channelMask: Int,
         initialEncoding: Int,
+        containerTrim: ContainerEncoderTrim?,
         file: File,
         withMix: Boolean,
     ): LoudnessAnalyzeOutcome {
@@ -291,6 +321,9 @@ object AndroidLoudnessAnalyzer {
             if (LoudnessPcmEncoding.isSupported(initialEncoding))
                 initialEncoding
             else LoudnessPcmEncoding.PCM_16_BIT
+        val initialTrim = readFormatEncoderTrim(format)
+        var encoderDelayFrames: Long? = initialTrim.first
+        var encoderPaddingFrames: Long? = initialTrim.second
         var sink: LoudnessPcmSink? = null
         var inputDone = false
         var outputDone = false
@@ -337,6 +370,9 @@ object AndroidLoudnessAnalyzer {
                         if (output.containsKey(MediaFormat.KEY_CHANNEL_MASK))
                             output.getInteger(MediaFormat.KEY_CHANNEL_MASK)
                         else outputMask
+                    val outputTrim = readFormatEncoderTrim(output)
+                    if (outputTrim.first != null) encoderDelayFrames = outputTrim.first
+                    if (outputTrim.second != null) encoderPaddingFrames = outputTrim.second
                     val reason = unsupportedOutputReason(nextRate, nextChannels, nextEncoding)
                     if (reason != null) {
                         Log.w(TAG, "$reason in ${file.name}")
@@ -418,6 +454,20 @@ object AndroidLoudnessAnalyzer {
                                     decoder.releaseOutputBuffer(outputIndex, false)
                                     return LoudnessAnalyzeOutcome.Unsupported(reason)
                                 }
+                                val presentationTrim =
+                                    presentationStartTrimFrames(
+                                        bufferInfo.presentationTimeUs,
+                                        outputRate,
+                                    )
+                                val trimPlan =
+                                    resolveDecodeTimelineTrim(
+                                        sampleRate = outputRate,
+                                        mime = mime,
+                                        formatEncoderDelay = encoderDelayFrames,
+                                        formatEncoderPadding = encoderPaddingFrames,
+                                        containerTrim = containerTrim,
+                                        presentationTrimFrames = presentationTrim,
+                                    )
                                 val created =
                                     try {
                                         LoudnessPcmSink(
@@ -426,6 +476,8 @@ object AndroidLoudnessAnalyzer {
                                             sourceChannels = outputChannels,
                                             channelMask = outputMask,
                                             withMix = withMix,
+                                            trimStartFrames = trimPlan.trimStartFrames,
+                                            trimEndFrames = trimPlan.trimEndFrames,
                                         )
                                     } catch (e: Exception) {
                                         Log.w(TAG, "Meter setup failed for ${file.name}", e)

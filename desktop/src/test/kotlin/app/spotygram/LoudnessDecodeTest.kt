@@ -236,6 +236,448 @@ class LoudnessDecodeTest {
         assertFalse(decoder.feed(ByteBuffer.wrap(byteArrayOf(1, 2, 3))) { _, _ -> })
     }
 
+    @Test
+    fun pcmTimelineTrimmerSkipsLeadingAndDropsTrailingFramesAcrossChunks() {
+        val channels = 2
+        val totalFrames = 10
+        val input = FloatArray(totalFrames * channels)
+        for (frame in 0 until totalFrames) {
+            input[frame * channels] = (frame + 1).toFloat()
+            input[frame * channels + 1] = -(frame + 1).toFloat()
+        }
+        val trimmer = PcmTimelineTrimmer(channels, trimStartFrames = 2L, trimEndFrames = 3L)
+        val output = ArrayList<Float>()
+        val chunkSizes = intArrayOf(1, 4, 2, 3)
+        var frameOffset = 0
+        var chunkIndex = 0
+        while (frameOffset < totalFrames) {
+            val count = chunkSizes[chunkIndex % chunkSizes.size].coerceAtMost(totalFrames - frameOffset)
+            val chunk = FloatArray(count * channels)
+            System.arraycopy(input, frameOffset * channels, chunk, 0, chunk.size)
+            trimmer.accept(chunk, count) { samples, frames ->
+                for (index in 0 until frames * channels) output.add(samples[index])
+            }
+            frameOffset += count
+            chunkIndex++
+        }
+        trimmer.finish()
+        trimmer.finish()
+        // Frames 2..6 (1-based values 3..7) survive: 10 - 2 leading - 3 trailing = 5.
+        assertEquals(5 * channels, output.size)
+        for (position in 0 until 5) {
+            val expected = (position + 3).toFloat()
+            assertEquals(expected, output[position * channels], 0f)
+            assertEquals(-expected, output[position * channels + 1], 0f)
+        }
+    }
+
+    @Test
+    fun decodeTimelineTrimResolverHonorsFormatContainerAndPresentationWithoutDoubleTrim() {
+        val container = ContainerEncoderTrim(200L, 100L, 48_000, "test")
+        val formatWin =
+            resolveDecodeTimelineTrim(
+                sampleRate = 48_000,
+                mime = "audio/mpeg",
+                formatEncoderDelay = 100L,
+                formatEncoderPadding = 50L,
+                containerTrim = container,
+            )
+        assertEquals(100L, formatWin.trimStartFrames)
+        assertEquals(50L, formatWin.trimEndFrames)
+        assertEquals("format", formatWin.source)
+
+        val containerWin =
+            resolveDecodeTimelineTrim(
+                sampleRate = 48_000,
+                mime = "audio/mpeg",
+                containerTrim = container,
+            )
+        assertEquals(200L, containerWin.trimStartFrames)
+        assertEquals(100L, containerWin.trimEndFrames)
+        assertEquals("container:test", containerWin.source)
+
+        val scaled =
+            resolveDecodeTimelineTrim(
+                sampleRate = 24_000,
+                mime = "audio/mpeg",
+                containerTrim = container,
+            )
+        assertEquals(100L, scaled.trimStartFrames)
+        assertEquals(50L, scaled.trimEndFrames)
+
+        val presentationDedup =
+            resolveDecodeTimelineTrim(
+                sampleRate = 48_000,
+                mime = "audio/mpeg",
+                formatEncoderDelay = 100L,
+                formatEncoderPadding = 50L,
+                containerTrim = container,
+                presentationTrimFrames = 250L,
+            )
+        assertEquals(250L, presentationDedup.trimStartFrames)
+        assertEquals(50L, presentationDedup.trimEndFrames)
+
+        val presentationOnly =
+            resolveDecodeTimelineTrim(
+                sampleRate = 48_000,
+                presentationTrimFrames = 240L,
+            )
+        assertEquals(240L, presentationOnly.trimStartFrames)
+        assertEquals(0L, presentationOnly.trimEndFrames)
+        assertTrue(presentationOnly.source.startsWith("none"))
+
+        val bounded =
+            resolveDecodeTimelineTrim(
+                sampleRate = 48_000,
+                formatEncoderDelay = 10_000_000L,
+                formatEncoderPadding = 10_000_000L,
+            )
+        assertEquals(96_000L, bounded.trimStartFrames)
+        assertEquals(96_000L, bounded.trimEndFrames)
+
+        assertEquals(2_400L, presentationStartTrimFrames(-50_000L, 48_000))
+        assertEquals(1L, presentationStartTrimFrames(-1L, 48_000))
+        assertEquals(0L, presentationStartTrimFrames(50_000L, 48_000))
+        assertEquals(0L, presentationStartTrimFrames(null, 48_000))
+    }
+
+    @Test
+    fun parsesLameMp3AndOpusAndItunesEncoderTrimMetadata() {
+        val root = Files.createTempDirectory("mlib-decode-trim").toFile()
+        try {
+            val id3 = byteArrayOf(
+                'I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(), 4, 0, 0, 0, 0, 0, 5,
+            ) + ByteArray(5)
+            val frame = ByteArray(4 + 32 + 8 + 24)
+            frame[0] = 0xFF.toByte()
+            frame[1] = 0xFB.toByte()
+            frame[2] = 0x90.toByte()
+            frame[3] = 0x00
+            "Xing".toByteArray(Charsets.ISO_8859_1).copyInto(frame, 36)
+            "LAME3.100".toByteArray(Charsets.ISO_8859_1).copyInto(frame, 44)
+            val delay = 0x840
+            val padding = 0x1C0
+            frame[65] = (delay shr 4).toByte()
+            frame[66] = (((delay and 0x0F) shl 4) or (padding shr 8)).toByte()
+            frame[67] = (padding and 0xFF).toByte()
+            val mp3 = File(root, "tagged.mp3").apply { writeBytes(id3 + frame) }
+            val mp3Trim = parseMp3EncoderTrim(mp3)
+            assertNotNull(mp3Trim)
+            assertEquals(2_112L, mp3Trim!!.startFrames)
+            assertEquals(448L, mp3Trim.endFrames)
+            assertEquals(44_100, mp3Trim.referenceSampleRate)
+            assertEquals("mp3-lame", mp3Trim.source)
+
+            val oggHeader = ByteArray(27)
+            "OggS".toByteArray(Charsets.ISO_8859_1).copyInto(oggHeader, 0)
+            oggHeader[26] = 1
+            val opusPayload = ByteArray(19)
+            "OpusHead".toByteArray(Charsets.ISO_8859_1).copyInto(opusPayload, 0)
+            opusPayload[8] = 1
+            opusPayload[9] = 2
+            opusPayload[10] = (312 and 0xFF).toByte()
+            opusPayload[11] = ((312 shr 8) and 0xFF).toByte()
+            opusPayload[12] = 0x80.toByte()
+            opusPayload[13] = 0xBB.toByte()
+            val opus =
+                File(root, "tagged.opus").apply {
+                    writeBytes(oggHeader + byteArrayOf(19) + opusPayload)
+                }
+            val opusTrim = parseOpusPreSkipTrim(opus)
+            assertNotNull(opusTrim)
+            assertEquals(312L, opusTrim!!.startFrames)
+            assertEquals(0L, opusTrim.endFrames)
+            assertEquals(48_000, opusTrim.referenceSampleRate)
+            assertEquals("opus-preskip", opusTrim.source)
+
+            val mp4 =
+                File(root, "tagged.m4a").apply {
+                    writeBytes(
+                        "junk".toByteArray() +
+                            "iTunSMPB".toByteArray(Charsets.ISO_8859_1) +
+                            byteArrayOf(0) +
+                            " 00000000 00000840 000001C0 0000000000010000"
+                                .toByteArray(Charsets.ISO_8859_1)
+                    )
+                }
+            val mp4Trim = parseMp4EncoderTrim(mp4)
+            assertNotNull(mp4Trim)
+            assertEquals(2_112L, mp4Trim!!.startFrames)
+            assertEquals(448L, mp4Trim.endFrames)
+            assertEquals("mp4-itunsmpb", mp4Trim.source)
+
+            assertEquals(
+                "mp3-lame",
+                parseContainerEncoderTrim(mp3, "audio/mpeg")?.source,
+            )
+            assertNull(parseContainerEncoderTrim(File(root, "missing.mp3"), "audio/mpeg"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pcmSinkTrimsLeadingAndTrailingSamplesBeforeMetering() {
+        val rate = 48_000
+        val lead = 1_000
+        val body = 2_000
+        val trail = 500
+        val total = lead + body + trail
+        val all = FloatArray(total)
+        val bodySamples = FloatArray(body)
+        for (frame in 0 until total) {
+            val value =
+                when {
+                    frame < lead -> 0.9f
+                    frame < lead + body -> {
+                        val sample =
+                            (0.3 * sin(2.0 * PI * 440.0 * (frame - lead) / rate)).toFloat()
+                        bodySamples[frame - lead] = sample
+                        sample
+                    }
+                    else -> -0.8f
+                }
+            all[frame] = value
+        }
+        val direct = LoudnessMeter(rate, 1)
+        direct.accept(bodySamples, body)
+        val expected = direct.finish()
+
+        val raw = ByteArray(total * 4)
+        val view = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        for (sample in all) view.putFloat(sample)
+        val sink =
+            LoudnessPcmSink(
+                sampleRate = rate,
+                encoding = LoudnessPcmEncoding.PCM_FLOAT,
+                sourceChannels = 1,
+                channelMask = 0,
+                withMix = false,
+                trimStartFrames = lead.toLong(),
+                trimEndFrames = trail.toLong(),
+            )
+        val cuts = intArrayOf(1_003, 4_001, 2_017)
+        var offset = 0
+        var cutIndex = 0
+        while (offset < raw.size) {
+            val length = cuts[cutIndex % cuts.size].coerceAtMost(raw.size - offset)
+            assertTrue(sink.feed(ByteBuffer.wrap(raw, offset, length).slice()))
+            offset += length
+            cutIndex++
+        }
+        val result = sink.finish()
+        assertEquals(expected.lufs, result.lufs, 1e-6)
+        assertEquals(expected.truePeakDbtp, result.truePeakDbtp, 1e-6)
+        assertEquals(expected.samplePeakDbfs, result.samplePeakDbfs, 1e-6)
+        assertEquals(41L, result.envelope?.durationMs)
+        assertEquals(body.toLong(), sink.framesAccepted)
+    }
+
+
+    @Test
+    fun mp4ItunesTrimScalesForDoubleRateHeAacAndAvoidsDoubleTrim() {
+        val root = Files.createTempDirectory("mlib-decode-trim-heaac").toFile()
+        try {
+            val itunesSuffix =
+                "iTunSMPB".toByteArray(Charsets.ISO_8859_1) +
+                    byteArrayOf(0) +
+                    " 00000000 00000840 000001C0 0000000000010000"
+                        .toByteArray(Charsets.ISO_8859_1)
+            fun mp4Box(type: String, payload: ByteArray): ByteArray {
+                val size = 8 + payload.size
+                val out = ByteBuffer.allocate(size).order(ByteOrder.BIG_ENDIAN)
+                out.putInt(size)
+                out.put(type.toByteArray(Charsets.ISO_8859_1))
+                out.put(payload)
+                return out.array()
+            }
+            val mdhd = ByteArray(24)
+            ByteBuffer.wrap(mdhd).order(ByteOrder.BIG_ENDIAN).putInt(12, 22_050)
+            val hdlr = ByteArray(24)
+            "soun".toByteArray(Charsets.ISO_8859_1).copyInto(hdlr, 8)
+            val mdia = mp4Box("mdia", mp4Box("mdhd", mdhd) + mp4Box("hdlr", hdlr))
+            val trak = mp4Box("trak", mdia)
+            val moov = mp4Box("moov", trak)
+            val mp4 =
+                File(root, "heaac.m4a").apply {
+                    writeBytes(
+                        mp4Box("ftyp", "M4A ".toByteArray(Charsets.ISO_8859_1)) +
+                            moov +
+                            itunesSuffix
+                    )
+                }
+            val parsed = parseMp4EncoderTrim(mp4)
+            assertNotNull(parsed)
+            assertEquals(2_112L, parsed!!.startFrames)
+            assertEquals(448L, parsed.endFrames)
+            assertEquals(22_050, parsed.referenceSampleRate)
+            assertEquals("mp4-itunsmpb", parsed.source)
+
+            val bare =
+                File(root, "bare.m4a").apply {
+                    writeBytes(
+                        "junk".toByteArray() +
+                            itunesSuffix
+                    )
+                }
+            val fallbackRate = parseMp4EncoderTrim(bare, referenceSampleRate = 24_000)
+            assertNotNull(fallbackRate)
+            assertEquals(24_000, fallbackRate!!.referenceSampleRate)
+
+            val scaled =
+                resolveDecodeTimelineTrim(
+                    sampleRate = 44_100,
+                    mime = "audio/mp4",
+                    containerTrim = parsed,
+                )
+            assertEquals(4_224L, scaled.trimStartFrames)
+            assertEquals(896L, scaled.trimEndFrames)
+            assertEquals("container:mp4-itunsmpb", scaled.source)
+
+            val formatWins =
+                resolveDecodeTimelineTrim(
+                    sampleRate = 44_100,
+                    mime = "audio/mp4",
+                    formatEncoderDelay = 1_050L,
+                    formatEncoderPadding = 220L,
+                    containerTrim = parsed,
+                    presentationTrimFrames = 500L,
+                )
+            assertEquals(1_050L, formatWins.trimStartFrames)
+            assertEquals(220L, formatWins.trimEndFrames)
+            assertEquals("format", formatWins.source)
+
+            val presentationMax =
+                resolveDecodeTimelineTrim(
+                    sampleRate = 44_100,
+                    mime = "audio/mp4",
+                    formatEncoderDelay = 1_050L,
+                    formatEncoderPadding = 220L,
+                    containerTrim = parsed,
+                    presentationTrimFrames = 4_224L,
+                )
+            assertEquals(4_224L, presentationMax.trimStartFrames)
+            assertEquals(220L, presentationMax.trimEndFrames)
+
+            val presentationDedup =
+                resolveDecodeTimelineTrim(
+                    sampleRate = 44_100,
+                    mime = "audio/mp4",
+                    containerTrim = parsed,
+                    presentationTrimFrames = 4_224L,
+                )
+            assertEquals(4_224L, presentationDedup.trimStartFrames)
+            assertEquals(896L, presentationDedup.trimEndFrames)
+
+            val guarded =
+                resolveDecodeTimelineTrim(
+                    sampleRate = 44_100,
+                    mime = "audio/mp4",
+                    containerTrim = ContainerEncoderTrim(2_112L, 448L, 0, "mp4-itunsmpb"),
+                )
+            assertEquals(2_112L, guarded.trimStartFrames)
+            assertEquals(448L, guarded.trimEndFrames)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mp4ItunesTrimUsesHeAacCoreRateFromAudioSpecificConfig() {
+        val root = Files.createTempDirectory("mlib-decode-trim-asc").toFile()
+        try {
+            fun box(type: String, payload: ByteArray): ByteArray {
+                val out = ByteBuffer.allocate(8 + payload.size).order(ByteOrder.BIG_ENDIAN)
+                out.putInt(8 + payload.size)
+                out.put(type.toByteArray(Charsets.ISO_8859_1))
+                out.put(payload)
+                return out.array()
+            }
+            val asc = byteArrayOf(0x2B, 0x92.toByte(), 0x08, 0x00)
+            val specific = byteArrayOf(0x05, asc.size.toByte()) + asc
+            val decoderConfig =
+                byteArrayOf(0x04, (13 + specific.size).toByte()) +
+                    ByteArray(13) +
+                    specific
+            val esDescriptor =
+                byteArrayOf(0x03, (3 + decoderConfig.size).toByte(), 0, 0, 0) +
+                    decoderConfig
+            val esds = box("esds", ByteArray(4) + esDescriptor)
+            val audioEntryFields = ByteBuffer.allocate(28).order(ByteOrder.BIG_ENDIAN)
+            audioEntryFields.put(ByteArray(8))
+            audioEntryFields.putShort(0)
+            audioEntryFields.putShort(2)
+            audioEntryFields.putShort(16)
+            audioEntryFields.putShort(0)
+            audioEntryFields.putShort(0)
+            audioEntryFields.putInt(44_100 shl 16)
+            val mp4a = box("mp4a", audioEntryFields.array() + esds)
+            val stsdPayload =
+                ByteBuffer.allocate(8 + mp4a.size).order(ByteOrder.BIG_ENDIAN)
+                    .putInt(0)
+                    .putInt(1)
+                    .put(mp4a)
+                    .array()
+            val stbl = box("stbl", box("stsd", stsdPayload))
+            val mdhd = ByteArray(24)
+            ByteBuffer.wrap(mdhd).order(ByteOrder.BIG_ENDIAN).putInt(12, 44_100)
+            val hdlr = ByteArray(24)
+            "soun".toByteArray(Charsets.ISO_8859_1).copyInto(hdlr, 8)
+            val mdia =
+                box(
+                    "mdia",
+                    box("mdhd", mdhd) + box("hdlr", hdlr) + box("minf", stbl),
+                )
+            val file =
+                File(root, "heaac-asc.m4a").apply {
+                    writeBytes(
+                        box("ftyp", "M4A ".toByteArray(Charsets.ISO_8859_1)) +
+                            box("moov", box("trak", mdia)) +
+                            "iTunSMPB".toByteArray(Charsets.ISO_8859_1) +
+                            byteArrayOf(0) +
+                            " 00000000 00000840 000001C0 0000000000010000"
+                                .toByteArray(Charsets.ISO_8859_1)
+                    )
+                }
+            val parsed = parseMp4EncoderTrim(file)
+            assertNotNull(parsed)
+            assertEquals(22_050, parsed!!.referenceSampleRate)
+            assertEquals(22_050, parseContainerEncoderTrim(file, "audio/mp4")!!.referenceSampleRate)
+            val scaled = resolveDecodeTimelineTrim(44_100, "audio/mp4", containerTrim = parsed)
+            assertEquals(4_224L, scaled.trimStartFrames)
+            assertEquals(896L, scaled.trimEndFrames)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun parsesMp3XingTagWhenFrameHasCrc() {
+        val root = Files.createTempDirectory("mlib-decode-mp3-crc").toFile()
+        try {
+            val frame = ByteArray(4 + 2 + 32 + 8 + 24)
+            frame[0] = 0xFF.toByte()
+            frame[1] = 0xFA.toByte()
+            frame[2] = 0x90.toByte()
+            frame[3] = 0x00
+            "Xing".toByteArray(Charsets.ISO_8859_1).copyInto(frame, 38)
+            "LAME3.100".toByteArray(Charsets.ISO_8859_1).copyInto(frame, 46)
+            val delay = 0x840
+            val padding = 0x1C0
+            frame[67] = (delay shr 4).toByte()
+            frame[68] = (((delay and 0x0F) shl 4) or (padding shr 8)).toByte()
+            frame[69] = (padding and 0xFF).toByte()
+            val mp3 = File(root, "crc.mp3").apply { writeBytes(frame) }
+            val trim = parseMp3EncoderTrim(mp3)
+            assertNotNull(trim)
+            assertEquals(2_112L, trim!!.startFrames)
+            assertEquals(448L, trim.endFrames)
+            assertEquals(44_100, trim.referenceSampleRate)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun decodeMono(encoding: Int, bytes: ByteArray): Float {
         val decoder = LoudnessPcmDecoder(encoding, LoudnessChannelRemapper(1))
         var value = Float.NaN

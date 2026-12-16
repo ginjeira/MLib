@@ -21,12 +21,21 @@ data class MixTransitionPlan(
     val incomingTempoRatio: Double,
     val confidence: Float,
     val phraseAligned: Boolean,
+    val outgoingBpm: Double = 0.0,
+    val incomingBpm: Double = 0.0,
 )
 
 private val MIX_TRANSITION_BEATS = intArrayOf(8, 16, 32)
 private const val MIX_TRANSITION_DEFAULT_PHRASE_BEATS = 16
 private const val MIX_TRANSITION_MAX_SPEED = 16f
 private const val MIX_TRANSITION_BOUNDARY_EPSILON = 1e-9
+
+/**
+ * Default tolerance for a true-mix start that is late relative to the planned outgoing
+ * position. The scheduler targets the beat tightly; anything later than this is treated as a
+ * missed beat and falls back instead of starting a visibly misaligned overlap.
+ */
+const val MIX_TRANSITION_START_TOLERANCE_MS = 12L
 
 /**
  * Plans a beat-matched overlap or returns null when the pair cannot be mixed safely.
@@ -145,6 +154,8 @@ fun planMixTransition(
         incomingTempoRatio = ratio,
         confidence = confidence,
         phraseAligned = outgoingPhraseAligned && incomingPhraseAligned,
+        outgoingBpm = outgoing.bpm,
+        incomingBpm = incoming.bpm,
     )
 }
 
@@ -199,7 +210,7 @@ fun mixTransitionStartDelayMs(
     plan: MixTransitionPlan,
     currentPositionMs: Long,
     userSpeed: Float,
-    toleranceMs: Long = 100L,
+    toleranceMs: Long = MIX_TRANSITION_START_TOLERANCE_MS,
 ): Long? {
     if (!isUsableMixPlan(plan)) return null
     if (currentPositionMs < 0L) return null
@@ -209,8 +220,10 @@ fun mixTransitionStartDelayMs(
     if (aheadMs > toleranceMs) return null
     if (aheadMs >= 0L) return 0L
     val delayMediaMs = plan.outgoingStartMs - currentPositionMs
-    val delayWall = (delayMediaMs.toDouble() / userSpeed.toDouble()).toLong()
-    return delayWall.coerceAtLeast(0L)
+    val delayWall = delayMediaMs.toDouble() / userSpeed.toDouble()
+    if (!delayWall.isFinite() || delayWall < 0.0) return null
+    // Round up so the scheduler never returns a residual fraction early.
+    return ceil(delayWall).toLong().coerceAtLeast(0L)
 }
 
 private fun isValidMixAnalysis(analysis: TrackMixAnalysis): Boolean {
