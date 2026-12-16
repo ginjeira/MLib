@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 
 private val playbackRandom = SecureRandom()
@@ -375,6 +376,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
     private var moodPaused = false
     private var moodInternalStart = false
     private var crossfadeStateJob: Job? = null
+    private val nextCueSignal = MutableStateFlow(0L)
     private var lastPrefetchKey: String? = null
     private val progress = mutableMapOf<String, PlaybackProgress>()
     private val progressUpdates = mutableMapOf<String, PlaybackProgress?>()
@@ -571,6 +573,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         // before that would warm the old window. The transition listener
                         // prefetches once the cursor has moved.
                         if (!pendingCrossfadeHandoff) prefetchUpcomingAnalysis()
+                        resumeDeferredGainWork()
                         refreshCueState()
                     }
                 }
@@ -869,6 +872,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         deferredGainRefresh = false
                         onGainDataChanged(item?.mediaId)
                     }
+                    preloadNextGainIfNeeded()
                     // PLAYLIST_CHANGED is queue maintenance (window/preserve) and must not
                     // interrupt an automatic transition; explicit edits cancel it before editing.
                     prefetchUpcomingAnalysis()
@@ -1069,6 +1073,12 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 }
             }
         )
+        exo.setNextCueChangedListener {
+            if (!closed) {
+                nextCueSignal.value += 1
+                refreshCueState()
+            }
+        }
         ensureMoodObservers()
         val initialGeneration = generation
         restoringJob = scope.launch {
@@ -1903,6 +1913,32 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
      * resolved no-op; an empty/not-yet-available path stays [PlaybackGainLookup.NotReady] and
      * can never authorize an overlap (CF-01).
      */
+    /** Retries a next-gain preload that was skipped while a transition owned the engines. */
+    private fun preloadNextGainIfNeeded() {
+        if (closed || exo.isExternalMode() || transitionBusy()) return
+        val next = nextQueueItem()
+        if (
+            shouldPreloadNextGain(
+                next?.mediaId,
+                nextGain,
+                nextReplayGainJob?.isActive == true,
+            )
+        ) {
+            preloadNextReplayGain(next)
+        }
+    }
+
+    /** Applies or retries deferred gain work once the engines are idle and safe to touch. */
+    private fun resumeDeferredGainWork() {
+        if (closed || exo.isExternalMode() || transitionBusy()) return
+        if (deferredGainRefresh) {
+            deferredGainRefresh = false
+            onGainDataChanged()
+            return
+        }
+        preloadNextGainIfNeeded()
+    }
+
     private fun preloadNextReplayGain(item: MediaItem?, allowPrepared: Boolean = false) {
         if (exo.isExternalMode()) return
         if (
@@ -2594,6 +2630,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             deferredGainRefresh = false
             onGainDataChanged()
         }
+        preloadNextGainIfNeeded()
         refreshCueState()
     }
 
@@ -3140,6 +3177,9 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         crossfadeSchedule?.cancel()
         crossfadeSchedule = null
         if (preparedTrueMix) {
+            app.platform.logCrossfade(
+                "prepared true mix cleared for interaction outgoing=$currentId"
+            )
             setPreparedTrueMix(false)
             runCatching { exo.cancelCrossfade() }
             if (!pendingCrossfadeHandoff && app.crossfadeState.value != CrossfadeUiState.IDLE) {
@@ -3150,7 +3190,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         return currentId
     }
 
-    private suspend fun awaitNextGainReady(next: MediaItem, deadlineNs: Long) {
+    private suspend fun awaitNextReady(next: MediaItem, deadlineNs: Long) {
         val nextId = next.mediaId
         if (
             shouldPreloadNextGain(
@@ -3161,15 +3201,23 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         ) {
             preloadNextReplayGain(next, allowPrepared = true)
         }
-        if (!crossfadeTargetResolved(nextId, nextGain)) {
-            val job = nextReplayGainJob?.takeIf { it.isActive }
-            if (job != null) {
-                val remainingNs = (deadlineNs - System.nanoTime()).coerceAtLeast(0L)
-                if (remainingNs > 0L) {
-                    withTimeoutOrNull((remainingNs / 1_000_000L).coerceAtLeast(1L)) {
-                        job.join()
-                    }
-                }
+        while (true) {
+            val gainReady = crossfadeTargetResolved(nextId, nextGain)
+            val cueReady = exo.isNextCuePrepared()
+            if (gainReady && cueReady) return
+            if (!gainReady && nextReplayGainJob?.isActive != true) return
+            val remainingNs = deadlineNs - System.nanoTime()
+            if (remainingNs <= 0L) return
+            val remainingMs = (remainingNs / 1_000_000L).coerceAtLeast(1L)
+            val stepMs = minOf(remainingMs, 10L)
+            val gainJob = if (!gainReady) nextReplayGainJob?.takeIf { it.isActive } else null
+            if (gainJob != null) {
+                withTimeoutOrNull(stepMs) { gainJob.join() }
+            } else if (gainReady && !cueReady) {
+                val signal = nextCueSignal.value
+                withTimeoutOrNull(stepMs) { nextCueSignal.first { it != signal } }
+            } else {
+                delay(stepMs)
             }
         }
     }
@@ -3295,7 +3343,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
      */
     fun canMixNow(): Boolean {
         if (closed) return false
-        if (transitionBusy()) return false
+        if (crossfadeActive()) return false
         if (!isMixEligible(mixEligibility())) return false
         val fadeMs =
             manualMixFadeMs(
@@ -3422,7 +3470,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         ) {
             preloadNextReplayGain(next, allowPrepared = true)
         }
-        if (crossfadeTargetResolved(next.mediaId, nextGain)) {
+        if (crossfadeTargetResolved(next.mediaId, nextGain) && exo.isNextCuePrepared()) {
             when (
                 tryStartTimedMix(
                     currentId,
@@ -3453,7 +3501,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 val self = currentCoroutineContext()[Job]
                 try {
                     val deadlineNs = System.nanoTime() + CROSSFADE_GAIN_WAIT_MS * 1_000_000L
-                    awaitNextGainReady(next, deadlineNs)
+                    awaitNextReady(next, deadlineNs)
                     if (closed || !isActive || mixInteractionJob !== self) return@launch
                     val invalid = interactionInvalidReason(currentId, next.mediaId)
                     if (invalid != null) {
@@ -3462,6 +3510,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     }
                     if (!crossfadeTargetResolved(next.mediaId, nextGain)) {
                         fallbackInteractionToHardSkip("manual_gain_not_ready", currentId, next.mediaId)
+                        refreshCueState()
+                        return@launch
+                    }
+                    if (!exo.isNextCuePrepared()) {
+                        fallbackInteractionToHardSkip("manual_cue_not_ready", currentId, next.mediaId)
                         refreshCueState()
                         return@launch
                     }
@@ -3519,7 +3572,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             refreshCueState()
             return false
         }
-        if (transitionBusy() || app.crossfadeState.value.visible) return false
+        if (crossfadeActive() || app.crossfadeState.value.visible) return false
         val next = nextQueueItem() ?: return false
         val effectiveFadeSeconds = effectiveCrossfadeSeconds()
         val eligible = isMixEligible(mixEligibility(next))
@@ -3545,7 +3598,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         ) {
             preloadNextReplayGain(next, allowPrepared = true)
         }
-        if (crossfadeTargetResolved(next.mediaId, nextGain)) {
+        if (crossfadeTargetResolved(next.mediaId, nextGain) && exo.isNextCuePrepared()) {
             when (
                 tryStartTimedMix(
                     currentId,
@@ -3571,7 +3624,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 val self = currentCoroutineContext()[Job]
                 try {
                     val deadlineNs = System.nanoTime() + CROSSFADE_GAIN_WAIT_MS * 1_000_000L
-                    awaitNextGainReady(next, deadlineNs)
+                    awaitNextReady(next, deadlineNs)
                     if (closed || !isActive || mixInteractionJob !== self) return@launch
                     val invalid = interactionInvalidReason(currentId, next.mediaId)
                     if (invalid != null) {
@@ -3580,6 +3633,11 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     }
                     if (!crossfadeTargetResolved(next.mediaId, nextGain)) {
                         fallbackInteractionToHardSkip("quick_next_gain_not_ready", currentId, next.mediaId)
+                        refreshCueState()
+                        return@launch
+                    }
+                    if (!exo.isNextCuePrepared()) {
+                        fallbackInteractionToHardSkip("quick_next_cue_not_ready", currentId, next.mediaId)
                         refreshCueState()
                         return@launch
                     }
@@ -4235,6 +4293,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                     )
                     skip("begin_rejected", id)
                     crossfadeStartKey = null
+                    resumeDeferredGainWork()
                     return@launch
                 }
                 val automixFallback =
@@ -4269,6 +4328,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                             "reason=begin_false; falling back to normal advance"
                     )
                     crossfadeStartKey = null
+                    resumeDeferredGainWork()
                     return@launch
                 }
                 app.platform.logCrossfade(
@@ -4286,6 +4346,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                 // fade-out/fade-in is applied.
                 skip("begin_rejected", id)
                 crossfadeStartKey = null
+                resumeDeferredGainWork()
                 return@launch
             } finally {
                 if (crossfadeSchedule === selfJob) crossfadeSchedule = null
@@ -4942,6 +5003,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         automixJob?.cancel()
         mixContextJob?.cancel()
         crossfadeStateJob?.cancel()
+        exo.setNextCueChangedListener(null)
         lastPrefetchKey = null
         // Teardown must not launch a fresh gain resolve from the cancel path.
         deferredGainRefresh = false

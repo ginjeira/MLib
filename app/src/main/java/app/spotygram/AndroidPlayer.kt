@@ -226,6 +226,9 @@ class AndroidPlayer(
             .getOrDefault(false)
     override fun isNextCuePrepared(): Boolean =
         crossfadePlayer?.isNextCuePrepared() ?: false
+    override fun setNextCueChangedListener(listener: (() -> Unit)?) {
+        crossfadePlayer?.setNextCueChangedListener(listener)
+    }
     override fun hardSkipToNext() {
         val composite = crossfadePlayer
         if (composite != null) {

@@ -89,6 +89,8 @@ class CrossfadePlayer(
     private var handoffListener: ((MediaItem?) -> Unit)? = null
     private var externalItemListener: ((MediaItem) -> Unit)? = null
     private var uiStateListener: ((CrossfadeUiState) -> Unit)? = null
+    private var nextCueChangedListener: (() -> Unit)? = null
+    private var lastNotifiedNextCuePrepared: Boolean? = null
     /** Intercepts the music Next command; return true when the command was handled. */
     var nextCommandHandler: (() -> Boolean)? = null
     private var bypassNextCommandHandler = false
@@ -132,6 +134,12 @@ class CrossfadePlayer(
         uiStateListener = listener
     }
 
+    /** Notified when inactive-engine next-cue readiness (or eligibility) may have changed. */
+    fun setNextCueChangedListener(listener: (() -> Unit)?) {
+        nextCueChangedListener = listener
+        if (listener != null) lastNotifiedNextCuePrepared = null
+    }
+
     /** True while an external (HTTP/HLS) stream owns the active engine. */
     fun isExternalMode(): Boolean = externalMode
 
@@ -143,6 +151,48 @@ class CrossfadePlayer(
         val incoming = other(active)
         if (incoming.currentMediaItem?.mediaId != next.mediaId) return false
         return incoming.playbackState == Player.STATE_READY
+    }
+
+    private fun notifyNextCueChanged(force: Boolean = false, reason: String = "") {
+        if (released) return
+        val prepared = isNextCuePrepared()
+        val changed = lastNotifiedNextCuePrepared != prepared
+        lastNotifiedNextCuePrepared = prepared
+        if (!force && !changed) return
+        if (reason.isNotEmpty()) {
+            Log.d(TAG, "next cue changed reason=$reason prepared=$prepared")
+        }
+        val listener = nextCueChangedListener ?: return
+        runCatching { listener() }
+            .onFailure { Log.w(TAG, "next cue listener failed", it) }
+    }
+
+    private fun onEngineCueRelevantChange(engine: ExoPlayer, kind: String, detail: String) {
+        if (released || exitingExternal) return
+        val inactive = engine !== active
+        if (inactive) {
+            val prepared = isNextCuePrepared()
+            val changed = lastNotifiedNextCuePrepared != prepared
+            if (kind == "error" || kind == "media" || changed) {
+                if (engine.playbackState != Player.STATE_READY || kind != "playback") {
+                    Log.d(
+                        TAG,
+                        "inactive engine=${labelOf(engine)} $kind=$detail " +
+                            "nextCuePrepared=$prepared",
+                    )
+                }
+                invalidateState()
+                notifyNextCueChanged(force = true, reason = "inactive_$kind")
+            }
+        } else if (kind == "error") {
+            Log.e(
+                TAG,
+                "active engine=${labelOf(engine)} error=$detail nextCuePrepared=" +
+                    "${isNextCuePrepared()}",
+            )
+            invalidateState()
+            notifyNextCueChanged(force = true, reason = "active_error")
+        }
     }
 
     /**
@@ -810,10 +860,19 @@ class CrossfadePlayer(
         nextTargetPeak = null
         runCatching { incoming.pause() }
         runCatching { incoming.playWhenReady = false }
-        if (rewind) runCatching { incoming.seekTo(0) }
-        if (clearItems) runCatching { incoming.clearMediaItems() }
+        if (rewind) {
+            runCatching { incoming.seekTo(0) }
+                .onFailure { Log.w(TAG, "abort queue blend rewind failed", it) }
+        }
+        if (clearItems) {
+            runCatching { incoming.clearMediaItems() }
+                .onFailure { Log.w(TAG, "abort queue blend clear failed", it) }
+        }
         runCatching { effectsOf(incoming).setTrackGain(null) }
+            .onFailure { Log.w(TAG, "abort queue blend gain reset failed", it) }
         applyVolumes()
+        invalidateState()
+        notifyNextCueChanged(force = true, reason = "queue_blend_abort")
     }
 
     private fun beginOverlap(
@@ -960,10 +1019,11 @@ class CrossfadePlayer(
                 mixIncoming !== active
         ) {
             runCatching {
-                mixIncoming.pause()
-                mixIncoming.playWhenReady = false
-                mixIncoming.seekTo(0)
-            }
+                    mixIncoming.pause()
+                    mixIncoming.playWhenReady = false
+                    mixIncoming.seekTo(0)
+                }
+                .onFailure { Log.w(TAG, "cancel incoming reset failed", it) }
         }
         if (wasFading || hadMetadata || hadMix || hadQueueBlend) {
             Log.d(
@@ -985,6 +1045,7 @@ class CrossfadePlayer(
             logicalItems.getOrNull(currentIndex + 1)?.let(::armNormalAdvance)
         }
         invalidateState()
+        notifyNextCueChanged(force = true, reason = "cancel")
     }
 
     override fun getState(): SimpleBasePlayer.State {
@@ -1418,6 +1479,7 @@ class CrossfadePlayer(
             transitionKind = CrossfadeTransitionKind.CROSSFADE
             if (!externalMode) logicalItems.getOrNull(currentIndex + 1)?.let(::armNormalAdvance)
             invalidateState()
+            notifyNextCueChanged(force = true, reason = "repeat_mode")
         }
         applyEngineRepeat()
         invalidateState()
@@ -1638,6 +1700,7 @@ class CrossfadePlayer(
             .onFailure { Log.w(TAG, "handoff ui publish failed", it) }
         runCatching { invalidateState() }
             .onFailure { Log.w(TAG, "handoff state invalidation failed", it) }
+        notifyNextCueChanged(force = true, reason = "handoff")
     }
 
     /** Publishes the current ramp to the shared in-process UI state at the existing tick. */
@@ -1735,17 +1798,19 @@ class CrossfadePlayer(
             }
         }
         runCatching {
-            target.setMediaItems(playlist, targetIndex, start)
-            target.prepare()
-            target.playWhenReady = logicalPlayWhenReady
-        }
+                target.setMediaItems(playlist, targetIndex, start)
+                target.prepare()
+                target.playWhenReady = logicalPlayWhenReady
+            }
+            .onFailure { Log.e(TAG, "load current failed engine=${labelOf(target)} item=${item.mediaId}", it) }
         if (target !== active) {
             val previousEngine = active
             transferFocus(target)
             runCatching {
-                previousEngine.pause()
-                previousEngine.playWhenReady = false
-            }
+                    previousEngine.pause()
+                    previousEngine.playWhenReady = false
+                }
+                .onFailure { Log.w(TAG, "load previous pause failed", it) }
         }
         active = target
         setPlayer(target)
@@ -1753,6 +1818,7 @@ class CrossfadePlayer(
         applyVolumes()
         preloadNext()
         invalidateState()
+        notifyNextCueChanged(force = true, reason = "load")
     }
 
     /** Keeps the current item playing while previous/next around it change. */
@@ -1808,12 +1874,15 @@ class CrossfadePlayer(
         }
         if (next == null) {
             runCatching {
-                if (target.mediaItemCount > 0) target.clearMediaItems()
-                target.playWhenReady = false
-            }
+                    if (target.mediaItemCount > 0) target.clearMediaItems()
+                    target.playWhenReady = false
+                }
+                .onFailure { Log.w(TAG, "preload clear next failed engine=${labelOf(target)}", it) }
             machine.reset()
             transitionKind = CrossfadeTransitionKind.CROSSFADE
             applyVolumes()
+            invalidateState()
+            notifyNextCueChanged(force = true, reason = "preload_none")
             return
         }
         if (!already) {
@@ -1822,12 +1891,26 @@ class CrossfadePlayer(
             // instead of a raw 0 dB engine. The queue can still overwrite it when resolved.
             clearNextTarget("preload")
             runCatching {
-                target.setMediaItems(listOf(next), 0, 0)
-                target.prepare()
-                target.playWhenReady = false
-            }
+                    target.setMediaItems(listOf(next), 0, 0)
+                    target.prepare()
+                    target.playWhenReady = false
+                }
+                .onFailure {
+                    Log.e(
+                        TAG,
+                        "preload next failed engine=${labelOf(target)} item=${next.mediaId}",
+                        it,
+                    )
+                }
         } else if (target.playbackState == Player.STATE_IDLE) {
             runCatching { target.prepare() }
+                .onFailure {
+                    Log.e(
+                        TAG,
+                        "preload prepare failed engine=${labelOf(target)} item=${next.mediaId}",
+                        it,
+                    )
+                }
         }
         target.playWhenReady = false
         machine.markPrerolled()
@@ -1835,6 +1918,8 @@ class CrossfadePlayer(
         // second engine never becomes ready. A real overlap disarms this again.
         armNormalAdvance(next)
         applyVolumes()
+        invalidateState()
+        notifyNextCueChanged(force = true, reason = "preload")
     }
 
     private fun isExternalMediaItem(item: MediaItem): Boolean =
@@ -1888,16 +1973,18 @@ class CrossfadePlayer(
         nextTargetPeak = null
         val inactive = other(active)
         runCatching {
-            inactive.pause()
-            inactive.playWhenReady = false
-            inactive.clearMediaItems()
-            inactive.stop()
-        }
+                inactive.pause()
+                inactive.playWhenReady = false
+                inactive.clearMediaItems()
+                inactive.stop()
+            }
+            .onFailure { Log.w(TAG, "external inactive clear failed", it) }
         runCatching {
-            active.setMediaItems(listOf(item), 0, start)
-            active.prepare()
-            active.playWhenReady = logicalPlayWhenReady
-        }
+                active.setMediaItems(listOf(item), 0, start)
+                active.prepare()
+                active.playWhenReady = logicalPlayWhenReady
+            }
+            .onFailure { Log.e(TAG, "external active prepare failed", it) }
         setPlayer(active)
         applyEngineRepeat()
         applyVolumes()
@@ -1907,6 +1994,7 @@ class CrossfadePlayer(
                 "mime=${item.localConfiguration?.mimeType} playWhenReady=$logicalPlayWhenReady",
         )
         invalidateState()
+        notifyNextCueChanged(force = true, reason = "external_enter")
     }
 
     /** Leaves external mode and clears the stream so the music window can install cleanly. */
@@ -1927,11 +2015,12 @@ class CrossfadePlayer(
             nextTargetGainDb = null
             nextTargetPeak = null
             runCatching {
-                active.pause()
-                active.playWhenReady = false
-                active.stop()
-                active.clearMediaItems()
-            }
+                    active.pause()
+                    active.playWhenReady = false
+                    active.stop()
+                    active.clearMediaItems()
+                }
+                .onFailure { Log.w(TAG, "external exit clear failed", it) }
             applyVolumes()
             externalMode = false
             Log.d(TAG, "external mode exited")
@@ -1939,6 +2028,7 @@ class CrossfadePlayer(
             exitingExternal = false
         }
         invalidateState()
+        notifyNextCueChanged(force = true, reason = "external_exit")
     }
 
     private fun enginePlayWhenReadyListener(engine: ExoPlayer): Player.Listener =
@@ -1958,6 +2048,29 @@ class CrossfadePlayer(
                     invalidateState()
                 }
             }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                onEngineCueRelevantChange(engine, "playback", "state=$playbackState")
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                onEngineCueRelevantChange(
+                    engine,
+                    "media",
+                    "item=${mediaItem?.mediaId} reason=$reason",
+                )
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (released) return
+                Log.e(
+                    TAG,
+                    "engine=${labelOf(engine)} error code=${error.errorCode} " +
+                        "name=${error.errorCodeName}",
+                    error,
+                )
+                onEngineCueRelevantChange(engine, "error", "code=${error.errorCode}")
+            }
         }
 
     private fun clearEverything() {
@@ -1967,18 +2080,20 @@ class CrossfadePlayer(
         currentIndex = 0
         normalAdvanceArmed = false
         runCatching {
-            engineA.clearMediaItems()
-            engineB.clearMediaItems()
-            engineA.stop()
-            engineB.stop()
-            engineA.playWhenReady = false
-            engineB.playWhenReady = false
-        }
+                engineA.clearMediaItems()
+                engineB.clearMediaItems()
+                engineA.stop()
+                engineB.stop()
+                engineA.playWhenReady = false
+                engineB.playWhenReady = false
+            }
+            .onFailure { Log.w(TAG, "clear everything failed", it) }
         applyVolumes()
         externalMode = false
         effectsA.setNormalizationBypass(false)
         effectsB.setNormalizationBypass(false)
         invalidateState()
+        notifyNextCueChanged(force = true, reason = "clear")
     }
 
     private fun mediaItemData(item: MediaItem, index: Int): SimpleBasePlayer.MediaItemData {

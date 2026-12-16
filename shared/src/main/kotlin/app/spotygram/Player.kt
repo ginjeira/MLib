@@ -118,6 +118,8 @@ interface Player {
     fun finishTransitionNow(): Boolean = false
     /** True when the inactive engine holds the logical next track ready for cue. */
     fun isNextCuePrepared(): Boolean = false
+    /** Notified when next-cue readiness can change (inactive engine state/media/error/preload). */
+    fun setNextCueChangedListener(listener: (() -> Unit)?) {}
     fun cancelCrossfade() {}
     /**
      * Starts an external HTTP/HLS stream without touching the saved Track queue. Engines that
