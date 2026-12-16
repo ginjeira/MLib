@@ -786,7 +786,18 @@ class PlaybackQueue(
                         return
                     }
                     cueInvalidatedUntilEvent = false
-                    if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                    val playlistChangedItemMoved =
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
+                            !editing &&
+                            !restoring &&
+                            !queueBlendHandoff &&
+                            ids.isNotEmpty() &&
+                            item != null &&
+                            item.mediaId != ids.getOrNull(current)
+                    if (
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
+                            !playlistChangedItemMoved
+                    ) {
                         // PLAYLIST_CHANGED is queue maintenance (window/preserve). Preserve a
                         // pending interaction while its current/next items are unchanged; if
                         // maintenance changed them, cancel with an explicit logged reason so
@@ -830,13 +841,27 @@ class PlaybackQueue(
                         refreshCueState()
                         return
                     }
+                    val reconciledCursor =
+                        if (playlistChangedItemMoved) {
+                            reconcilePathIndexForItem(item.mediaId)
+                        } else {
+                            null
+                        }
+                    val engineDrivenPlaylistChange = reconciledCursor != null
                     if (
                         reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
-                            reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
+                            reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
+                            engineDrivenPlaylistChange
                     ) {
                         if (queueBlendHandoff) {
                             // The new queue was installed atomically at index 0; its cursor is
                             // already the incoming item, so never apply the old-window increment.
+                            anchor = exo.currentMediaItemIndex
+                        } else if (reconciledCursor != null) {
+                            // A composite-engine item change can still arrive as
+                            // PLAYLIST_CHANGED; reconcile the queue cursor by item identity so
+                            // the next cue/preload cannot target the now-playing track.
+                            cursor = reconciledCursor
                             anchor = exo.currentMediaItemIndex
                         } else {
                             cursor =
@@ -869,7 +894,8 @@ class PlaybackQueue(
                     } else if (
                         reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
                             reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT ||
-                            reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+                            reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                            engineDrivenPlaylistChange
                     )
                         cancelCrossfadeTransition()
                     // Handoff is only complete once the transition has updated the cursor.
@@ -3132,6 +3158,32 @@ class PlaybackQueue(
         path.getOrNull(cursor + 1)
             ?.let { index -> ids.getOrNull(index)?.let { app.track(it) } }
             ?.mediaItem()
+
+    /**
+     * Finds the path position for an engine-driven item change that arrived as
+     * PLAYLIST_CHANGED. Prefers the expected next occurrence, disambiguating duplicate track ids
+     * in shuffle/repeat paths; otherwise chooses the nearest path occurrence to the cursor.
+     */
+    private fun reconcilePathIndexForItem(id: String?): Int? {
+        if (id == null || ids.isEmpty() || path.isEmpty()) return null
+        if (cursor + 1 in path.indices && ids.getOrNull(path[cursor + 1]) == id) {
+            return cursor + 1
+        }
+        var best: Int? = null
+        var bestDistance = Int.MAX_VALUE
+        for (index in path.indices) {
+            if (ids.getOrNull(path[index]) != id) continue
+            val distance = abs(index - cursor)
+            if (
+                distance < bestDistance ||
+                    (distance == bestDistance && index > (best ?: -1))
+            ) {
+                best = index
+                bestDistance = distance
+            }
+        }
+        return best
+    }
 
     private fun currentMusicId(): String? {
         if (exo.isExternalMode()) return null

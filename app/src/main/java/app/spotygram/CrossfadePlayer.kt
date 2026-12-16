@@ -1536,9 +1536,7 @@ class CrossfadePlayer(
             invalidateState()
         } else {
             currentIndex = target
-            loadCurrent(positionMs)
-            pendingDiscontinuity = Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
-            invalidateState()
+            loadCurrent(positionMs, Player.DISCONTINUITY_REASON_SEEK)
         }
         return Futures.immediateVoidFuture()
     }
@@ -1867,9 +1865,10 @@ class CrossfadePlayer(
         runCatching { active.removeMediaItems(currentAt + 1, active.mediaItemCount) }
     }
 
-    private fun loadCurrent(positionMs: Long) {
+    private fun loadCurrent(positionMs: Long, discontinuityReason: Int? = null) {
         val item = logicalItems.getOrNull(currentIndex) ?: return
         cancelCrossfade()
+        disarmNormalAdvance()
         val target =
             when {
                 // The very first item must stay on engine A, the engine that owns focus.
@@ -1908,6 +1907,10 @@ class CrossfadePlayer(
                 .onFailure { Log.w(TAG, "load previous pause failed", it) }
         }
         active = target
+        normalAdvanceArmed = false
+        if (discontinuityReason != null) {
+            pendingDiscontinuity = discontinuityReason to target.currentPosition
+        }
         setPlayer(target)
         applyEngineRepeat()
         applyVolumes()
@@ -1990,6 +1993,7 @@ class CrossfadePlayer(
             if (target !== active) restoreMixPlaybackParameters(target)
         }
         if (next == null) {
+            disarmNormalAdvance()
             Log.d(
                 TAG,
                 "preload clear engine=${labelOf(target)} nextId=none " +

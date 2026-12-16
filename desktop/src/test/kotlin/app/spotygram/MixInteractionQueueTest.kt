@@ -2903,6 +2903,102 @@ class MixInteractionQueueTest {
         }
 
     @Test
+    fun engineNextReportedAsPlaylistChangedReconcilesCursorWindowAndCue() =
+        withMixApp { app, _, root ->
+            val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+            val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+            val c = track("c", File(root, "c.mp3").apply { writeBytes(byteArrayOf(3)) })
+            val player = MixTestPlayer()
+            val queue = startQueue(app, player, listOf(a, b, c), crossfadeSeconds = 4)
+            try {
+                awaitCueReady(app)
+                assertEquals("b", app.cueState.value.nextTrackId)
+                assertTrue(
+                    player.engineNext(Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
+                )
+                awaitCondition {
+                    queue.snapshot().current == 1 &&
+                        player.itemIds() == listOf("a", "b", "c")
+                }
+                awaitCondition {
+                    app.cueState.value.nextTrackId == "c" &&
+                        app.cueState.value.status == CueStatus.READY
+                }
+                assertFalse(app.cueState.value.nextTrackId == "b")
+                assertEquals("b", player.currentMediaItem?.mediaId)
+
+                // A following Next request must advance from B to C, not restart B.
+                assertTrue(player.engineNext(Player.MEDIA_ITEM_TRANSITION_REASON_SEEK))
+                awaitCondition { queue.snapshot().current == 2 }
+                assertEquals("c", player.currentMediaItem?.mediaId)
+                awaitCondition { player.itemIds() == listOf("b", "c") }
+            } finally {
+                player.notifyPlaying(false)
+                runBlocking { queue.close().join() }
+            }
+        }
+
+    @Test
+    fun cueNeverShowsCurrentTrackAsNextAfterEngineHardSkip() =
+        withMixApp { app, _, root ->
+            val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+            val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+            val c = track("c", File(root, "c.mp3").apply { writeBytes(byteArrayOf(3)) })
+            val player = MixTestPlayer()
+            val queue = startQueue(app, player, listOf(a, b, c), crossfadeSeconds = 4)
+            try {
+                awaitCueReady(app)
+                assertEquals("b", app.cueState.value.nextTrackId)
+                player.hardSkipToNext()
+                awaitCondition {
+                    queue.snapshot().current == 1 &&
+                        player.itemIds() == listOf("a", "b", "c") &&
+                        app.cueState.value.nextTrackId == "c" &&
+                        app.cueState.value.status == CueStatus.READY
+                }
+                assertEquals("b", player.currentMediaItem?.mediaId)
+                assertEquals("c", app.cueState.value.nextTrackId)
+                assertTrue(app.cueState.value.nextTrackId != player.currentMediaItem?.mediaId)
+            } finally {
+                player.notifyPlaying(false)
+                runBlocking { queue.close().join() }
+            }
+        }
+
+    @Test
+    fun engineSeekAndAutoTransitionsStillAdvanceCursorAndCue() =
+        withMixApp { app, _, root ->
+            val reasons =
+                listOf(
+                    Player.MEDIA_ITEM_TRANSITION_REASON_SEEK,
+                    Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                )
+            reasons.forEach { reason ->
+                val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+                val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+                val c = track("c", File(root, "c.mp3").apply { writeBytes(byteArrayOf(3)) })
+                val player = MixTestPlayer()
+                val queue = startQueue(app, player, listOf(a, b, c), crossfadeSeconds = 4)
+                try {
+                    awaitCueReady(app)
+                    assertTrue(player.engineNext(reason))
+                    awaitCondition {
+                        queue.snapshot().current == 1 &&
+                            player.itemIds() == listOf("a", "b", "c")
+                    }
+                    awaitCondition {
+                        app.cueState.value.nextTrackId == "c" &&
+                            app.cueState.value.status == CueStatus.READY
+                    }
+                    assertEquals("b", player.currentMediaItem?.mediaId)
+                } finally {
+                    player.notifyPlaying(false)
+                    runBlocking { queue.close().join() }
+                }
+            }
+        }
+
+    @Test
     fun queueBlendAppliesToStartWithMoodContinuation() = withMixApp { app, _, root ->
         val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
         val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
@@ -3104,6 +3200,16 @@ private class MixTestPlayer : Player {
                 ),
             )
         }
+    }
+
+    fun engineNext(reason: Int): Boolean {
+        val target = index + 1
+        if (target !in items.indices) return false
+        index = target
+        position = 0L
+        val newItem = currentMediaItem
+        listeners.toList().forEach { it.onMediaItemTransition(newItem, reason) }
+        return true
     }
 
     override fun setPlaybackSpeed(speed: Float) {
