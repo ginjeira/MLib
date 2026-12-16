@@ -1,10 +1,10 @@
 # MLib — Normalização de loudness
 
 **Data:** 15-12-2026
-**Versão:** 0.2.0 em preparação (versionCode 2000; não publicada); 0.1.99 é a última versão publicada (14-12-2026); 0.1.65–0.1.98 publicadas em 11–14-12-2026.
+**Versão:** 0.2.0 publicada em 14-12-2026 (versionCode 2000; tag `v0.2.0` em/a partir de `a06c1cc`, release run `49677937304`); 0.1.99 e 0.1.65–0.1.98 publicadas em 11–14-12-2026.
 **Âmbito:** medição de loudness/true peak, política de ganho, DSP unificado de reprodução (EQ, ganho, limiter true-peak), fallback ReplayGain, cache local, retries, CTA-2075/Android 15 e limitações. A normalização medida e o DSP existem apenas no Android; desktop e servidor mantêm ReplayGain legado via mpv.
 
-> **Natureza:** este documento descreve o comportamento atual da 0.2.0. Substitui as descrições antigas baseadas apenas no teto estático de true peak, `LoudnessEnhancer`, `DynamicsProcessing` e `Equalizer` do sistema, que foram removidos do caminho de reprodução. O histórico detalhado das fases 0.1.60–0.1.99 permanece no registo de decisões ([`DECISIONS.md`](DECISIONS.md)) e na auditoria ([`CROSSFADE-NORMALIZATION-AUDIT.md`](CROSSFADE-NORMALIZATION-AUDIT.md)).
+> **Natureza:** este documento descreve o comportamento atual da 0.2.0 (publicada em 14-12-2026). Substitui as descrições antigas baseadas apenas no teto estático de true peak, `LoudnessEnhancer`, `DynamicsProcessing` e `Equalizer` do sistema, que foram removidos do caminho de reprodução. O histórico detalhado das fases 0.1.60–0.1.99 permanece no registo de decisões ([`DECISIONS.md`](DECISIONS.md)) e na auditoria ([`CROSSFADE-NORMALIZATION-AUDIT.md`](CROSSFADE-NORMALIZATION-AUDIT.md)).
 
 ---
 
