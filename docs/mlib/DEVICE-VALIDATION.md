@@ -494,6 +494,16 @@
 - [ ] **[0.2.1] Sincronização audível em Android Auto —** numa head-unit/DHU, transições Mix de playlist/DJ Mix soam alinhadas no tempo e sem salto audível; confirmar que rádio/podcasts continuam excluídos e as notificações/AA mostram metadados Mix coerentes.
 - [ ] **[0.2.1] CPU/memória/bateria —** análise de faixa completa (incluindo faixas longas perto de 20 min) e reprodução Mix com phase-lock não causam picos anormais de CPU/memória/bateria nem bloqueiam a UI/arranque; repetir em dispositivo de gama baixa/média.
 
+## Hotfix de dispositivo 0.2.4
+
+**Estado:** em preparação, não publicada (versionCode 2004; 121 suites / 1631 testes desktop, 0 falhas, 1 novo; servidor 7 suites / 52 testes, 0 falhas; compileDebugKotlin/assembleDebug/lintDebug Android locais passaram; validação em dispositivo físico/Android Auto/DHU pendente).
+
+- [ ] **[0.2.4] Filas Mix/Smart Mix/Smart DJ —** após iniciar reprodução (e após handoff), o cartão de cue passa a `READY`/“Próxima pronta (Cue ✓)” e deixa de ficar preso em `PREPARING`/“A preparar próxima...”; “Seguinte” aplica mistura rápida em vez de salto duro; um plano true-mix preparado não adia o pré-carregamento/atualização do ganho da faixa seguinte.**
+- [ ] **[0.2.4] Mistura manual —** “Misturar Próxima Agora” permanece visível e executa a mistura MIX; se rejeitar, confirmar o motivo nos logs e o fallback sem estado parcial.**
+- [ ] **[0.2.4] Fila normal —** com fade 0, “Seguinte” mantém o salto duro conforme especificação; com crossfade > 0, mantém a mistura rápida da 0.2.3.**
+- [ ] **[0.2.4] Motor inativo —** o pré-carregamento repete (limitado a 500 ms por id de media seguinte) em mudanças de estado prepared/janela da fila/reprodução e recupera de erros sem ciclo infinito nem bloqueio.**
+- [ ] **[0.2.4] Se continuar a falhar —** capturar `adb logcat -d -s MLibCrossfade` e reportar versão, tipo de fila e definições relevantes (crossfade, Automix/Mix, repetição).**
+
 ## Hotfix de dispositivo 0.2.3
 
 **Estado:** publicada em 16-12-2026 (versionCode 2003; tag `v0.2.3` em/a partir de `57e2be7`, release run [`49821290198`](https://github.com/ginjeira/MLib/actions/runs/49821290198), release https://github.com/ginjeira/MLib/releases/tag/v0.2.3; 121 suites / 1630 testes desktop, 0 falhas, 8 novos; compileDebugKotlin/assembleDebug/lintDebug Android locais passaram com `/opt/android-sdk` e flags de ambiente; build/publish CI verificados (run 49821290198); validação em dispositivo físico/Android Auto/DHU/Media Session/teclas pendente).
