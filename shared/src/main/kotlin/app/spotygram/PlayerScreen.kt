@@ -49,6 +49,7 @@ fun PlayerScreen(
     onCrossfadeSettings: (() -> Unit)? = null,
     cueState: PlaybackCueState = PlaybackCueState(),
     canMixNext: Boolean = false,
+    mixPending: Boolean = false,
     onMixNext: () -> Unit = {},
     moodContinuation: MoodContinuationState = MoodContinuationState(),
     onConfirmMoodContinuation: () -> Unit = {},
@@ -59,6 +60,8 @@ fun PlayerScreen(
     val volumeInset = if (player?.supportsVolumeControl == true) 48.dp else 0.dp
     var menuCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var shareCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val mixActive = crossfade.visible && crossfade.kind == CrossfadeTransitionKind.MIX
+    val mixActionEnabled = canMixNext || mixActive || mixPending
     val controls: @Composable () -> Unit = {
         PlayerDetails(track, onLike)
         if (moodContinuation.promptVisible) {
@@ -85,7 +88,13 @@ fun PlayerScreen(
         }
         if (cueState.isAvailable) {
             Spacer(Modifier.height(10.dp))
-            NextCueCard(cueState)
+            NextCueCard(
+                cueState,
+                onClick = onMixNext,
+                enabled = mixActionEnabled,
+                mixActive = mixActive,
+                mixPending = mixPending,
+            )
         }
         PlayerTransport(
             track,
@@ -96,8 +105,9 @@ fun PlayerScreen(
             onSpeed,
             onOrder,
             onRepeat,
-            canMixNext = canMixNext,
-            mixActive = crossfade.visible && crossfade.kind == CrossfadeTransitionKind.MIX,
+            mixActionEnabled = mixActionEnabled,
+            mixActive = mixActive,
+            mixPending = mixPending,
             onMixNext = onMixNext,
         )
     }
@@ -266,8 +276,9 @@ private fun PlayerTransport(
     onSpeed: (IntRect) -> Unit,
     onOrder: (PlaybackOrder) -> Unit,
     onRepeat: (Int) -> Unit,
-    canMixNext: Boolean,
+    mixActionEnabled: Boolean,
     mixActive: Boolean,
+    mixPending: Boolean,
     onMixNext: () -> Unit,
 ) {
     var speedCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -339,12 +350,23 @@ private fun PlayerTransport(
                 )
             }
         }
-        if (mixActive || canMixNext) {
-            val mixLabel = tr(if (mixActive) R.string.mix_finish else R.string.mix_next_now)
+        if (mixActionEnabled) {
+            val pending = mixPending && !mixActive
+            val mixLabel =
+                tr(
+                    when {
+                        mixActive -> R.string.mix_finish
+                        pending -> R.string.mix_preparing
+                        else -> R.string.mix_next_now
+                    }
+                )
             val mixDescription =
                 tr(
-                    if (mixActive) R.string.mix_finish_description
-                    else R.string.mix_next_now_description
+                    when {
+                        mixActive -> R.string.mix_finish_description
+                        pending -> R.string.mix_preparing_description
+                        else -> R.string.mix_next_now_description
+                    }
                 )
             Spacer(Modifier.height(8.dp))
             GlassButton(
@@ -355,11 +377,18 @@ private fun PlayerTransport(
                     },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             ) {
-                Icon(
-                    if (mixActive) Icons.Rounded.SkipNext else Icons.Rounded.SwapVert,
-                    null,
-                    Modifier.size(20.dp),
-                )
+                if (pending)
+                    CircularProgressIndicator(
+                        Modifier.size(20.dp),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        strokeWidth = 2.dp,
+                    )
+                else
+                    Icon(
+                        if (mixActive) Icons.Rounded.SkipNext else Icons.Rounded.SwapVert,
+                        null,
+                        Modifier.size(20.dp),
+                    )
                 Spacer(Modifier.width(6.dp))
                 Text(mixLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -550,7 +579,18 @@ fun QueueSheet(
                 )
             }
         if (!external) {
-            NextCueCard(cue, Modifier.padding(bottom = 8.dp))
+            val mixActive = crossfade.visible && crossfade.kind == CrossfadeTransitionKind.MIX
+            val mixPending = app.playback?.isMixInteractionPending() == true
+            val mixActionEnabled =
+                mixActive || app.playback?.canMixNow() == true || mixPending
+            NextCueCard(
+                cue,
+                Modifier.padding(bottom = 8.dp),
+                onClick = { app.playback?.mixNextNow() },
+                enabled = mixActionEnabled,
+                mixActive = mixActive,
+                mixPending = mixPending,
+            )
             if (moodContinuation.promptVisible) {
                 MoodPromptCard(
                     moodContinuation,

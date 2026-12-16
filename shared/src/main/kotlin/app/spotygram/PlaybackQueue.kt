@@ -16,6 +16,12 @@ import org.json.JSONArray
 private val playbackRandom = SecureRandom()
 
 private const val CROSSFADE_GAIN_WAIT_MS = 750L
+/**
+ * User-initiated Mix/Next waits through the incoming deck becoming playable for longer than
+ * the automatic scheduler bound. The outgoing track keeps playing during this wait; the
+ * automatic scheduler/queue-blend paths keep [CROSSFADE_GAIN_WAIT_MS].
+ */
+const val DEFAULT_USER_MIX_READY_WAIT_MS = 8_000L
 private const val CROSSFADE_ADAPTIVE_RESCHEDULE_TOLERANCE_MS = 8L
 private const val CROSSFADE_RESIDUAL_SLEEP_MIN_MS = 1L
 private const val CROSSFADE_SCHEDULER_LATE_ALLOWANCE_MS = 40L
@@ -280,7 +286,11 @@ fun resolveCrossfadeTransition(
 }
 
 /** Shared queue rules; each engine receives only previous, current and next. */
-class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
+class PlaybackQueue(
+    private val app: SpotygramApp,
+    private val exo: Player,
+    private val userMixWaitMs: Long = DEFAULT_USER_MIX_READY_WAIT_MS,
+) {
     private val gainResolver = PlaybackGainResolver(app)
     /** Android applies the resolved gain directly; desktop mpv keeps its tag-driven path. */
     private val measuredGainPlayback = !app.platform.isDesktop
@@ -398,6 +408,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         get() = path.getOrNull(cursor) ?: -1
 
     private fun setPreparedTrueMix(value: Boolean) {
+        if (value && pendingMixInteraction()) return
         if (preparedTrueMix == value) return
         preparedTrueMix = value
         refreshCueState()
@@ -2124,6 +2135,9 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
 
     private fun pendingMixInteraction(): Boolean = mixInteractionJob?.isActive == true
 
+    /** True while a mix action is waiting for next-track gain/cue readiness. */
+    fun isMixInteractionPending(): Boolean = pendingMixInteraction()
+
     private fun pendingInteractionMatches(itemId: String? = null): Boolean {
         if (!pendingMixInteraction()) return false
         val currentId = itemId ?: exo.currentMediaItem?.mediaId
@@ -3252,6 +3266,17 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         return currentId
     }
 
+    private fun retryNextCueForUserAction(next: MediaItem) {
+        if (closed) return
+        if (exo.isNextCuePrepared()) return
+        if (nextQueueItem()?.mediaId != next.mediaId) return
+        val armed = runCatching { exo.retryNextCue() }.getOrDefault(false)
+        app.platform.logCrossfade(
+            "next cue retry next=${next.mediaId} armed=$armed " +
+                "cueReady=${exo.isNextCuePrepared()}"
+        )
+    }
+
     private suspend fun awaitNextReady(next: MediaItem, deadlineNs: Long) {
         val nextId = next.mediaId
         if (
@@ -3263,10 +3288,16 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         ) {
             preloadNextReplayGain(next, allowPrepared = true)
         }
+        var cueRetryRequested = false
         while (true) {
             val gainReady = crossfadeTargetResolved(nextId, nextGain)
             val cueReady = exo.isNextCuePrepared()
             if (gainReady && cueReady) return
+            if (!cueReady && !cueRetryRequested) {
+                cueRetryRequested = true
+                retryNextCueForUserAction(next)
+                continue
+            }
             if (!gainReady && nextReplayGainJob?.isActive != true) return
             val remainingNs = deadlineNs - System.nanoTime()
             if (remainingNs <= 0L) return
@@ -3397,6 +3428,36 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             "mix interaction fallback reason=$reason outgoing=$currentId next=$nextId hard skip"
         )
         exo.hardSkipToNext()
+    }
+
+    /**
+     * Resolves a pending interaction whose state became invalid after the async wait. A queue
+     * or track change the user already made, closing, or an explicit pause never hard-skips;
+     * every other invalidation cancels the pending bookkeeping and performs a deterministic
+     * hard skip so a handled Next/Mix Next Now command can never be silently swallowed.
+     */
+    private fun resolveInvalidInteraction(
+        reason: String,
+        currentId: String,
+        nextId: String,
+        label: String,
+    ) {
+        when (reason) {
+            "closed", "current_changed", "paused" ->
+                cancelPendingInteraction(reason, currentId, nextId)
+            else -> {
+                pendingCrossfadeHandoff = false
+                pendingHandoffGainId = null
+                pendingHandoffGainDb = null
+                clearInteractionBookkeeping()
+                app.platform.logCrossfade(
+                    "$label fallback reason=$reason outgoing=$currentId " +
+                        "next=$nextId hard skip"
+                )
+                exo.hardSkipToNext()
+                refreshCueState()
+            }
+        }
     }
 
     /**
@@ -3621,12 +3682,14 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             scope.launch(start = CoroutineStart.LAZY) {
                 val self = currentCoroutineContext()[Job]
                 try {
-                    val deadlineNs = System.nanoTime() + CROSSFADE_GAIN_WAIT_MS * 1_000_000L
+                    val deadlineNs =
+                        System.nanoTime() +
+                            userMixWaitMs.coerceAtLeast(0L) * 1_000_000L
                     awaitNextReady(next, deadlineNs)
                     if (closed || !isActive || mixInteractionJob !== self) return@launch
                     val invalid = interactionInvalidReason(currentId, next.mediaId)
                     if (invalid != null) {
-                        cancelPendingInteraction(invalid, currentId, next.mediaId)
+                        resolveInvalidInteraction(invalid, currentId, next.mediaId, "manual mix")
                         return@launch
                     }
                     if (!crossfadeTargetResolved(next.mediaId, nextGain)) {
@@ -3660,7 +3723,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         MixStartResult.INVALID -> {
                             val reason =
                                 interactionInvalidReason(currentId, next.mediaId) ?: "state_changed"
-                            cancelPendingInteraction(reason, currentId, next.mediaId)
+                            resolveInvalidInteraction(reason, currentId, next.mediaId, "manual mix")
                         }
                     }
                 } finally {
@@ -3804,12 +3867,14 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
             scope.launch(start = CoroutineStart.LAZY) {
                 val self = currentCoroutineContext()[Job]
                 try {
-                    val deadlineNs = System.nanoTime() + CROSSFADE_GAIN_WAIT_MS * 1_000_000L
+                    val deadlineNs =
+                        System.nanoTime() +
+                            userMixWaitMs.coerceAtLeast(0L) * 1_000_000L
                     awaitNextReady(next, deadlineNs)
                     if (closed || !isActive || mixInteractionJob !== self) return@launch
                     val invalid = interactionInvalidReason(currentId, next.mediaId)
                     if (invalid != null) {
-                        cancelPendingInteraction(invalid, currentId, next.mediaId)
+                        resolveInvalidInteraction(invalid, currentId, next.mediaId, "quick mix")
                         return@launch
                     }
                     if (!crossfadeTargetResolved(next.mediaId, nextGain)) {
@@ -3843,7 +3908,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
                         MixStartResult.INVALID -> {
                             val reason =
                                 interactionInvalidReason(currentId, next.mediaId) ?: "state_changed"
-                            cancelPendingInteraction(reason, currentId, next.mediaId)
+                            resolveInvalidInteraction(reason, currentId, next.mediaId, "quick mix")
                         }
                     }
                 } finally {
@@ -3976,7 +4041,7 @@ class PlaybackQueue(private val app: SpotygramApp, private val exo: Player) {
         var lastFailedPlan: MixTransitionPlan? = null
         var lastFailedSpeed: Float? = null
         fun prepareTrueMixOnce(plan: MixTransitionPlan): Boolean {
-            if (crossfadeActive()) return false
+            if (pendingMixInteraction() || crossfadeActive()) return false
             val speed = exo.playbackParameters.speed
             if (lastPreparedPlan == plan && lastPreparedSpeed == speed) return true
             if (lastFailedPlan == plan && lastFailedSpeed == speed) return false

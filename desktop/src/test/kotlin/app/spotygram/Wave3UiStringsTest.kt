@@ -35,28 +35,38 @@ class Wave3UiStringsTest {
         val expectedEnglish =
             mapOf(
                 "mix_next_now" to "Mix Next Now",
+                "mix_preparing" to "Preparing mix...",
                 "mix_finish" to "Finish mix",
                 "mix_next_now_description" to
                     "Mix the next track into the current track now",
+                "mix_preparing_description" to
+                    "Preparing the next mix. Tap again to skip now",
                 "mix_finish_description" to
                     "Finish the current mix and move to the next track now",
                 "cue_ready" to "Next ready (Cue ✓)",
                 "cue_preparing" to "Preparing next...",
                 "cue_deck_label" to "Next (Deck B)",
                 "cue_accessibility" to "Next on Deck B: %1\$s. %2\$s",
+                "cue_action_accessibility" to
+                    "Next on Deck B: %1\$s. %2\$s. Action: %3\$s",
             )
         val expectedPortuguese =
             mapOf(
                 "mix_next_now" to "Misturar Próxima Agora",
+                "mix_preparing" to "A preparar mistura...",
                 "mix_finish" to "Terminar mistura",
                 "mix_next_now_description" to
                     "Misturar agora a faixa seguinte na faixa atual",
+                "mix_preparing_description" to
+                    "A preparar a próxima mistura. Toque novamente para saltar agora",
                 "mix_finish_description" to
                     "Terminar a mistura atual e avançar agora para a faixa seguinte",
                 "cue_ready" to "Próxima pronta (Cue ✓)",
                 "cue_preparing" to "A preparar próxima...",
                 "cue_deck_label" to "Próxima (Deck B)",
                 "cue_accessibility" to "Próxima no Deck B: %1\$s. %2\$s",
+                "cue_action_accessibility" to
+                    "Próxima no Deck B: %1\$s. %2\$s. Ação: %3\$s",
             )
         expectedEnglish.forEach { (key, value) -> assertEquals(key, value, english[key]) }
         expectedPortuguese.forEach { (key, value) -> assertEquals(key, value, portuguese[key]) }

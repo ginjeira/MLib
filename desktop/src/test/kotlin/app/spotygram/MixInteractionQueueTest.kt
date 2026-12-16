@@ -87,6 +87,25 @@ class MixInteractionQueueTest {
         method.invoke(queue, true, null)
     }
 
+    private fun setQueuePreparedTrueMix(queue: PlaybackQueue, value: Boolean) {
+        val field = PlaybackQueue::class.java.getDeclaredField("preparedTrueMix")
+        field.isAccessible = true
+        field.setBoolean(queue, value)
+    }
+
+    private fun setQueueIdsAndPath(
+        queue: PlaybackQueue,
+        ids: List<String>,
+        path: List<Int>,
+    ) {
+        val idsField = PlaybackQueue::class.java.getDeclaredField("ids")
+        idsField.isAccessible = true
+        idsField.set(queue, ids)
+        val pathField = PlaybackQueue::class.java.getDeclaredField("path")
+        pathField.isAccessible = true
+        pathField.set(queue, path)
+    }
+
     private fun withMixApp(
         mixAnalyses: Map<String, TrackMixAnalysis> = emptyMap(),
         desktop: Boolean = false,
@@ -123,13 +142,14 @@ class MixInteractionQueueTest {
         mixOverride: Boolean = false,
         albums: List<Album> = emptyList(),
         playlists: List<Playlist> = emptyList(),
+        userMixWaitMs: Long = DEFAULT_USER_MIX_READY_WAIT_MS,
         configureQueue: (SpotygramApp, PlaybackQueue) -> Unit = { _, _ -> },
     ): PlaybackQueue {
         app.changeMoodContinuationMode(MoodContinuationMode.OFF)
         app.changeCrossfadeSeconds(crossfadeSeconds)
         app.library.state.value =
             LibraryState(tracks = tracks, playlists = playlists, albums = albums)
-        val queue = PlaybackQueue(app, player)
+        val queue = PlaybackQueue(app, player, userMixWaitMs)
         configureQueue(app, queue)
         queue.awaitRestore()
         queue.start(
@@ -898,7 +918,13 @@ class MixInteractionQueueTest {
         val gate = CountDownLatch(1)
         val player = MixTestPlayer()
         val queue =
-            startQueue(app, player, listOf(a, b), crossfadeSeconds = 4) { app, q ->
+            startQueue(
+                app,
+                player,
+                listOf(a, b),
+                crossfadeSeconds = 4,
+                userMixWaitMs = 200L,
+            ) { app, q ->
                 q.gainLookupOverride = gatedLookup(app, "b", gate)
             }
         try {
@@ -960,7 +986,7 @@ class MixInteractionQueueTest {
         }
 
     @Test
-    fun pendingQuickMixCancelsOnPauseAndBufferingWithoutHardSkip() =
+    fun pendingQuickMixPauseDoesNotSkipButBufferingFallsBackToHardSkip() =
         withMixApp { app, platform, root ->
             val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
             val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
@@ -984,6 +1010,7 @@ class MixInteractionQueueTest {
                     }
                     assertTrue(queue.attemptQuickMixNext())
                     action(player)
+                    val expectSkip = reason == "buffering"
                     if (reason == "paused") {
                         // The production onIsPlayingChanged listener must cancel the pending
                         // interaction immediately, before the gain lookup resolves.
@@ -994,20 +1021,210 @@ class MixInteractionQueueTest {
                         )
                     }
                     gate.countDown()
-                    awaitCondition {
-                        platform.logs.drop(logsBefore).any {
-                            it.contains("mix interaction cancelled reason=$reason")
+                    if (expectSkip) {
+                        awaitCondition { player.hardSkipCalls.get() == 1 }
+                        assertTrue(
+                            platform.logs.drop(logsBefore).any {
+                                it.contains("quick mix fallback reason=buffering")
+                            }
+                        )
+                        assertEquals("b", player.currentMediaItem?.mediaId)
+                    } else {
+                        awaitCondition {
+                            platform.logs.drop(logsBefore).any {
+                                it.contains("mix interaction cancelled reason=paused")
+                            }
                         }
+                        assertEquals(0, player.hardSkipCalls.get())
+                        assertEquals(CrossfadeUiState.IDLE, app.crossfadeState.value)
                     }
-                    assertEquals(0, player.hardSkipCalls.get())
                     assertTrue(player.beginCrossfadeCalls.isEmpty())
                     assertTrue(player.beginMixCrossfadeCalls.isEmpty())
+                } finally {
+                    gate.countDown()
+                    player.notifyPlaying(false)
+                    runBlocking { queue.close().join() }
+                }
+            }
+        }
+
+    @Test
+    fun quickNextInvalidReasonsAfterWaitFallBackToHardSkip() =
+        withMixApp { app, platform, root ->
+            val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+            val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+            val reasons = listOf("prepared_mix", "transition_active", "next_changed")
+            reasons.forEach { reason ->
+                val gate = CountDownLatch(1)
+                val player = MixTestPlayer()
+                val queue =
+                    startQueue(app, player, listOf(a, b), crossfadeSeconds = 4) { app, q ->
+                        q.gainLookupOverride = gatedLookup(app, "b", gate)
+                    }
+                val logsBefore = platform.logs.size
+                try {
+                    awaitCondition {
+                        app.cueState.value.nextTrackId == "b" &&
+                            app.cueState.value.status == CueStatus.PREPARING
+                    }
+                    assertTrue(queue.attemptQuickMixNext())
+                    when (reason) {
+                        "prepared_mix" -> setQueuePreparedTrueMix(queue, true)
+                        "transition_active" ->
+                            app.crossfadeState.value =
+                                CrossfadeUiState(
+                                    active = true,
+                                    phase = CrossfadePhase.CROSSFADING,
+                                    fadeMs = 2_000,
+                                )
+                        "next_changed" -> setQueueIdsAndPath(queue, listOf("a"), listOf(0))
+                    }
+                    gate.countDown()
+                    awaitCondition { player.hardSkipCalls.get() == 1 }
+                    assertTrue(
+                        platform.logs.drop(logsBefore).any {
+                            it.contains("quick mix fallback reason=$reason")
+                        }
+                    )
+                    assertTrue(player.beginCrossfadeCalls.isEmpty())
+                    assertTrue(player.beginMixCrossfadeCalls.isEmpty())
+                    // For next_changed the queue was mutated by the test, so its follow-up
+                    // window maintenance may resync the engine after the hard skip.
+                    if (reason != "next_changed") {
+                        assertEquals("b", player.currentMediaItem?.mediaId)
+                    }
                     assertEquals(CrossfadeUiState.IDLE, app.crossfadeState.value)
                 } finally {
                     gate.countDown()
                     player.notifyPlaying(false)
                     runBlocking { queue.close().join() }
                 }
+            }
+        }
+
+    @Test
+    fun manualMixInvalidAfterWaitFallsBackToHardSkipButPauseDoesNot() =
+        withMixApp { app, platform, root ->
+            val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+            val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+            val bufferingGate = CountDownLatch(1)
+            val bufferingPlayer = MixTestPlayer()
+            val bufferingQueue =
+                startQueue(app, bufferingPlayer, listOf(a, b), crossfadeSeconds = 4) { app, q ->
+                    q.gainLookupOverride = gatedLookup(app, "b", bufferingGate)
+                }
+            try {
+                awaitCondition {
+                    app.cueState.value.nextTrackId == "b" &&
+                        app.cueState.value.status == CueStatus.PREPARING
+                }
+                assertTrue(bufferingQueue.mixNextNow())
+                bufferingPlayer.simulateBuffering()
+                bufferingGate.countDown()
+                awaitCondition { bufferingPlayer.hardSkipCalls.get() == 1 }
+                assertTrue(
+                    platform.logs.any { it.contains("manual mix fallback reason=buffering") }
+                )
+                assertTrue(bufferingPlayer.beginMixCrossfadeCalls.isEmpty())
+                assertTrue(bufferingPlayer.beginCrossfadeCalls.isEmpty())
+                assertEquals("b", bufferingPlayer.currentMediaItem?.mediaId)
+            } finally {
+                bufferingGate.countDown()
+                bufferingPlayer.notifyPlaying(false)
+                runBlocking { bufferingQueue.close().join() }
+            }
+
+            val pauseGate = CountDownLatch(1)
+            val pausePlayer = MixTestPlayer()
+            val pauseQueue =
+                startQueue(app, pausePlayer, listOf(a, b), crossfadeSeconds = 4) { app, q ->
+                    q.gainLookupOverride = gatedLookup(app, "b", pauseGate)
+                }
+            val logsBefore = platform.logs.size
+            try {
+                awaitCondition {
+                    app.cueState.value.nextTrackId == "b" &&
+                        app.cueState.value.status == CueStatus.PREPARING
+                }
+                assertTrue(pauseQueue.mixNextNow())
+                pausePlayer.pause()
+                pauseGate.countDown()
+                awaitCondition {
+                    platform.logs.drop(logsBefore).any {
+                        it.contains("mix interaction cancelled reason=paused")
+                    }
+                }
+                assertEquals(0, pausePlayer.hardSkipCalls.get())
+                assertTrue(pausePlayer.beginMixCrossfadeCalls.isEmpty())
+                assertEquals("a", pausePlayer.currentMediaItem?.mediaId)
+            } finally {
+                pauseGate.countDown()
+                pausePlayer.notifyPlaying(false)
+                runBlocking { pauseQueue.close().join() }
+            }
+        }
+
+    @Test
+    fun schedulerDoesNotPrepareTrueMixDuringPendingInteraction() =
+        withMixApp(mixAnalyses = mapOf("a.mp3" to analysis(), "b.mp3" to analysis())) {
+            app,
+            _,
+            root ->
+            val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+            val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+            val gate = CountDownLatch(1)
+            val player =
+                MixTestPlayer().apply {
+                    durationMs = 60_000L
+                    uiStateListener = { app.crossfadeState.value = it }
+                }
+            val queue =
+                startQueue(
+                    app,
+                    player,
+                    listOf(a, b),
+                    crossfadeSeconds = 4,
+                    sourcePlaylistId = 1L,
+                    playlists = listOf(mixPlaylist()),
+                ) { app, q ->
+                    q.gainLookupOverride = gatedLookup(app, "b", gate)
+                }
+            try {
+                awaitCondition {
+                    app.cachedMixAnalysis("a") != null && app.cachedMixAnalysis("b") != null
+                }
+                player.position = 30_000L
+                player.notifyPlaying(true)
+                awaitCondition {
+                    player.prepareTrueMixCalls.get() > 0 &&
+                        app.cueState.value.trueMixPlanAvailable
+                }
+                assertNotNull(player.preparedMixPlan)
+
+                assertTrue(queue.attemptQuickMixNext())
+                assertNull(player.preparedMixPlan)
+                assertFalse(app.cueState.value.trueMixPlanAvailable)
+                val prepareCallsWhilePending = player.prepareTrueMixCalls.get()
+
+                // Automatic scheduler paths must not replan while the interaction waits.
+                player.notifyPlaying(true)
+                player.fireEvents(Player.EVENT_PLAYBACK_STATE_CHANGED)
+                awaitMainIdle()
+                assertEquals(prepareCallsWhilePending, player.prepareTrueMixCalls.get())
+                assertNull(player.preparedMixPlan)
+                assertFalse(app.cueState.value.trueMixPlanAvailable)
+
+                gate.countDown()
+                awaitCondition {
+                    player.beginMixCrossfadeCalls.size == 1 ||
+                        player.beginCrossfadeCalls.size == 1
+                }
+                assertEquals(0, player.hardSkipCalls.get())
+                assertNull(player.preparedMixPlan)
+            } finally {
+                gate.countDown()
+                player.notifyPlaying(false)
+                runBlocking { queue.close().join() }
             }
         }
 
@@ -1861,6 +2078,7 @@ class MixInteractionQueueTest {
             val c = track("c", File(root, "c.mp3").apply { writeBytes(byteArrayOf(3)) })
             val d = track("d", File(root, "d.mp3").apply { writeBytes(byteArrayOf(4)) })
             val gate1 = CountDownLatch(1)
+            val lookup1Started = CountDownLatch(1)
             val lookup1Done = CountDownLatch(1)
             val player1 = MixTestPlayer()
             val queue1 = startQueue(app, player1, listOf(a, b), crossfadeSeconds = 8)
@@ -1868,6 +2086,7 @@ class MixInteractionQueueTest {
                 awaitCueReady(app)
                 queue1.gainLookupOverride = { id, _ ->
                     if (id == "c") {
+                        lookup1Started.countDown()
                         try {
                             gate1.await(5, TimeUnit.SECONDS)
                         } finally {
@@ -1890,6 +2109,7 @@ class MixInteractionQueueTest {
                     sourcePlaylistId = 1L,
                 )
                 awaitCondition { player1.prepareQueueBlendItems.size == 1 }
+                awaitCondition { lookup1Started.count == 0L }
                 assertTrue(player1.beginQueueBlendCalls.isEmpty())
                 assertEquals("a", player1.currentMediaItem?.mediaId)
                 // Pending blend edit cancels the preparation and hard-switches to incoming.
@@ -1911,6 +2131,7 @@ class MixInteractionQueueTest {
             }
 
             val gate2 = CountDownLatch(1)
+            val lookup2Started = CountDownLatch(1)
             val lookup2Done = CountDownLatch(1)
             val player2 = MixTestPlayer()
             val queue2 = startQueue(app, player2, listOf(a, b), crossfadeSeconds = 8)
@@ -1918,6 +2139,7 @@ class MixInteractionQueueTest {
                 awaitCueReady(app)
                 queue2.gainLookupOverride = { id, _ ->
                     if (id == "c") {
+                        lookup2Started.countDown()
                         try {
                             gate2.await(5, TimeUnit.SECONDS)
                         } finally {
@@ -1940,6 +2162,7 @@ class MixInteractionQueueTest {
                     sourcePlaylistId = 1L,
                 )
                 awaitCondition { player2.prepareQueueBlendItems.size == 1 }
+                awaitCondition { lookup2Started.count == 0L }
                 queue2.clear()
                 awaitCondition { queue2.snapshot().ids.isEmpty() }
                 assertNull(player2.currentMediaItem)
@@ -1966,6 +2189,7 @@ class MixInteractionQueueTest {
             val e = track("e", File(root, "e.mp3").apply { writeBytes(byteArrayOf(5)) })
             val f = track("f", File(root, "f.mp3").apply { writeBytes(byteArrayOf(6)) })
             val gate = CountDownLatch(1)
+            val lookupStarted = CountDownLatch(1)
             val lookupDone = CountDownLatch(1)
             val player = MixTestPlayer()
             val queue = startQueue(app, player, listOf(a, b), crossfadeSeconds = 8)
@@ -1974,6 +2198,7 @@ class MixInteractionQueueTest {
                 queue.gainLookupOverride = { id, _ ->
                     when (id) {
                         "c" -> {
+                            lookupStarted.countDown()
                             try {
                                 gate.await(5, TimeUnit.SECONDS)
                             } finally {
@@ -2002,6 +2227,7 @@ class MixInteractionQueueTest {
                     sourcePlaylistId = 1L,
                 )
                 awaitCondition { player.prepareQueueBlendItems.size == 1 }
+                awaitCondition { lookupStarted.count == 0L }
                 assertTrue(player.beginQueueBlendCalls.isEmpty())
                 // A second start while the first blend is pending cancels it and wins.
                 queue.start(
@@ -2119,6 +2345,7 @@ class MixInteractionQueueTest {
                     player.notifyPlaying(true)
                     awaitCondition { player.prepareTrueMixCalls.get() > 0 }
                     awaitCondition { app.cueState.value.trueMixPlanAvailable }
+                    awaitCondition { app.cueState.value.status == CueStatus.READY }
                     assertNotNull(player.preparedMixPlan)
                     assertTrue(queue.canMixNow())
                     if (manual) {
@@ -2209,6 +2436,7 @@ class MixInteractionQueueTest {
                         platform.logs.count { it.contains("next gain preload start id=b") } >
                             startsBeforeEvents
                 }
+                awaitMainIdle()
                 assertNotNull(player.preparedMixPlan)
 
                 // Make the target unresolved again, then refresh through window preservation.
@@ -2218,6 +2446,7 @@ class MixInteractionQueueTest {
                     app.cueState.value.status == CueStatus.PREPARING &&
                         platform.logs.count { it.contains("next gain not ready id=b") } >= 3
                 }
+                awaitMainIdle()
                 val startsBeforeWindow =
                     platform.logs.count { it.contains("next gain preload start id=b") }
                 lookupReady = true
@@ -2274,23 +2503,181 @@ class MixInteractionQueueTest {
         val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
         val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
         val player = MixTestPlayer().apply { nextCuePrepared = false }
-        val queue = startQueue(app, player, listOf(a, b), crossfadeSeconds = 4)
+        val queue =
+            startQueue(
+                app,
+                player,
+                listOf(a, b),
+                crossfadeSeconds = 4,
+                userMixWaitMs = 200L,
+            )
         try {
             awaitCondition {
                 app.cueState.value.nextTrackId == "b" &&
                     platform.logs.any { it.contains("next gain ready id=b") }
             }
             assertTrue(queue.attemptQuickMixNext())
-            awaitCondition(timeoutMs = 3_000L) { player.hardSkipCalls.get() == 1 }
+            awaitCondition(timeoutMs = 2_000L) { player.hardSkipCalls.get() == 1 }
             assertTrue(player.beginCrossfadeCalls.isEmpty())
             assertTrue(player.beginMixCrossfadeCalls.isEmpty())
             assertEquals("b", player.currentMediaItem?.mediaId)
             assertTrue(platform.logs.any { it.contains("quick_next_cue_not_ready") })
+            assertEquals(1, player.retryNextCueCalls.get())
         } finally {
             player.notifyPlaying(false)
             runBlocking { queue.close().join() }
         }
     }
+
+    @Test
+    fun manualMixReadinessTimeoutFallsBackToHardSkip() = withMixApp { app, platform, root ->
+        val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+        val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+        val player = MixTestPlayer().apply { nextCuePrepared = false }
+        val queue =
+            startQueue(
+                app,
+                player,
+                listOf(a, b),
+                crossfadeSeconds = 4,
+                userMixWaitMs = 200L,
+            )
+        try {
+            awaitCondition {
+                app.cueState.value.nextTrackId == "b" &&
+                    platform.logs.any { it.contains("next gain ready id=b") }
+            }
+            assertTrue(queue.mixNextNow())
+            awaitCondition(timeoutMs = 2_000L) { player.hardSkipCalls.get() == 1 }
+            assertTrue(player.beginCrossfadeCalls.isEmpty())
+            assertTrue(player.beginMixCrossfadeCalls.isEmpty())
+            assertEquals("b", player.currentMediaItem?.mediaId)
+            assertTrue(platform.logs.any { it.contains("manual_cue_not_ready") })
+            assertEquals(1, player.retryNextCueCalls.get())
+        } finally {
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
+    fun userMixWaitUsesLongerBudgetThanAutoSchedulerAndSecondTapCancels() =
+        withMixApp { app, platform, root ->
+            assertEquals(8_000L, DEFAULT_USER_MIX_READY_WAIT_MS)
+            val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+            val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+            val gate = CountDownLatch(1)
+            val player =
+                MixTestPlayer().apply { uiStateListener = { app.crossfadeState.value = it } }
+            val queue =
+                startQueue(app, player, listOf(a, b), crossfadeSeconds = 4) { app, q ->
+                    q.gainLookupOverride = gatedLookup(app, "b", gate)
+                }
+            try {
+                awaitCondition {
+                    app.cueState.value.nextTrackId == "b" &&
+                        app.cueState.value.status == CueStatus.PREPARING
+                }
+                assertTrue(queue.mixNextNow())
+                assertTrue(queue.isMixInteractionPending())
+                // Default user wait is 8 s; still pending after the auto scheduler's 750 ms.
+                delay(900)
+                assertEquals(0, player.hardSkipCalls.get())
+                assertTrue(queue.isMixInteractionPending())
+                assertEquals("a", player.currentMediaItem?.mediaId)
+                assertTrue(player.beginMixCrossfadeCalls.isEmpty())
+                // Second tap (or Next) cancels the pending wait and hard-skips immediately.
+                assertTrue(queue.mixNextNow())
+                assertEquals(1, player.hardSkipCalls.get())
+                assertEquals("b", player.currentMediaItem?.mediaId)
+                assertTrue(
+                    platform.logs.any { it.contains("manual mix pending cancelled") }
+                )
+            } finally {
+                gate.countDown()
+                player.notifyPlaying(false)
+                runBlocking { queue.close().join() }
+            }
+        }
+
+    @Test
+    fun autoSchedulerGainWaitRemainsBoundedAt750ms() = withMixApp { app, platform, root ->
+        val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+        val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+        val gate = CountDownLatch(1)
+        val player = MixTestPlayer().apply { durationMs = 20_000L }
+        val queue =
+            startQueue(app, player, listOf(a, b), crossfadeSeconds = 4) { app, q ->
+                q.gainLookupOverride = gatedLookup(app, "b", gate)
+            }
+        try {
+            awaitCondition {
+                app.cueState.value.nextTrackId == "b" &&
+                    platform.logs.any { it.contains("next gain preload start id=b") }
+            }
+            val logsBefore = platform.logs.size
+            player.position = 16_000L
+            val startedNs = System.nanoTime()
+            player.notifyPlaying(true)
+            awaitCondition(timeoutMs = 3_000L) {
+                platform.logs.drop(logsBefore).any {
+                    it.contains("next gain not ready after up to 750ms")
+                }
+            }
+            val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+            assertTrue("auto scheduler waited only ${elapsedMs}ms", elapsedMs >= 700L)
+            assertTrue("auto scheduler wait too long: ${elapsedMs}ms", elapsedMs < 2_500L)
+            assertTrue(player.beginCrossfadeCalls.isEmpty())
+            assertTrue(player.beginMixCrossfadeCalls.isEmpty())
+            assertEquals(0, player.hardSkipCalls.get())
+            assertEquals("a", player.currentMediaItem?.mediaId)
+        } finally {
+            gate.countDown()
+            player.notifyPlaying(false)
+            runBlocking { queue.close().join() }
+        }
+    }
+
+    @Test
+    fun retryNextCueRecoversStalledCueForQuickAndManualMix() =
+        withMixApp { app, platform, root ->
+            val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+            val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+            listOf(false, true).forEach { manual ->
+                val player =
+                    MixTestPlayer().apply {
+                        nextCuePrepared = false
+                        retryNextCueResult = true
+                        retryNextCueOnCall = { publishNextCueReady(true) }
+                    }
+                val queue = startQueue(app, player, listOf(a, b), crossfadeSeconds = 4)
+                val logsBefore = platform.logs.size
+                try {
+                    awaitCondition {
+                        app.cueState.value.nextTrackId == "b" &&
+                            platform.logs.any { it.contains("next gain ready id=b") }
+                    }
+                    assertTrue(if (manual) queue.mixNextNow() else queue.attemptQuickMixNext())
+                    awaitCondition {
+                        if (manual) player.beginMixCrossfadeCalls.size == 1
+                        else player.beginCrossfadeCalls.size == 1
+                    }
+                    if (manual) assertTrue(player.beginCrossfadeCalls.isEmpty())
+                    else assertTrue(player.beginMixCrossfadeCalls.isEmpty())
+                    assertEquals(0, player.hardSkipCalls.get())
+                    assertEquals(1, player.retryNextCueCalls.get())
+                    assertTrue(
+                        platform.logs.drop(logsBefore).any {
+                            it.contains("next cue retry next=b armed=true")
+                        }
+                    )
+                    assertEquals("a", player.currentMediaItem?.mediaId)
+                } finally {
+                    player.notifyPlaying(false)
+                    runBlocking { queue.close().join() }
+                }
+            }
+        }
 
     @Test
     fun quickMixPendingReadinessCancelsOnPauseEditAndDuplicateNext() =
@@ -2300,8 +2687,8 @@ class MixInteractionQueueTest {
             val c = track("c", File(root, "c.mp3").apply { writeBytes(byteArrayOf(3)) })
 
             val pausePlayer = MixTestPlayer().apply { nextCuePrepared = false }
-            val pauseQueue = startQueue(app, pausePlayer, listOf(a, b), crossfadeSeconds = 4)
             val pauseLogsBefore = platform.logs.size
+            val pauseQueue = startQueue(app, pausePlayer, listOf(a, b), crossfadeSeconds = 4)
             try {
                 awaitCondition {
                     app.cueState.value.nextTrackId == "b" &&
@@ -2323,8 +2710,8 @@ class MixInteractionQueueTest {
             }
 
             val editPlayer = MixTestPlayer().apply { nextCuePrepared = false }
-            val editQueue = startQueue(app, editPlayer, listOf(a, b), crossfadeSeconds = 4)
             val editLogsBefore = platform.logs.size
+            val editQueue = startQueue(app, editPlayer, listOf(a, b), crossfadeSeconds = 4)
             try {
                 awaitCondition {
                     app.cueState.value.nextTrackId == "b" &&
@@ -2349,8 +2736,8 @@ class MixInteractionQueueTest {
             }
 
             val dupPlayer = MixTestPlayer().apply { nextCuePrepared = false }
-            val dupQueue = startQueue(app, dupPlayer, listOf(a, b, c), crossfadeSeconds = 4)
             val dupLogsBefore = platform.logs.size
+            val dupQueue = startQueue(app, dupPlayer, listOf(a, b, c), crossfadeSeconds = 4)
             try {
                 awaitCondition {
                     app.cueState.value.nextTrackId == "b" &&
@@ -2370,8 +2757,8 @@ class MixInteractionQueueTest {
 
                 // Manual mix second tap during the same readiness wait hard-skips deterministically.
                 val manualPlayer = MixTestPlayer().apply { nextCuePrepared = false }
-                val manualQueue = startQueue(app, manualPlayer, listOf(a, b, c), crossfadeSeconds = 4)
                 val manualLogsBefore = platform.logs.size
+                val manualQueue = startQueue(app, manualPlayer, listOf(a, b, c), crossfadeSeconds = 4)
                 try {
                     awaitCondition {
                         app.cueState.value.nextTrackId == "b" &&
@@ -2579,6 +2966,8 @@ private class MixTestPlayer : Player {
     @Volatile var speedValue = 1f
     @Volatile var externalMode = false
     @Volatile var nextCuePrepared = true
+    @Volatile var retryNextCueResult = false
+    @Volatile var retryNextCueOnCall: (() -> Unit)? = null
     @Volatile var acceptBeginCrossfade = true
     @Volatile var acceptBeginMixCrossfade = true
     @Volatile var acceptPrepareTrueMix = true
@@ -2610,6 +2999,7 @@ private class MixTestPlayer : Player {
     val prepareTrueMixCalls = AtomicInteger()
     val beginTrueMixCalls = AtomicInteger()
     val cancelCrossfadeCalls = AtomicInteger()
+    val retryNextCueCalls = AtomicInteger()
 
     override val isPlaying: Boolean
         get() = playing && ready && !buffering
@@ -2912,6 +3302,11 @@ private class MixTestPlayer : Player {
     }
 
     override fun isNextCuePrepared(): Boolean = nextCuePrepared
+    override fun retryNextCue(): Boolean {
+        retryNextCueCalls.incrementAndGet()
+        retryNextCueOnCall?.invoke()
+        return retryNextCueResult
+    }
     override fun setNextCueChangedListener(listener: (() -> Unit)?) {
         nextCueChangedListener = listener
     }

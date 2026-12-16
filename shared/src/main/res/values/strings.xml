@@ -723,13 +723,16 @@
     <string name="mix_accessibility">Mix: %1$s to %2$s, %3$d percent</string>
     <string name="mix_mini_accessibility">Mix: %1$s to %2$s. Tap to open the player.</string>
     <string name="mix_next_now">Mix Next Now</string>
+    <string name="mix_preparing">Preparing mix...</string>
     <string name="mix_finish">Finish mix</string>
     <string name="mix_next_now_description">Mix the next track into the current track now</string>
+    <string name="mix_preparing_description">Preparing the next mix. Tap again to skip now</string>
     <string name="mix_finish_description">Finish the current mix and move to the next track now</string>
     <string name="cue_deck_label">Next (Deck B)</string>
     <string name="cue_ready">Next ready (Cue ✓)</string>
     <string name="cue_preparing">Preparing next...</string>
     <string name="cue_accessibility">Next on Deck B: %1$s. %2$s</string>
+    <string name="cue_action_accessibility">Next on Deck B: %1$s. %2$s. Action: %3$s</string>
     <string name="radio_buffer">Radio buffer</string>
     <string name="radio_buffer_help">Buffers up to %1$d s of the live stream as a target for live radio. It is not offline storage, and a stalled connection can take up to the HTTP read timeout (~15 s) to detect.</string>
     <string name="radio_buffer_seconds">%1$d s</string>

@@ -1052,6 +1052,7 @@ fun SpotygramUI(
                             onCrossfadeSettings = { sheet = "settings" },
                             cueState = cueState,
                             canMixNext = canMixNext,
+                            mixPending = app.playback?.isMixInteractionPending() == true,
                             onMixNext = { app.playback?.mixNextNow() },
                             moodContinuation = moodContinuation,
                             onConfirmMoodContinuation = {

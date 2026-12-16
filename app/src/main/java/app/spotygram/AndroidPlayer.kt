@@ -226,6 +226,10 @@ class AndroidPlayer(
             .getOrDefault(false)
     override fun isNextCuePrepared(): Boolean =
         crossfadePlayer?.isNextCuePrepared() ?: false
+    override fun retryNextCue(): Boolean =
+        runCatching { crossfadePlayer?.retryNextCue() ?: false }
+            .onFailure { Log.e(TAG, "retryNextCue failed", it) }
+            .getOrDefault(false)
     override fun setNextCueChangedListener(listener: (() -> Unit)?) {
         crossfadePlayer?.setNextCueChangedListener(listener)
     }

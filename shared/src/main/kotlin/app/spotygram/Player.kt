@@ -118,6 +118,12 @@ interface Player {
     fun finishTransitionNow(): Boolean = false
     /** True when the inactive engine holds the logical next track ready for cue. */
     fun isNextCuePrepared(): Boolean = false
+    /**
+     * User-action recovery for a stalled next cue: asks the engine to reload/prepare the
+     * logical next item on the inactive deck when no prepared mix/queue blend owns it.
+     * Returns true when a retry was armed.
+     */
+    fun retryNextCue(): Boolean = false
     /** Notified when next-cue readiness can change (inactive engine state/media/error/preload). */
     fun setNextCueChangedListener(listener: (() -> Unit)?) {}
     fun cancelCrossfade() {}

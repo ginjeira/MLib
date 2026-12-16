@@ -164,6 +164,68 @@ class CrossfadePlayer(
         return incoming.playbackState == Player.STATE_READY
     }
 
+    /**
+     * User-action recovery for a stalled next cue (MCat-style re-cue near the end): force a
+     * fresh load/prepare of the logical next item on the inactive engine when it is not ready
+     * and no prepared/active mix or queue blend owns the engines. Returns true when a retry
+     * was armed.
+     */
+    fun retryNextCue(): Boolean {
+        if (released || externalMode) return false
+        if (logicalRepeatMode == Player.REPEAT_MODE_ONE) return false
+        if (activeMixPlan != null || preparedMixPlan != null) return false
+        if (queueBlendActive || blendPreparedItem != null) return false
+        if (handoffInProgress) return false
+        if (machine.phase == CrossfadePhase.CROSSFADING || machine.phase == CrossfadePhase.HANDOFF) {
+            return false
+        }
+        val next = logicalItems.getOrNull(currentIndex + 1) ?: return false
+        if (isNextCuePrepared()) return false
+        val target = other(active)
+        val previousState = target.playbackState
+        val previousId = target.currentMediaItem?.mediaId
+        handler.removeCallbacks(preloadRetryRunnable)
+        preloadRetryPending = false
+        preloadRetryItemId = next.mediaId
+        preloadRetryUsed = false
+        val hadSameItem =
+            previousId == next.mediaId && target.mediaItemCount == 1
+        if (hadSameItem) {
+            // preloadNext() treats an already-loaded item as a no-op, so clear/rewind the
+            // inactive target first to recover stalled BUFFERING/error/idle preloads.
+            runCatching {
+                    target.playWhenReady = false
+                    target.seekTo(0)
+                    target.clearMediaItems()
+                }
+                .onFailure {
+                    Log.w(TAG, "retry next cue clear failed engine=${labelOf(target)}", it)
+                }
+        }
+        val armed =
+            try {
+                preloadNext()
+                true
+            } catch (t: Exception) {
+                Log.e(
+                    TAG,
+                    "retry next cue preload failed engine=${labelOf(target)} nextId=${next.mediaId}",
+                    t,
+                )
+                false
+            }
+        Log.d(
+            TAG,
+            "retry next cue engine=${labelOf(target)} nextId=${next.mediaId} " +
+                "armed=$armed hadSameItem=$hadSameItem previousState=$previousState " +
+                "previousMediaId=${previousId.orEmpty()} " +
+                "state=${target.playbackState} " +
+                "currentMediaId=${target.currentMediaItem?.mediaId.orEmpty()}",
+        )
+        if (armed) notifyNextCueChanged(force = true, reason = "retry_cue")
+        return armed
+    }
+
     private fun notifyNextCueChanged(force: Boolean = false, reason: String = "") {
         if (released) return
         val prepared = isNextCuePrepared()

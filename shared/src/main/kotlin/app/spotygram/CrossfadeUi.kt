@@ -159,11 +159,19 @@ fun CrossfadeMiniBadge(state: CrossfadeUiState, modifier: Modifier = Modifier) {
 }
 
 /**
- * Read-only next-track cue card (MIX-03). Hidden when the cue is unavailable; when available
- * it shows safe Deck B metadata, artwork and a text + icon status (never colour alone).
+ * Next-track cue card (MIX-03). Hidden when the cue is unavailable; when available it shows
+ * safe Deck B metadata, artwork and a text + icon status (never colour alone). When an action
+ * is wired, the whole card is a button that triggers Mix Next Now (or finishes an active mix).
  */
 @Composable
-fun NextCueCard(state: PlaybackCueState, modifier: Modifier = Modifier) {
+fun NextCueCard(
+    state: PlaybackCueState,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    mixActive: Boolean = false,
+    mixPending: Boolean = false,
+) {
     if (!state.isAvailable) return
     val ready = state.isReady
     val statusLabel = tr(if (ready) R.string.cue_ready else R.string.cue_preparing)
@@ -174,15 +182,35 @@ fun NextCueCard(state: PlaybackCueState, modifier: Modifier = Modifier) {
     val displayTitle = title.ifEmpty { tr(R.string.crossfade_unknown_track) }
     val meta = listOf(artist, album).filter { it.isNotEmpty() }.joinToString(" · ")
     val trackSummary = if (meta.isEmpty()) displayTitle else "$displayTitle · $meta"
-    val description = tr(R.string.cue_accessibility, trackSummary, statusLabel)
+    val actionLabel =
+        tr(
+            when {
+                mixActive -> R.string.mix_finish
+                mixPending -> R.string.mix_preparing
+                else -> R.string.mix_next_now
+            }
+        )
+    val description =
+        if (onClick != null)
+            tr(R.string.cue_action_accessibility, trackSummary, statusLabel, actionLabel)
+        else tr(R.string.cue_accessibility, trackSummary, statusLabel)
     val accent =
         if (ready) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
     val artwork = sanitizeCueArtwork(state.artwork)
+    val actionable =
+        if (onClick != null)
+            Modifier.clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+        else Modifier
     Row(
         modifier
             .fillMaxWidth()
             .liquidGlass(20.dp)
             .clip(RoundedCornerShape(20.dp))
+            .then(actionable)
             .semantics(mergeDescendants = true) {
                 contentDescription = description
                 stateDescription = statusLabel
