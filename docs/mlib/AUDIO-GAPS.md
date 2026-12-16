@@ -1,6 +1,6 @@
 # MLib — Áudio: estado atual e pontos por fechar
 
-**Data:** 16-12-2026 (atualizado com a 0.1.50, normalização de loudness medida P1 ao nível da faixa na 0.1.60 e timeline gapless/Mix beat sync S1/S2 na 0.2.1 em preparação); proposta de EQ personalizado registada em 10-12-2026
+**Data:** 16-12-2026 (atualizado com a 0.1.50, normalização de loudness medida P1 ao nível da faixa na 0.1.60 e timeline gapless/Mix beat sync S1/S2 na 0.2.1 publicada em 16-12-2026); proposta de EQ personalizado registada em 10-12-2026
 **Âmbito:** reprodução Android/shared, downloads/streaming, player desktop e servidor.
 **Método:** revisão estática do código + roadmap/verificação; sem dispositivo, sem saída de áudio física.
 
@@ -17,7 +17,7 @@ Faltam, por ordem de valor:
 1. **Retoma de fila/posição entre dispositivos** (CloudSync).
 2. **Fila editável completa** (tocar a seguir na UI, reordenar para baixo/drag, remover com Desfazer).
 3. **Sleep timer avançado** (fade-out, terminar faixa atual, duração personalizada, persistência).
-4. ~~**Qualidade de reprodução**~~ — equalizador, normalização (ReplayGain e, desde a 0.1.60, loudness **medida** ao nível da faixa no Android), crossfade verdadeiro e visibilidade compacta implementados (**0.1.46**, crossfade sobreposto em **0.1.47**, consolidação em **0.1.49**, ganho de entrada em **0.1.50**, loudness medida em **0.1.60**). **Gapless** passou a ter timeline de trim partilhada na 0.2.1 em preparação (MP3 LAME/Xing/CRC, Ogg Opus pre-skip, MP4 iTunSMPB com escala HE-AAC core-rate), com validação em dispositivo ainda pendente; faltam também o ganho de álbum, o limiter dinâmico, o ganho medido no desktop, a análise remota/streaming e a validação de áudio em dispositivo do crossfade verdadeiro, da sincronização de batida Mix 0.2.1 e da metadata no Android Auto/DHU.
+4. ~~**Qualidade de reprodução**~~ — equalizador, normalização (ReplayGain e, desde a 0.1.60, loudness **medida** ao nível da faixa no Android), crossfade verdadeiro e visibilidade compacta implementados (**0.1.46**, crossfade sobreposto em **0.1.47**, consolidação em **0.1.49**, ganho de entrada em **0.1.50**, loudness medida em **0.1.60**). **Gapless** passou a ter timeline de trim partilhada na 0.2.1 publicada em 16-12-2026 (MP3 LAME/Xing/CRC, Ogg Opus pre-skip, MP4 iTunSMPB com escala HE-AAC core-rate), com validação em dispositivo ainda pendente; faltam também o ganho de álbum, o limiter dinâmico, o ganho medido no desktop, a análise remota/streaming e a validação de áudio em dispositivo do crossfade verdadeiro, da sincronização de batida Mix 0.2.1 e da metadata no Android Auto/DHU.
 5. **Ecossistema**: widgets/quick settings, letras, LAN/handoff, servidor Wave 2 e packaging desktop.
 6. **Validação em dispositivo**: áudio físico, Bluetooth/headset, head-unit Android Auto, drivers desktop.
 
@@ -158,7 +158,7 @@ Faltam, por ordem de valor:
 1. **P1.A** retoma de fila/posição (maior valor multi-dispositivo).
 2. **P1.B** fila editável (UI + `move` + Desfazer).
 3. **P1.C** sleep timer avançado (pequeno, alto valor noturno).
-4. **P2.D** gapless: timeline de trim partilhada implementada na 0.2.1 em preparação (MP3 LAME/Xing/CRC, Ogg Opus pre-skip, MP4 iTunSMPB/HE-AAC core-rate), dependente de metadados do descodificador/contentor e ainda por validar em dispositivo; a 0.2.1 adiciona também análise multibanda de faixa completa e phase-lock ±2% ao Mix (limitações 4/4, 20 min, sem rampas de tempo por troço). **P2.E** crossfade verdadeiro consolidado na 0.1.49 (Android, duração como único controlo, sem fade), com ganho de entrada e handoff idempotente na 0.1.50, visibilidade compacta e durações até 60 s na 0.1.59; falta validação em dispositivo/Auto (DHU). Equalizador e ReplayGain já implementados na 0.1.46; a normalização de loudness medida track-level entrou na 0.1.60 (Android/local), faltando álbum, limiter dinâmico, desktop, remoto/streaming e validação em dispositivo.
+4. **P2.D** gapless: timeline de trim partilhada implementada na 0.2.1 publicada em 16-12-2026 (MP3 LAME/Xing/CRC, Ogg Opus pre-skip, MP4 iTunSMPB/HE-AAC core-rate), dependente de metadados do descodificador/contentor e ainda por validar em dispositivo; a 0.2.1 adiciona também análise multibanda de faixa completa e phase-lock ±2% ao Mix (limitações 4/4, 20 min, sem rampas de tempo por troço). **P2.E** crossfade verdadeiro consolidado na 0.1.49 (Android, duração como único controlo, sem fade), com ganho de entrada e handoff idempotente na 0.1.50, visibilidade compacta e durações até 60 s na 0.1.59; falta validação em dispositivo/Auto (DHU). Equalizador e ReplayGain já implementados na 0.1.46; a normalização de loudness medida track-level entrou na 0.1.60 (Android/local), faltando álbum, limiter dinâmico, desktop, remoto/streaming e validação em dispositivo.
 5. **P3** widgets, letras, LAN, servidor Wave 2, desktop packaging.
 6. **Matriz de validação** em paralelo com cada entrega.
 
