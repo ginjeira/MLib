@@ -1,0 +1,65 @@
+package app.spotygram
+
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class Wave3UiStringsTest {
+    private fun projectRoot(): File {
+        var current: File? = File("").absoluteFile
+        repeat(5) {
+            val candidate = current ?: return@repeat
+            if (File(candidate, "shared/src/main/kotlin/app/spotygram").isDirectory) return candidate
+            current = candidate.parentFile
+        }
+        error("Could not locate the project root from ${File("").absolutePath}")
+    }
+
+    private fun strings(file: File): Map<String, String> {
+        val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+        val nodes = document.getElementsByTagName("string")
+        val result = linkedMapOf<String, String>()
+        for (i in 0 until nodes.length) {
+            val element = nodes.item(i) as org.w3c.dom.Element
+            result[element.getAttribute("name")] = element.textContent
+        }
+        return result
+    }
+
+    @Test
+    fun wave3MixAndCueStringsMatchRequiredPtAndEnglishWording() {
+        val root = projectRoot()
+        val english = strings(File(root, "shared/src/main/res/values/strings.xml"))
+        val portuguese = strings(File(root, "shared/src/main/res/values-pt-rPT/strings.xml"))
+        val expectedEnglish =
+            mapOf(
+                "mix_next_now" to "Mix Next Now",
+                "mix_finish" to "Finish mix",
+                "mix_next_now_description" to
+                    "Mix the next track into the current track now",
+                "mix_finish_description" to
+                    "Finish the current mix and move to the next track now",
+                "cue_ready" to "Next ready (Cue ✓)",
+                "cue_preparing" to "Preparing next...",
+                "cue_deck_label" to "Next (Deck B)",
+                "cue_accessibility" to "Next on Deck B: %1\$s. %2\$s",
+            )
+        val expectedPortuguese =
+            mapOf(
+                "mix_next_now" to "Misturar Próxima Agora",
+                "mix_finish" to "Terminar mistura",
+                "mix_next_now_description" to
+                    "Misturar agora a faixa seguinte na faixa atual",
+                "mix_finish_description" to
+                    "Terminar a mistura atual e avançar agora para a faixa seguinte",
+                "cue_ready" to "Próxima pronta (Cue ✓)",
+                "cue_preparing" to "A preparar próxima...",
+                "cue_deck_label" to "Próxima (Deck B)",
+                "cue_accessibility" to "Próxima no Deck B: %1\$s. %2\$s",
+            )
+        expectedEnglish.forEach { (key, value) -> assertEquals(key, value, english[key]) }
+        expectedPortuguese.forEach { (key, value) -> assertEquals(key, value, portuguese[key]) }
+        assertEquals(expectedEnglish.keys, expectedPortuguese.keys)
+    }
+}

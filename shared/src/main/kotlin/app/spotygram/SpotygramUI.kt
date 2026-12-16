@@ -180,6 +180,12 @@ fun SpotygramUI(
     val playing = observePlayer(player).copy(order = mode.order, repeat = mode.repeat)
     val crossfade by app.crossfadeState.collectAsStateWithLifecycle()
     val crossfadeSeconds by app.crossfadeSeconds.collectAsStateWithLifecycle()
+    val cueState by app.cueState.collectAsStateWithLifecycle()
+    val queueRevision by app.queueRevision.collectAsStateWithLifecycle()
+    val canMixNext =
+        remember(playing, player, crossfade, crossfadeSeconds, cueState, queueRevision) {
+            app.playback?.canMixNow() == true
+        }
     val moodPlayback = app.playback
     val moodContinuation =
         if (moodPlayback != null) moodPlayback.moodContinuation.collectAsStateWithLifecycle().value
@@ -1044,6 +1050,9 @@ fun SpotygramUI(
                             crossfade = crossfade,
                             crossfadeSeconds = crossfadeSeconds,
                             onCrossfadeSettings = { sheet = "settings" },
+                            cueState = cueState,
+                            canMixNext = canMixNext,
+                            onMixNext = { app.playback?.mixNextNow() },
                             moodContinuation = moodContinuation,
                             onConfirmMoodContinuation = {
                                 app.playback?.confirmMoodContinuation()

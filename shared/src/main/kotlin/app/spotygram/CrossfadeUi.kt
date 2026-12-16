@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -15,12 +17,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
 
 private fun trackLabel(value: String): String =
     value.ifBlank { tr(R.string.crossfade_unknown_track) }
@@ -150,6 +155,112 @@ fun CrossfadeMiniBadge(state: CrossfadeUiState, modifier: Modifier = Modifier) {
             fontWeight = FontWeight.Bold,
             color = accent,
         )
+    }
+}
+
+/**
+ * Read-only next-track cue card (MIX-03). Hidden when the cue is unavailable; when available
+ * it shows safe Deck B metadata, artwork and a text + icon status (never colour alone).
+ */
+@Composable
+fun NextCueCard(state: PlaybackCueState, modifier: Modifier = Modifier) {
+    if (!state.isAvailable) return
+    val ready = state.isReady
+    val statusLabel = tr(if (ready) R.string.cue_ready else R.string.cue_preparing)
+    val deckLabel = tr(R.string.cue_deck_label)
+    val title = state.title?.trim().orEmpty()
+    val artist = state.artist?.trim().orEmpty()
+    val album = state.album?.trim().orEmpty()
+    val displayTitle = title.ifEmpty { tr(R.string.crossfade_unknown_track) }
+    val meta = listOf(artist, album).filter { it.isNotEmpty() }.joinToString(" · ")
+    val trackSummary = if (meta.isEmpty()) displayTitle else "$displayTitle · $meta"
+    val description = tr(R.string.cue_accessibility, trackSummary, statusLabel)
+    val accent =
+        if (ready) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+    val artwork = sanitizeCueArtwork(state.artwork)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .liquidGlass(20.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                stateDescription = statusLabel
+            }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            Modifier.size(44.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(accent.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.QueueMusic,
+                null,
+                Modifier.size(22.dp),
+                tint = accent,
+            )
+            if (artwork != null)
+                AsyncImage(
+                    model = artwork,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                deckLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                displayTitle,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (meta.isNotEmpty())
+                Text(
+                    meta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (ready)
+                    Icon(
+                        Icons.Rounded.CheckCircle,
+                        null,
+                        Modifier.size(14.dp),
+                        tint = accent,
+                    )
+                else
+                    CircularProgressIndicator(
+                        Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = accent,
+                    )
+                Text(
+                    statusLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color =
+                        if (ready) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 

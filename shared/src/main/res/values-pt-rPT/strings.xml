@@ -727,6 +727,14 @@
     <string name="mix_summary">Mix · %1$d s</string>
     <string name="mix_accessibility">Mix: %1$s para %2$s, %3$d por cento</string>
     <string name="mix_mini_accessibility">Mix: %1$s para %2$s. Toca para abrir o leitor.</string>
+    <string name="mix_next_now">Misturar Próxima Agora</string>
+    <string name="mix_finish">Terminar mistura</string>
+    <string name="mix_next_now_description">Misturar agora a faixa seguinte na faixa atual</string>
+    <string name="mix_finish_description">Terminar a mistura atual e avançar agora para a faixa seguinte</string>
+    <string name="cue_deck_label">Próxima (Deck B)</string>
+    <string name="cue_ready">Próxima pronta (Cue ✓)</string>
+    <string name="cue_preparing">A preparar próxima...</string>
+    <string name="cue_accessibility">Próxima no Deck B: %1$s. %2$s</string>
     <string name="radio_buffer">Buffer da rádio</string>
     <string name="radio_buffer_help">Guarda até %1$d s do direto como objetivo para rádio em direto. Não é armazenamento offline, e uma ligação bloqueada pode demorar até ao timeout de leitura HTTP (~15 s) a ser detetada.</string>
     <string name="radio_buffer_seconds">%1$d s</string>

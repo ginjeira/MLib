@@ -669,6 +669,9 @@ class PlaybackService : MediaLibraryService() {
             )
             .build()
         queue = PlaybackQueue(app, androidPlayer)
+        (player as? CrossfadePlayer)?.nextCommandHandler = {
+            queue.attemptQuickMixNext()
+        }
 
         libraryObserver = app.scope.launch {
             app.library.state.collect {
@@ -2352,6 +2355,7 @@ class PlaybackService : MediaLibraryService() {
         radioBufferObserver?.cancel()
         compositeJob?.cancel()
         radioReconnectJob?.cancel()
+        (androidPlayer.native as? CrossfadePlayer)?.nextCommandHandler = null
         session.release()
         queue.close()
         app.crossfadeState.value = CrossfadeUiState.IDLE

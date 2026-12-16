@@ -56,6 +56,10 @@ interface Player {
     fun seekToDefaultPosition()
     fun seekToPreviousMediaItem()
     fun seekToNextMediaItem()
+    /** Normal hard skip that bypasses any next-command integration policy. */
+    fun hardSkipToNext() {
+        seekToNextMediaItem()
+    }
     fun setPlaybackSpeed(speed: Float)
     fun setEqualizerCurve(curve: EqualizerCurve) {}
     fun setNormalization(enabled: Boolean, preampDb: Float) {}
@@ -86,10 +90,34 @@ interface Player {
     fun beginCrossfade(fadeMs: Long): Boolean = false
     /** Starts an overlapping Mix transition with the DJ-style gain curve, when supported. */
     fun beginMixCrossfade(fadeMs: Long): Boolean = beginCrossfade(fadeMs)
+    /**
+     * Preloads [item] on the inactive engine as the incoming track for a MIX-04 blend into a
+     * new queue. Engines without queue blending return false and callers keep the normal start.
+     */
+    fun prepareQueueBlend(item: MediaItem, gainDb: Float? = null, peak: Float? = null): Boolean =
+        false
+    /** True when the inactive engine holds [itemId] ready for a prepared queue blend. */
+    fun isQueueBlendPrepared(itemId: String): Boolean = false
+    /**
+     * Starts an immediate timed MIX overlap toward the prepared queue-blend target. On handoff
+     * the engine installs [window] at [index] (the new queue starting at track 0) atomically and
+     * notifies [Listener.onCrossfadeHandoff]. Unsupported engines return false.
+     */
+    fun beginQueueBlend(
+        window: List<MediaItem>,
+        index: Int,
+        fadeMs: Long,
+        gainDb: Float? = null,
+        peak: Float? = null,
+    ): Boolean = false
     /** Prepares a beat-matched true-mix transition on the incoming engine, when supported. */
     fun prepareTrueMix(plan: MixTransitionPlan): Boolean = false
     /** Starts a previously prepared beat-matched true-mix transition, when supported. */
     fun beginTrueMix(plan: MixTransitionPlan): Boolean = false
+    /** Immediately finishes an active overlap/mix transition without a fade. */
+    fun finishTransitionNow(): Boolean = false
+    /** True when the inactive engine holds the logical next track ready for cue. */
+    fun isNextCuePrepared(): Boolean = false
     fun cancelCrossfade() {}
     /**
      * Starts an external HTTP/HLS stream without touching the saved Track queue. Engines that

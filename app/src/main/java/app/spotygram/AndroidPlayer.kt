@@ -186,6 +186,32 @@ class AndroidPlayer(
         runCatching { crossfadePlayer?.beginMixCrossfade(fadeMs) ?: false }
             .onFailure { Log.e(TAG, "beginMixCrossfade failed", it) }
             .getOrDefault(false)
+    override fun prepareQueueBlend(item: MediaItem, gainDb: Float?, peak: Float?): Boolean =
+        runCatching { crossfadePlayer?.prepareQueueBlend(item.native(), gainDb, peak) ?: false }
+            .onFailure { Log.e(TAG, "prepareQueueBlend failed", it) }
+            .getOrDefault(false)
+    override fun isQueueBlendPrepared(itemId: String): Boolean =
+        runCatching { crossfadePlayer?.isQueueBlendPrepared(itemId) ?: false }
+            .onFailure { Log.e(TAG, "isQueueBlendPrepared failed", it) }
+            .getOrDefault(false)
+    override fun beginQueueBlend(
+        window: List<MediaItem>,
+        index: Int,
+        fadeMs: Long,
+        gainDb: Float?,
+        peak: Float?,
+    ): Boolean =
+        runCatching {
+                crossfadePlayer?.beginQueueBlend(
+                    window.map { it.native() },
+                    index,
+                    fadeMs,
+                    gainDb,
+                    peak,
+                ) ?: false
+            }
+            .onFailure { Log.e(TAG, "beginQueueBlend failed", it) }
+            .getOrDefault(false)
     override fun prepareTrueMix(plan: MixTransitionPlan): Boolean =
         runCatching { crossfadePlayer?.prepareTrueMix(plan) ?: false }
             .onFailure { Log.e(TAG, "prepareTrueMix failed", it) }
@@ -194,6 +220,28 @@ class AndroidPlayer(
         runCatching { crossfadePlayer?.beginTrueMix(plan) ?: false }
             .onFailure { Log.e(TAG, "beginTrueMix failed", it) }
             .getOrDefault(false)
+    override fun finishTransitionNow(): Boolean =
+        runCatching { crossfadePlayer?.finishTransitionNow() ?: false }
+            .onFailure { Log.e(TAG, "finishTransitionNow failed", it) }
+            .getOrDefault(false)
+    override fun isNextCuePrepared(): Boolean =
+        crossfadePlayer?.isNextCuePrepared() ?: false
+    override fun hardSkipToNext() {
+        val composite = crossfadePlayer
+        if (composite != null) {
+            val failed =
+                runCatching { composite.hardSkipToNext() }
+                    .onFailure { Log.e(TAG, "hardSkipToNext failed", it) }
+                    .isFailure
+            if (!failed) return
+            // Fallback must not call seekToNextMediaItem(), which would re-enter the
+            // composite nextCommandHandler quick-mix policy.
+            runCatching { composite.seekToNextMediaItemBypassingNextCommand() }
+                .onFailure { Log.e(TAG, "hardSkipToNext fallback failed", it) }
+            return
+        }
+        seekToNextMediaItem()
+    }
     override fun cancelCrossfade() {
         crossfadePlayer?.cancelCrossfade()
     }

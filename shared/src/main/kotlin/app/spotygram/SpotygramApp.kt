@@ -288,6 +288,8 @@ class SpotygramApp(val platform: Platform) {
      * existing ramp steps; Phase 2 notification/Auto metadata reads the same state.
      */
     val crossfadeState = MutableStateFlow(CrossfadeUiState.IDLE)
+    /** Read-only next-track cue state (MIX-03 / D-063); updated by [PlaybackQueue]. */
+    val cueState = MutableStateFlow(PlaybackCueState())
 
     private val scanning = Mutex()
     private val updating = Mutex()
@@ -442,6 +444,7 @@ class SpotygramApp(val platform: Platform) {
                 prefs.getInt("radio_buffer_seconds", DEFAULT_RADIO_BUFFER_SECONDS)
             )
         crossfadeState.value = CrossfadeUiState.IDLE
+        cueState.value = PlaybackCueState()
         libraryLoadedState.value = false
         libraryReady = scope.async {
             try {

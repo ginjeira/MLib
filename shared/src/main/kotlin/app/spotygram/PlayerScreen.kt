@@ -47,6 +47,9 @@ fun PlayerScreen(
     crossfade: CrossfadeUiState = CrossfadeUiState.IDLE,
     crossfadeSeconds: Int = 0,
     onCrossfadeSettings: (() -> Unit)? = null,
+    cueState: PlaybackCueState = PlaybackCueState(),
+    canMixNext: Boolean = false,
+    onMixNext: () -> Unit = {},
     moodContinuation: MoodContinuationState = MoodContinuationState(),
     onConfirmMoodContinuation: () -> Unit = {},
     onDismissMoodPrompt: () -> Unit = {},
@@ -80,6 +83,10 @@ fun PlayerScreen(
             )
             Spacer(Modifier.height(6.dp))
         }
+        if (cueState.isAvailable) {
+            Spacer(Modifier.height(10.dp))
+            NextCueCard(cueState)
+        }
         PlayerTransport(
             track,
             state,
@@ -89,6 +96,9 @@ fun PlayerScreen(
             onSpeed,
             onOrder,
             onRepeat,
+            canMixNext = canMixNext,
+            mixActive = crossfade.visible && crossfade.kind == CrossfadeTransitionKind.MIX,
+            onMixNext = onMixNext,
         )
     }
     val latestControls by rememberUpdatedState(controls)
@@ -256,6 +266,9 @@ private fun PlayerTransport(
     onSpeed: (IntRect) -> Unit,
     onOrder: (PlaybackOrder) -> Unit,
     onRepeat: (Int) -> Unit,
+    canMixNext: Boolean,
+    mixActive: Boolean,
+    onMixNext: () -> Unit,
 ) {
     var speedCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     Column(Modifier.fillMaxWidth()) {
@@ -324,6 +337,31 @@ private fun PlayerTransport(
                             MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+        if (mixActive || canMixNext) {
+            val mixLabel = tr(if (mixActive) R.string.mix_finish else R.string.mix_next_now)
+            val mixDescription =
+                tr(
+                    if (mixActive) R.string.mix_finish_description
+                    else R.string.mix_next_now_description
+                )
+            Spacer(Modifier.height(8.dp))
+            GlassButton(
+                onClick = onMixNext,
+                modifier =
+                    Modifier.fillMaxWidth().semantics {
+                        contentDescription = mixDescription
+                    },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Icon(
+                    if (mixActive) Icons.Rounded.SkipNext else Icons.Rounded.SwapVert,
+                    null,
+                    Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(mixLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -481,6 +519,7 @@ fun QueueSheet(
 ) {
     val revision by app.queueRevision.collectAsStateWithLifecycle()
     val crossfade by app.crossfadeState.collectAsStateWithLifecycle()
+    val cue by app.cueState.collectAsStateWithLifecycle()
     val queue =
         remember(revision) {
             app.playback?.snapshot() ?: QueueSnapshot(emptyList(), emptyList(), -1)
@@ -511,6 +550,7 @@ fun QueueSheet(
                 )
             }
         if (!external) {
+            NextCueCard(cue, Modifier.padding(bottom = 8.dp))
             if (moodContinuation.promptVisible) {
                 MoodPromptCard(
                     moodContinuation,

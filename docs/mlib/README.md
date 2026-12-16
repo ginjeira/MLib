@@ -32,6 +32,10 @@ This directory contains the product specification, architecture, source-project 
 | [Independent identity](INDEPENDENT-IDENTITY.md) | Separate installation, storage, signing and release identity |
 | [Persistence and sync](PERSISTENCE-AND-SYNC.md) | Local schema, CloudSync protocol and recovery-key model |
 | [MCat Player port status](MCAT-PLAYER-PORT-STATUS.md) | Current parity matrix, remaining port work and release impact |
+| [Web programme waves](WEB-WAVES.md) | MLib Web reference/tracking document: programme decisions, wave states, boundaries and parity governance |
+| [Web wave 1 audit](web/wave-1-audit.md) | Static evaluation of MCat-Player capabilities vs MLib, classifications and questions for Wave 2 |
+| [Web wave 2 spec](web/wave-2-spec.md) | Proposed Wave 2 specifications/decisions for manual mix, next quick mix, cue state, mix-queue blend and Web scope |
+| [Web wave 3 impl](web/wave-3-impl.md) | Wave 3 kickoff/implementation record: Kotlin shared and Android wiring for MIX-01..04 |
 | [Product and UX proposal](PRODUCT-UX-PROPOSAL.md) | What to keep/change/reject, new features and Spotify-inspired UI direction |
 | [Playlist tree plan](PLAYLIST-TREE-PLAN.md) | Proposed nested playlist folders, recursive playback and Android Auto semantics |
 | [Metadata bulk update](METADATA-BULK-UPDATE.md) | Metadata provenance, locks, M1 local fill and M2 online lookup |

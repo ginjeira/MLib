@@ -65,6 +65,11 @@ class CrossfadePlayer(
     private var userPlaybackParameters: PlaybackParameters = PlaybackParameters.DEFAULT
     private var preparedMixPlan: MixTransitionPlan? = null
     private var activeMixPlan: MixTransitionPlan? = null
+    private var blendPreparedItem: MediaItem? = null
+    private var queueBlendActive = false
+    private var queueBlendWindow: List<MediaItem>? = null
+    private var queueBlendIndex = 0
+    private var queueBlendIncomingItem: MediaItem? = null
     private val phaseLock = MixPhaseLock()
     private var phaseLockLastAppliedSpeed: Float? = null
     private var phaseLockLastLogMs = 0L
@@ -78,9 +83,15 @@ class CrossfadePlayer(
     private var phaseLockLastReason = "idle"
     private var released = false
     private var exitingExternal = false
+    private var handoffInProgress = false
+    /** Set as soon as the handoff commits the logical window/index switch. */
+    private var handoffCommitted = false
     private var handoffListener: ((MediaItem?) -> Unit)? = null
     private var externalItemListener: ((MediaItem) -> Unit)? = null
     private var uiStateListener: ((CrossfadeUiState) -> Unit)? = null
+    /** Intercepts the music Next command; return true when the command was handled. */
+    var nextCommandHandler: (() -> Boolean)? = null
+    private var bypassNextCommandHandler = false
     private val engineAPlayWhenReadyListener = enginePlayWhenReadyListener(engineA)
     private val engineBPlayWhenReadyListener = enginePlayWhenReadyListener(engineB)
 
@@ -123,6 +134,87 @@ class CrossfadePlayer(
 
     /** True while an external (HTTP/HLS) stream owns the active engine. */
     fun isExternalMode(): Boolean = externalMode
+
+    /** True when the inactive engine holds the logical next item in a prepared state. */
+    fun isNextCuePrepared(): Boolean {
+        if (released || externalMode) return false
+        if (logicalRepeatMode == Player.REPEAT_MODE_ONE) return false
+        val next = logicalItems.getOrNull(currentIndex + 1) ?: return false
+        val incoming = other(active)
+        if (incoming.currentMediaItem?.mediaId != next.mediaId) return false
+        return incoming.playbackState == Player.STATE_READY
+    }
+
+    /**
+     * Ends an active overlap/mix immediately on the incoming engine without applying a fade.
+     * Handoff ordering, target gain transfer and phase-lock restoration follow [finishHandoff].
+     */
+    fun finishTransitionNow(): Boolean {
+        if (released || externalMode || handoffInProgress) return false
+        val phase = machine.phase
+        if (phase != CrossfadePhase.CROSSFADING && phase != CrossfadePhase.HANDOFF) return false
+        val outgoing = outgoingEngine ?: return false
+        val incoming = incomingEngine ?: return false
+        if (outgoing === incoming || incoming.currentMediaItem == null) return false
+        if (phase == CrossfadePhase.CROSSFADING) {
+            val tick = machine.tick(machine.startedAtMs + machine.fadeMs.coerceAtLeast(1L))
+            if (tick.phase != CrossfadePhase.HANDOFF) return false
+        }
+        handler.removeCallbacks(ticker)
+        handler.removeCallbacks(phaseLockTicker)
+        val indexBefore = currentIndex
+        handoffCommitted = false
+        return try {
+            currentGains = CrossfadeGains(0f, 1f)
+            applyVolumes()
+            publishUiState(CrossfadePhase.HANDOFF, 1f, machine.fadeMs)
+            finishHandoff()
+            handoffCommitted = false
+            true
+        } catch (t: Exception) {
+            if (handoffCommitted || currentIndex != indexBefore) {
+                // The handoff already committed the logical item/window switch before a later
+                // step failed. A queue blend resets the new queue to index 0, so an index
+                // comparison alone cannot detect it; finalize the switch instead of returning
+                // false so callers do not hard-skip again onto a second track.
+                Log.e(TAG, "finishTransitionNow failed after handoff advanced; finalizing", t)
+                runCatching {
+                    outgoingEngine = null
+                    incomingEngine = null
+                    currentGains = CrossfadeGains.IDLE
+                    preparedMixPlan = null
+                    activeMixPlan = null
+                    blendPreparedItem = null
+                    queueBlendActive = false
+                    queueBlendWindow = null
+                    queueBlendIndex = 0
+                    queueBlendIncomingItem = null
+                    resetPhaseLockTracking()
+                    machine.completeHandoff()
+                    normalAdvanceArmed = false
+                    active = incoming
+                    currentTargetGainDb = nextTargetGainDb
+                    currentTargetPeak = nextTargetPeak
+                    nextTargetGainDb = null
+                    nextTargetPeak = null
+                    applyEngineRepeat()
+                    setPlayer(incoming)
+                    active.playWhenReady = logicalPlayWhenReady
+                    applyVolumes()
+                    transitionKind = CrossfadeTransitionKind.CROSSFADE
+                    publishUiState(CrossfadePhase.IDLE)
+                    invalidateState()
+                }
+                handoffCommitted = false
+                true
+            } else {
+                Log.e(TAG, "finishTransitionNow failed; cancelling transition", t)
+                handoffCommitted = false
+                runCatching { cancelCrossfade() }
+                false
+            }
+        }
+    }
 
     /**
      * Swaps the current external stream URI in place while keeping the logical queue, index,
@@ -530,12 +622,210 @@ class CrossfadePlayer(
             kind = CrossfadeTransitionKind.MIX,
         )
 
+    /**
+     * Preloads [item] on the inactive engine for a manual blend into a new queue (MIX-04).
+     * The outgoing engine keeps playing until [beginQueueBlend] hands off to the new window.
+     */
+    fun prepareQueueBlend(
+        item: MediaItem,
+        gainDb: Float? = null,
+        peak: Float? = null,
+    ): Boolean {
+        if (released || externalMode) return false
+        if (isExternalMediaItem(item)) return false
+        if (activeMixPlan != null || preparedMixPlan != null || queueBlendActive) return false
+        if (machine.phase == CrossfadePhase.CROSSFADING || machine.phase == CrossfadePhase.HANDOFF) {
+            return false
+        }
+        val outgoing = active
+        val incoming = other(outgoing)
+        if (incoming === outgoing) return false
+        return try {
+            blendPreparedItem = null
+            queueBlendWindow = null
+            queueBlendIndex = 0
+            queueBlendIncomingItem = null
+            clearNextTarget("queue blend")
+            incoming.pause()
+            incoming.playWhenReady = false
+            incoming.setMediaItems(listOf(item), 0, 0)
+            incoming.prepare()
+            if (gainDb != null || peak != null) {
+                nextTargetGainDb = gainDb
+                nextTargetPeak = peak
+                if (peak != null) effectsOf(incoming).setTrackReplayGain(gainDb, peak)
+                else effectsOf(incoming).setTrackGain(gainDb)
+            }
+            applyVolumes()
+            blendPreparedItem = item
+            Log.d(
+                TAG,
+                "prepare queue blend outgoing=${labelOf(outgoing)} incoming=${labelOf(incoming)} " +
+                    "item=${item.mediaId} gain=$gainDb peak=$peak",
+            )
+            true
+        } catch (t: Exception) {
+            Log.e(TAG, "prepare queue blend failed; restoring incoming", t)
+            abortQueueBlendPrepared(rewind = true, clearItems = true, force = true)
+            false
+        }
+    }
+
+    /** True when the inactive engine has [itemId] ready as the queue-blend target. */
+    fun isQueueBlendPrepared(itemId: String): Boolean {
+        if (released || externalMode) return false
+        val prepared = blendPreparedItem ?: return false
+        if (prepared.mediaId != itemId) return false
+        val incoming = other(active)
+        if (incoming.currentMediaItem?.mediaId != itemId) return false
+        return incoming.playbackState == Player.STATE_READY
+    }
+
+    /**
+     * Starts an immediate timed MIX overlap toward the prepared queue-blend target. The
+     * outgoing engine stays active/logical until the handoff, when [window] replaces the
+     * logical timeline at [index] (new queue index 0) atomically.
+     */
+    fun beginQueueBlend(
+        window: List<MediaItem>,
+        index: Int,
+        fadeMs: Long,
+        gainDb: Float? = null,
+        peak: Float? = null,
+    ): Boolean {
+        if (released || externalMode) return false
+        val prepared = blendPreparedItem ?: return false
+        if (index !in window.indices) {
+            abortQueueBlendPrepared(rewind = true)
+            return false
+        }
+        val incomingItem = window[index]
+        if (incomingItem.mediaId != prepared.mediaId) {
+            abortQueueBlendPrepared(rewind = true)
+            return false
+        }
+        if (activeMixPlan != null || preparedMixPlan != null) return false
+        if (machine.phase == CrossfadePhase.CROSSFADING) {
+            if (!crossfadeMachineOverdue(nowMs(), machine.startedAtMs, machine.fadeMs)) {
+                Log.d(TAG, "begin queue blend rejected: overlap already running")
+                return false
+            }
+            runCatching { cancelCrossfade() }
+            return false
+        }
+        if (machine.phase == CrossfadePhase.HANDOFF) return false
+        val outgoing = active
+        val incoming = other(outgoing)
+        if (incoming === outgoing) return false
+        val ready =
+            incoming.playbackState == Player.STATE_READY &&
+                incoming.currentMediaItem?.mediaId == incomingItem.mediaId
+        val fade =
+            trueCrossfadeFadeMs(
+                outgoing.duration,
+                outgoing.currentPosition,
+                fadeMs,
+                outgoing.playbackParameters.speed,
+            )
+        if (
+            logicalRepeatMode == Player.REPEAT_MODE_ONE ||
+                !ready ||
+                fade <= 0L
+        ) {
+            Log.d(
+                TAG,
+                "reject queue blend ready=$ready fadeMs=$fade repeat=$logicalRepeatMode " +
+                    "fallback=normal_start",
+            )
+            abortQueueBlendPrepared(rewind = true)
+            machine.reset()
+            transitionKind = CrossfadeTransitionKind.CROSSFADE
+            return false
+        }
+        if (!machine.begin(nowMs(), fade, logicalRepeatMode, true, ready, curve = CrossfadeCurve.MIX)) {
+            Log.d(
+                TAG,
+                "reject queue blend reason=machine_begin phase=${machine.phase} fadeMs=$fade",
+            )
+            abortQueueBlendPrepared(rewind = true)
+            transitionKind = CrossfadeTransitionKind.CROSSFADE
+            return false
+        }
+        return try {
+            disarmNormalAdvance()
+            outgoingEngine = outgoing
+            incomingEngine = incoming
+            if (gainDb != null || peak != null) {
+                nextTargetGainDb = gainDb
+                nextTargetPeak = peak
+                if (peak != null) effectsOf(incoming).setTrackReplayGain(gainDb, peak)
+                else if (gainDb != null) effectsOf(incoming).setTrackGain(gainDb)
+            }
+            currentGains = CrossfadeGains(1f, 0f)
+            lastTickLogProgress = 0
+            transitionKind = CrossfadeTransitionKind.MIX
+            applyVolumes()
+            incoming.playWhenReady = true
+            incoming.play()
+            blendPreparedItem = null
+            queueBlendActive = true
+            queueBlendWindow = window
+            queueBlendIndex = index
+            queueBlendIncomingItem = incomingItem
+            Log.d(
+                TAG,
+                "begin queue blend active=${labelOf(outgoing)} incoming=${labelOf(incoming)} " +
+                    "outgoing=${logicalItems.getOrNull(currentIndex)?.mediaId} " +
+                    "incomingId=${incomingItem.mediaId} fadeMs=$fade " +
+                    "targetGain=$nextTargetGainDb targetPeak=$nextTargetPeak " +
+                    "userVolume=$userVolume gains=$currentGains ${engineVolumes()} " +
+                    "${engineSessions()}",
+            )
+            beginMetadata(fadeMs = fade, mode = CrossfadeMetadataMode.MIX)
+            publishUiState(CrossfadePhase.CROSSFADING, 0f, fade)
+            handler.postDelayed(ticker, CROSSFADE_STEP_MS)
+            true
+        } catch (t: Exception) {
+            Log.e(TAG, "begin queue blend failed; resetting", t)
+            runCatching { cancelCrossfade() }
+            false
+        }
+    }
+
+    private fun abortQueueBlendPrepared(
+        rewind: Boolean,
+        clearItems: Boolean = false,
+        force: Boolean = false,
+    ) {
+        val hadPrepared = blendPreparedItem != null
+        blendPreparedItem = null
+        queueBlendWindow = null
+        queueBlendIndex = 0
+        queueBlendIncomingItem = null
+        queueBlendActive = false
+        if ((!hadPrepared && !force) || released || externalMode) return
+        val incoming = other(active)
+        if (incoming === active) return
+        nextTargetGainDb = null
+        nextTargetPeak = null
+        runCatching { incoming.pause() }
+        runCatching { incoming.playWhenReady = false }
+        if (rewind) runCatching { incoming.seekTo(0) }
+        if (clearItems) runCatching { incoming.clearMediaItems() }
+        runCatching { effectsOf(incoming).setTrackGain(null) }
+        applyVolumes()
+    }
+
     private fun beginOverlap(
         fadeMs: Long,
         curve: CrossfadeCurve,
         kind: CrossfadeTransitionKind,
     ): Boolean {
         if (released || externalMode) return false
+        if (queueBlendActive || blendPreparedItem != null) {
+            Log.d(TAG, "begin rejected: queue blend active or prepared")
+            return false
+        }
         if (preparedMixPlan != null) {
             if (kind == CrossfadeTransitionKind.MIX) {
                 Log.d(TAG, "beginMixCrossfade clearing prepared true mix for unplanned mix fallback")
@@ -638,8 +928,12 @@ class CrossfadePlayer(
         val hadMetadata = metadataMode != CrossfadeMetadataMode.NONE
         val hadPreparedMix = preparedMixPlan != null
         val hadMix = hadPreparedMix || activeMixPlan != null
+        val hadQueueBlend =
+            queueBlendActive || blendPreparedItem != null || queueBlendWindow != null
+        val blendIncoming = queueBlendIncomingItem ?: blendPreparedItem
         val summary = if (activeMixPlan != null) mixDiagnosticsSummary("cancel") else ""
-        val mixIncoming = incoming ?: if (hadPreparedMix) other(active) else null
+        val mixIncoming =
+            incoming ?: if (hadPreparedMix || hadQueueBlend) other(active) else null
         machine.cancel()
         outgoingEngine = null
         incomingEngine = null
@@ -647,23 +941,37 @@ class CrossfadePlayer(
         lastTickLogProgress = -1
         preparedMixPlan = null
         activeMixPlan = null
+        blendPreparedItem = null
+        queueBlendActive = false
+        queueBlendWindow = null
+        queueBlendIndex = 0
+        queueBlendIncomingItem = null
+        if (hadQueueBlend) {
+            nextTargetGainDb = null
+            nextTargetPeak = null
+        }
         resetPhaseLockTracking()
         if (hadMix && mixIncoming != null && mixIncoming !== active) {
             restoreMixPlaybackParameters(mixIncoming)
         }
-        if ((wasFading || hadPreparedMix) && mixIncoming != null && mixIncoming !== active) {
+        if (
+            (wasFading || hadPreparedMix || hadQueueBlend) &&
+                mixIncoming != null &&
+                mixIncoming !== active
+        ) {
             runCatching {
                 mixIncoming.pause()
                 mixIncoming.playWhenReady = false
                 mixIncoming.seekTo(0)
             }
         }
-        if (wasFading || hadMetadata || hadMix) {
+        if (wasFading || hadMetadata || hadMix || hadQueueBlend) {
             Log.d(
                 TAG,
                 "cancel phase=$phaseBefore incoming=${mixIncoming?.let(::labelOf)} " +
                     "metadata=$metadataMode trueMix=$hadMix " +
-                    "preparedMix=$hadPreparedMix $summary ${engineVolumes()}"
+                    "preparedMix=$hadPreparedMix queueBlend=$hadQueueBlend " +
+                    "blendIncoming=${blendIncoming?.mediaId} $summary ${engineVolumes()}"
             )
         }
         clearMetadata(invalidate = false)
@@ -671,9 +979,11 @@ class CrossfadePlayer(
         applyVolumes()
         publishUiState(CrossfadePhase.IDLE)
         // Keep normal playback safe after cancelling (seek, pause, edits): the active engine
-        // must still be able to auto-advance to the next item without any fade. External live
-        // queues must never be appended or preloaded by the crossfade path.
-        if (!externalMode) logicalItems.getOrNull(currentIndex + 1)?.let(::armNormalAdvance)
+        // must still be able to auto-advance to the next item without any fade. A cancelled
+        // queue blend is replaced by the queue's new window, so the old next must not be armed.
+        if (!externalMode && !hadQueueBlend) {
+            logicalItems.getOrNull(currentIndex + 1)?.let(::armNormalAdvance)
+        }
         invalidateState()
     }
 
@@ -925,6 +1235,11 @@ class CrossfadePlayer(
             handler.removeCallbacks(phaseLockTicker)
             resetPhaseLockTracking()
             clearMixStateAndRestoreParameters(rewindPreparedIncoming = true)
+            blendPreparedItem = null
+            queueBlendActive = false
+            queueBlendWindow = null
+            queueBlendIndex = 0
+            queueBlendIncomingItem = null
             machine.reset()
             normalAdvanceArmed = false
             outgoingEngine = null
@@ -991,6 +1306,73 @@ class CrossfadePlayer(
             return Futures.immediateVoidFuture()
         }
         if (logicalItems.isEmpty()) return Futures.immediateVoidFuture()
+        if (!bypassNextCommandHandler && isMusicNextCommand(seekCommand, mediaItemIndex)) {
+            val handler = nextCommandHandler
+            if (handler != null && handler()) return Futures.immediateVoidFuture()
+        }
+        return performMusicSeek(mediaItemIndex, positionMs)
+    }
+
+    /**
+     * Normal hard skip that bypasses [nextCommandHandler] so queue-initiated fallbacks cannot
+     * re-enter the next-command quick-mix policy.
+     */
+    fun hardSkipToNext() {
+        if (released) return
+        if (externalMode) {
+            if (currentIndex + 1 in logicalItems.indices) {
+                handleSeek(
+                    currentIndex + 1,
+                    C.TIME_UNSET,
+                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                )
+            }
+            return
+        }
+        if (logicalItems.isEmpty()) return
+        val target = currentIndex + 1
+        if (target !in logicalItems.indices) return
+        performMusicSeek(target, C.TIME_UNSET)
+    }
+
+    /**
+     * Non-intercepting fallback for [AndroidPlayer.hardSkipToNext] when [hardSkipToNext]
+     * itself throws. It routes the normal Next seek command while bypassing
+     * [nextCommandHandler], so a fallback can never re-enter the quick-mix policy.
+     */
+    fun seekToNextMediaItemBypassingNextCommand(): Boolean {
+        if (released) return false
+        val target = currentIndex + 1
+        if (target !in logicalItems.indices) return false
+        bypassNextCommandHandler = true
+        return try {
+            handleSeek(target, C.TIME_UNSET, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            true
+        } catch (t: Exception) {
+            Log.e(TAG, "fallback next seek failed", t)
+            false
+        } finally {
+            bypassNextCommandHandler = false
+        }
+    }
+
+    private fun isMusicNextCommand(seekCommand: Int, mediaItemIndex: Int): Boolean {
+        if (released || externalMode) return false
+        if (logicalRepeatMode == Player.REPEAT_MODE_ONE) return false
+        if (
+            seekCommand != Player.COMMAND_SEEK_TO_NEXT &&
+                seekCommand != Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
+        ) {
+            return false
+        }
+        if (logicalItems.getOrNull(currentIndex + 1) == null) return false
+        return mediaItemIndex == currentIndex + 1
+    }
+
+    private fun performMusicSeek(
+        mediaItemIndex: Int,
+        positionMs: Long,
+    ): ListenableFuture<*> {
         cancelCrossfade()
         val target =
             if (mediaItemIndex in logicalItems.indices) mediaItemIndex else currentIndex
@@ -1095,10 +1477,16 @@ class CrossfadePlayer(
     override fun handleRelease(): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
         released = true
+        nextCommandHandler = null
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(phaseLockTicker)
         resetPhaseLockTracking()
         clearMixStateAndRestoreParameters(rewindPreparedIncoming = true)
+        blendPreparedItem = null
+        queueBlendActive = false
+        queueBlendWindow = null
+        queueBlendIndex = 0
+        queueBlendIncomingItem = null
         machine.reset()
         transitionKind = CrossfadeTransitionKind.CROSSFADE
         outgoingEngine = null
@@ -1164,6 +1552,16 @@ class CrossfadePlayer(
     }
 
     private fun finishHandoff() {
+        if (handoffInProgress) return
+        handoffInProgress = true
+        try {
+            finishHandoffInternal()
+        } finally {
+            handoffInProgress = false
+        }
+    }
+
+    private fun finishHandoffInternal() {
         handler.removeCallbacks(phaseLockTicker)
         val outgoing = outgoingEngine ?: active
         val incoming = incomingEngine ?: other(active)
@@ -1188,12 +1586,25 @@ class CrossfadePlayer(
                 "${engineVolumes()} ${engineSessions()}"
         )
         clearMetadata(invalidate = false)
-        currentIndex = (currentIndex + 1).coerceAtMost(logicalItems.lastIndex)
+        val queueBlend = queueBlendActive
+        val window = queueBlendWindow
+        if (queueBlend && window != null && window.isNotEmpty()) {
+            logicalItems = window
+            currentIndex = queueBlendIndex.coerceIn(0, logicalItems.lastIndex)
+            queueBlendActive = false
+            queueBlendWindow = null
+            queueBlendIndex = 0
+            queueBlendIncomingItem = null
+        } else {
+            currentIndex = (currentIndex + 1).coerceAtMost(logicalItems.lastIndex)
+        }
+        handoffCommitted = true
         pendingDiscontinuity =
             Player.DISCONTINUITY_REASON_AUTO_TRANSITION to incoming.currentPosition
         // Notify the queue before setPlayer() can emit the media-item transition, so the
         // queue suppresses its fade-in for this handoff.
-        handoffListener?.invoke(logicalItems.getOrNull(currentIndex))
+        runCatching { handoffListener?.invoke(logicalItems.getOrNull(currentIndex)) }
+            .onFailure { Log.w(TAG, "handoff listener failed", it) }
         if (activeMixPlan != null || preparedMixPlan != null) {
             // Restore the user speed before the incoming engine becomes active so the matched
             // tempo ratio never leaks into exposed playback parameters or persisted speed.
@@ -1215,14 +1626,18 @@ class CrossfadePlayer(
         nextTargetGainDb = null
         nextTargetPeak = null
         applyEngineRepeat()
-        setPlayer(incoming)
-        active.playWhenReady = logicalPlayWhenReady
+        runCatching { setPlayer(incoming) }
+            .onFailure { Log.w(TAG, "handoff setPlayer failed", it) }
+        runCatching { active.playWhenReady = logicalPlayWhenReady }
+            .onFailure { Log.w(TAG, "handoff playWhenReady failed", it) }
         applyVolumes()
         runCatching { preloadNext() }
             .onFailure { Log.w(TAG, "handoff preload failed", it) }
         transitionKind = CrossfadeTransitionKind.CROSSFADE
-        publishUiState(CrossfadePhase.IDLE)
-        invalidateState()
+        runCatching { publishUiState(CrossfadePhase.IDLE) }
+            .onFailure { Log.w(TAG, "handoff ui publish failed", it) }
+        runCatching { invalidateState() }
+            .onFailure { Log.w(TAG, "handoff state invalidation failed", it) }
     }
 
     /** Publishes the current ramp to the shared in-process UI state at the existing tick. */
@@ -1233,7 +1648,7 @@ class CrossfadePlayer(
     ) {
         val listener = uiStateListener ?: return
         val outgoing = logicalItems.getOrNull(currentIndex)
-        val incoming = logicalItems.getOrNull(currentIndex + 1)
+        val incoming = transitionIncomingItem()
         val active =
             phase == CrossfadePhase.PREROLL ||
                 phase == CrossfadePhase.CROSSFADING ||
@@ -1259,6 +1674,10 @@ class CrossfadePlayer(
             )
         )
     }
+
+    private fun transitionIncomingItem(): MediaItem? =
+        if (queueBlendActive) queueBlendIncomingItem
+        else logicalItems.getOrNull(currentIndex + 1)
 
     private fun titleOf(item: MediaItem?): String =
         item?.mediaMetadata?.title?.toString().orEmpty()
@@ -1320,7 +1739,14 @@ class CrossfadePlayer(
             target.prepare()
             target.playWhenReady = logicalPlayWhenReady
         }
-        if (target !== active) transferFocus(target)
+        if (target !== active) {
+            val previousEngine = active
+            transferFocus(target)
+            runCatching {
+                previousEngine.pause()
+                previousEngine.playWhenReady = false
+            }
+        }
         active = target
         setPlayer(target)
         applyEngineRepeat()
@@ -1363,6 +1789,7 @@ class CrossfadePlayer(
 
     private fun preloadNext() {
         if (released || externalMode) return
+        if (queueBlendActive || blendPreparedItem != null) return
         val next = logicalItems.getOrNull(currentIndex + 1)
         val target = other(active)
         val already =
@@ -1599,7 +2026,7 @@ class CrossfadePlayer(
         mode: CrossfadeMetadataMode = crossfadeMetadataMode(active = true),
     ) {
         val outgoing = logicalItems.getOrNull(currentIndex) ?: return
-        val incoming = logicalItems.getOrNull(currentIndex + 1) ?: return
+        val incoming = transitionIncomingItem() ?: return
         val outgoingTitle = titleOf(outgoing).ifBlank { outgoing.mediaId }
         val incomingTitle = titleOf(incoming).ifBlank { incoming.mediaId }
         metadataMode = mode

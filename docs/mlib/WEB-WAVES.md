@@ -1,0 +1,142 @@
+# MLib Web — waves de execução
+
+**Data de abertura:** 16-12-2026  
+**Estado actual:** Wave 3 em curso  
+**Baseline MLib:** branch `main`, commit `c4dc42884cddc72cf0c47cf4d83f00c99a817efd` (16-12-2026 01:21:29Z, 1 commit depois da tag `v0.2.1`; versão `0.2.1`; working tree limpo)  
+**Baseline MCat-Player:** branch `main`, commit `3dab57b397fa08abbd587c087cc53f61a1db41ef` (16-12-2026 00:16:48Z; repositório privado auditado com acesso autenticado)  
+**Wave 1:** [web/wave-1-audit.md](web/wave-1-audit.md) — fechada em 16-12-2026  
+**Wave 2:** [web/wave-2-spec.md](web/wave-2-spec.md) — fechada em 16-12-2026 por validação do owner  
+**Wave 3:** [web/wave-3-impl.md](web/wave-3-impl.md) — implementação em curso
+
+## Objectivo do programa
+
+Criar o **MLib Web** como alvo de primeira classe do MLib, com uma experiência de utilizador e gráficos inspirados no MCat-Player, mas assente no domínio Kotlin e na API do MLib. O programa deve:
+
+1. avaliar o que no MCat-Player é inovador, diferenciador ou melhor do que o MLib;
+2. decidir o que vale a pena melhorar ou implementar no MLib;
+3. consolidar essas melhorias no núcleo MLib, sem duplicar regras em TypeScript;
+4. planear e construir o MLib Web como aplicação React/Vite/PWA, excluindo explicitamente Android Auto e CarPlay nativos;
+5. governar a evolução futura por paridade de domínio e contrato, não por duplicação manual de código.
+
+O MCat-Player é um **doador/referência congelado após o port**. Não é um segundo produto Web vivo nem uma dependência de build ou de runtime do MLib. O MLib continua a ser o único produto e o único repositório activo.
+
+## Decisões de referência aceites
+
+Estão registadas em [DECISIONS.md](DECISIONS.md), em especial D-057 a D-065; D-013 e D-015 permanecem referenciadas/em aberto quanto aos detalhes que ainda não estão decididos.
+
+| Tema | Decisão aceite |
+| --- | --- |
+| Produto e repositório | Um produto, um repositório. `web/` vive dentro do repositório MLib, **fora do Gradle** (`settings.gradle.kts` continua a incluir apenas `:desktop`, `:server` e `:app`). Tem toolchain Node próprio e não é um módulo Kotlin/Gradle. |
+| MCat-Player | Doador/referência funcional e visual. Fica **congelado após o port**; não é dependência de runtime, build, API ou dados. Alterações futuras são feitas no MLib e propagadas por governação de paridade, não replicadas manualmente no MCat-Player. |
+| Fronteira de build/runtime | `app/`, `desktop/` e `shared/` nunca dependem de `web/` ou de `server/`. O Android continua **local-first** e funcional sem servidor. O servidor é um serviço opcional para o Web e perfis centralizados, não um requisito do Android. |
+| Fonte única de verdade | Domínio e regras vivem uma única vez em Kotlin (`shared/` e `server/`) e são expostos por API. É proibida a duplicação de lógica de domínio em TypeScript. Testes golden/contrato validam o domínio Kotlin e o contrato consumido pelo Web. |
+| Fronteira de segurança | O browser nunca vê a sessão Telegram, `apiId`, `apiHash` ou token de stream. A sessão MLib usa cookie seguro gerido pelo servidor; o TDLib e as credenciais Telegram ficam exclusivamente no servidor; não se usa `?session=` nem sessões em `localStorage`. |
+| Android Auto / CarPlay | O Web **exclui integração nativa Android Auto/CarPlay**, que exige apps Android/iOS nativos. O Android nativo continua obrigatório para Android Auto. No Web são permitidos Media Session básico (play/pause/next/prev/seek) e, opcionalmente, uma UI Web de Modo Carro não nativa. |
+| Desktop | A descontinuação do Desktop é **eventual e condicionada** a paridade do Web, implantação, cópias de segurança, migração e validação do owner (ver D-060). Não é imediata; o Desktop mantém-se até à decisão da Wave 7. |
+| Arquitectura MCat-Player | Rejeitar a arquitectura e os anti-padrões do MCat-Player: monólito Express/GramJS, sessão Telegram no browser, caches globais em `/tmp`, endpoints sem autenticação, estado de debug global, sessão demo, stub Android incompleto, fetch directo ao iTunes no browser e scaffolding AI Studio sem uso. |
+
+## Arquitectura alvo
+
+```text
+web/ (React/Vite/PWA, a criar em W4/W5)
+  |  HTTPS + cookie de sessão; consome API; sem segredos Telegram
+  v
+server/ (Kotlin: API, sessões MLib, TDLib, cache/média, jobs)
+  |
+  v
+shared/ (Kotlin: domínio, regras, modelos, playback/áudio, biblioteca, sync)
+
+app/ (Android local-first + Android Auto nativo) --> shared/
+desktop/ (mantido até decisão W7)               --> shared/
+
+app/ e desktop/ não dependem de server/ nem de web/.
+MCat-Player (congelado, só referência) não entra em nenhum build/runtime.
+```
+
+| Componente | Caminho / estado | Responsabilidade | Dependências permitidas |
+| --- | --- | --- | --- |
+| Shared | `shared/` — existente | Domínio Kotlin, modelos, regras de biblioteca/aquisição, playback e áudio, SmartMix, sync e textos partilhados. Fonte única das regras. | Nenhuma dependência de `web/`, `server/` ou UI Web. |
+| App Android | `app/` — existente | Aplicação Android local-first, TDLib directo, Media3, Android Auto nativo, UI Compose. | `shared/`; nunca `server/` ou `web/` em runtime. |
+| Desktop | `desktop/` — existente até W7 | Alvo herdado mantido compilável; não tem motor de true crossfade/Mix (D-045). Descontinuação condicionada. | `shared/`; nunca `server/` ou `web/` em runtime. |
+| Server | `server/` — existente (superfície mínima actual) | API Kotlin, autenticação MLib, sessões, TDLib por perfil, cache de média, streaming autorizado, jobs e API para o Web. Evolui conforme [SERVER-WAVES.md](SERVER-WAVES.md). | `shared/`; não depende de `app/`, `desktop/` nem `web/`. |
+| Web | `web/` — **a criar em W4/W5** | Cliente React/Vite/TypeScript/PWA; UI/UX, PWA, Web Audio, Media Session, offline IndexedDB, Modo Carro Web opcional. | API de `server/`; sem duplicar domínio Kotlin; nunca acesso directo a Telegram/TDLib. |
+| MCat-Player congelado | repositório privado auditado com acesso autenticado; baseline `3dab57b397fa08abbd587c087cc53f61a1db41ef` | Doador/referência visual e funcional durante o port; congelado depois. | Nenhuma dependência de build/runtime. |
+
+Notas de fronteira:
+
+- O `server/` actual já expõe uma superfície mínima (`/healthz`, `/api/version`, `/api/tracks`, `/api/stream`), sem UI, contas ou onboarding; o âmbito detalhado está em [SERVER-WAVES.md](SERVER-WAVES.md).
+- O `web/` não faz parte do Gradle e não pode introduzir dependências circulares com `app/`, `desktop/` ou `shared/`.
+- O Android permanece funcional e local-first quando o servidor está desligado ou inacessível.
+- Nenhuma credencial Telegram, sessão ou token de stream entra no browser, em URLs, em `localStorage`, em IndexedDB ou em logs.
+
+## Waves
+
+| Wave | Objectivo | Estado | Evidência / documento |
+| --- | --- | --- | --- |
+| 1 — Inventário e avaliação MCat-Player vs MLib | Inventariar e avaliar implementações inovadoras/diferenciadoras/melhores do MCat-Player face ao MLib; classificar e levantar perguntas para a Wave 2. | **fechada** (16-12-2026; validação do owner registada) | [web/wave-1-audit.md](web/wave-1-audit.md) |
+| 2 — Decidir/especificar melhorias | Decidir o que adoptar/adaptar e especificar contratos, semântica de mistura manual, cue state, limites, exclusões e âmbito Web. | **fechada** (16-12-2026; validação do owner registada) | [web/wave-2-spec.md](web/wave-2-spec.md) |
+| 3 — Consolidar no núcleo MLib | Implementar no Kotlin `shared/`/`server/` as melhorias decididas, com testes golden/contrato e sem duplicação TS. | **em curso** (implementação core/shared completa; validação Android e fecho pendentes) | [web/wave-3-impl.md](web/wave-3-impl.md) |
+| 4 — Planear MLib Web | Especificar arquitectura, ecrãs, API, autenticação/perfis, PWA, offline, Media Session, segurança e critérios de aceitação do Web. | não iniciada | — |
+| 5 — Construir/consolidar MLib Web | Criar `web/` e integrar com a API; UI/UX inspirada no MCat-Player; PWA/offline/Web Audio/Media Session; validação manual. | não iniciada | — |
+| 6 — Governação de paridade/evolução contínua | Fixar checklist de paridade, contratos, testes e processo para alterações futuras em Android/Web/Server/Shared; MCat-Player congelado. | não iniciada | — |
+| 7 — Avaliação/eventual descontinuação do Desktop | Avaliar critérios de paridade Web, implantação, cópias de segurança, migração e retirada do Desktop. | não iniciada | — |
+
+## Histórico de acompanhamento
+
+| Data | Registo |
+| --- | --- |
+| 16-12-2026 | Wave 1 iniciada e primeira passagem da auditoria MCat-Player vs MLib concluída. |
+| 16-12-2026 | Wave 1 fechada por validação do owner («Concordo com a matriz e classificações; fecha a Wave 1 e inicia a Wave 2»); sem alterações de código e baselines inalterados. |
+| 16-12-2026 | Wave 2 iniciada; proposta inicial de especificação/decisions criada em [web/wave-2-spec.md](web/wave-2-spec.md), pendente de validação do owner. |
+| 16-12-2026 | Wave 2 fechada por validação do owner (5 decisões: teto 12 s na mistura manual, “Seguinte” rápido em todas as superfícies, cue state partilhado, IndexedDB no âmbito Web, reimplementação limpa com identidade MLib); D-061 a D-065 registadas; sem alterações de código e baselines inalterados. |
+| 16-12-2026 | Wave 3 iniciada — implementação do núcleo Kotlin (`shared/`) e integração Android em [web/wave-3-impl.md](web/wave-3-impl.md). |
+| 16-12-2026 | Wave 3 em curso — slices 1 a 4 implementadas em working tree: política/cue partilhados e núcleo MIX-01/MIX-02/MIX-03 (slice 2; correcções de revisão incluindo segundo toque em mistura manual pendente, bypass de fallback hard-skip Android, guarda de handoff parcial/extra-skip, protecção de interacção pendente/manutenção de mood, refresh do latch de erro de cue, sanitização segura de artwork URL sem userinfo/query/fragment, predicado de elegibilidade partilhado no scheduler e teste de pausa realista). **Slice 3 (MIX-04):** blend automático da música actual para novas filas Mix/Smart DJ/Mix playlist (outgoing ausente da nova fila; instalação atómica da nova fila/persistência com índice 0; duração/curva MIX-01 com teto manual 12 s/fallback 8 s/clamp; readiness/gain limitados; fallback hard-switch; segurança de cancelamento/handoff; Desktop mantém hard-cut; caminho de continuação de mood). **Slice 4 (UI Android):** `CrossfadeUi.kt` com `NextCueCard` (estado Deck B pronto/preparando, artwork remoto seguro, acessibilidade); `PlayerScreen.kt` com botão mix-now/finish e cue card no player completo/queue sheet; `SpotygramUI.kt` com ligação `cueState`/`canMixNow`/`mixNextNow`; strings PT-PT/EN e descrições correspondentes; `Wave3UiStringsTest`. **Evidência:** suite desktop **121 suites, 1622 testes, 0 falhas, 0 erros**; suite focada Mix/Wave3 com 52 testes passou 5 execuções consecutivas. Correções de revisão aplicadas (fallback de outgoing em qualquer posição, limpeza de preparação do queue-blend, sinal de handoff parcial, restauração do predicado automático do scheduler, janela de blend random/repeat-all, âmbito do botão UI, realismo/flakiness/cobertura de strings nos testes). **Pendente antes do fecho da Wave 3:** compilação/lint Android não executados por ausência de Android SDK/toolchain no ambiente (`JAVA_HOME=/opt/jdk`; sem `ANDROID_HOME`/SDK); validação em dispositivo Android, Android Auto, Media Session e teclas pendente; validação final do owner e registo de fecho. Wave 3 permanece **em curso** (implementação completa em desktop/shared; validação Android pendente) e não está fechada. |
+
+## Regras de gestão das waves
+
+1. **Uma wave de cada vez.** A wave N+1 só começa depois de a wave N estar declarada `fechada`.
+2. **Estados permitidos:** `não iniciada`, `em curso`, `em validação`, `fechada`. Não há percentagens nem estados ambíguos.
+3. **Fecho = evidência.** Cada wave termina com: baseline SHAs registados, comandos/testes indicados e resultados, checklist manual quando aplicável, documento de evidência e validação do owner. Waves de código exigem testes re-executados; waves de auditoria documentam apenas o que foi inspeccionado.
+4. **Âmbito congelado.** Pedidos novos que apareçam durante uma wave vão para o backlog da wave seguinte; não entram a meio.
+5. **Sem fecho parcial.** Se a aceitação não for cumprida, a wave continua aberta e não se avança.
+6. **Auditoria não mistura código.** Waves de avaliação/auditoria (como a Wave 1) não alteram código-fonte nem re-executam testes como prova de mudança; produzem documentos, classificações e perguntas para decisão.
+7. **Baseline SHAs registados.** Cada wave regista o commit MLib e, quando aplicável, o commit MCat-Player usado na análise.
+8. **Validação do owner.** Cada fecho é validado pelo owner no ambiente aplicável (Android/dispositivo, browser/PWA, servidor real quando existir).
+
+## Checklist de paridade e colaboração para alterações futuras
+
+A regra “alterações futuras devem ser reproduzidas nos dois projectos” significa **governação de paridade**, não cópia manual de código entre dois produtos vivos.
+
+- [ ] A regra/domínio é alterada **uma única vez** em Kotlin (`shared/` e/ou `server/`), com contrato de API quando o Web precisar dela.
+- [ ] A alteração tem testes Kotlin (unitários/golden) e, quando muda o contrato, testes de contrato/API consumidos pelo Web.
+- [ ] O Web consome a API/contrato; não reimplementa regras de domínio, heurísticas, normalização, deduplicação, SmartMix, mood continuation ou aquisição em TypeScript.
+- [ ] Alterações de UI/áudio específicas de plataforma são feitas na plataforma respectiva: Compose/Media3/Media Session nativo no Android; React/Web Audio/Media Session/PWA no Web; motor/DPC no servidor quando aplicável.
+- [ ] O impacto é documentado para Android, Web, Server e Shared (matriz curta no PR/decisão): o que muda, o que não muda e que testes cobrem cada superfície.
+- [ ] Não há duplicação manual de lógica entre Android, Web e servidor; se uma regra precisa de variantes visuais, a regra fica no núcleo e a variação fica na apresentação.
+- [ ] O MCat-Player **não** é actualizado como segundo produto vivo; está congelado após o port. Ideias novas do doador são avaliadas no MLib e registadas em decisão/backlog.
+- [ ] A alteração respeita a fronteira de segurança: browser sem sessão Telegram/`apiId`/`apiHash`/token de stream; TDLib só no servidor; cookie/sessão MLib no servidor; sem `?session=`.
+- [ ] O Android continua local-first e funcional sem o servidor; nenhuma alteração torna o servidor uma dependência crítica do Android.
+- [ ] Se a alteração afectar a paridade Web/Desktop ou a futura retirada do Desktop, o impacto é registado na Wave 6/7 e nos critérios de D-060.
+- [ ] A documentação relevante (`DECISIONS.md`, `ARCHITECTURE.md`, `SERVER-WAVES.md`, `WEB-WAVES.md`, matriz de portagem) é actualizada e o baseline SHA é registado.
+
+## Fora de âmbito
+
+- Integração nativa Android Auto e CarPlay no projecto Web (exigem apps nativos Android/iOS). O Android nativo continua a ser o caminho para Android Auto; o Web pode ter Media Session básico e UI Web de Modo Carro não nativa.
+- Aplicação nativa iOS.
+- Alterações ao sistema MCat de produção (D-010).
+- Dependência de runtime, build, API, base de dados ou sessão do MCat-Player.
+- Portar `server.ts` do MCat-Player (Express/GramJS, sessões no browser, caches globais, endpoints de debug/demo).
+- Quebrar o modo local-first ou a independência funcional do Android face ao servidor.
+- Duplicar domínio/regras Kotlin em TypeScript no Web.
+- Descontinuação imediata do Desktop (só após critérios da Wave 7/D-060).
+
+## Documentos relacionados
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) — arquitectura herdada e fronteiras técnicas; este documento e D-057 a D-060 prevalecem para o programa Web.
+- [DECISIONS.md](DECISIONS.md) — registo de decisões; D-057 a D-060 são as decisões aceites deste programa.
+- [SERVER-WAVES.md](SERVER-WAVES.md) — waves do servidor MLib, dependências de autenticação, onboarding, biblioteca, player e jobs.
+- [MCAT-PLAYER-PORT-STATUS.md](MCAT-PLAYER-PORT-STATUS.md) — estado anterior da portabilidade funcional do MCat-Player para o MLib.
+- [SOURCE-FEATURE-MATRIX.md](SOURCE-FEATURE-MATRIX.md) — papel dos projectos de origem e regras de portabilidade.
+- [web/wave-1-audit.md](web/wave-1-audit.md) — avaliação da Wave 1 (fechada em 16-12-2026).
+- [web/wave-2-spec.md](web/wave-2-spec.md) — especificação/decisões da Wave 2 (MIX-01..04 e âmbito Web), fechada em 16-12-2026.
+- [web/wave-3-impl.md](web/wave-3-impl.md) — registo de arranque/implementação da Wave 3 (núcleo Kotlin + Android).
