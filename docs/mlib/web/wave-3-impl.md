@@ -1,13 +1,13 @@
 # Wave 3 — Implementação no núcleo Kotlin e Android
 
-**Estado:** em curso — slices 1 a 4 implementadas (working tree); compilação/lint Android, validação Android/dispositivo e registo de fecho pendentes  
+**Estado:** em curso — slices 1 a 4 implementadas; compilação/build/lint Android e release APK verificados em CI (run `49801790085`; baseline `49796117487`) e localmente; validação física em dispositivo/Android Auto/Media Session/teclas e registo de fecho pendentes
 **Data:** 16-12-2026  
 **Wave mãe:** [WEB-WAVES.md](../WEB-WAVES.md)  
 **Wave anterior:** [wave-2-spec.md](wave-2-spec.md) — fechada em 16-12-2026 por validação do owner  
 **Baseline MLib:** branch `main`, commit `c4dc42884cddc72cf0c47cf4d83f00c99a817efd` (16-12-2026 01:21:29Z, 1 commit após a tag `v0.2.1`; versão `0.2.1`)  
 **Baseline MCat-Player:** branch `main`, commit `3dab57b397fa08abbd587c087cc53f61a1db41ef` (16-12-2026 00:16:48Z); repositório privado congelado como referência  
 **Especificação de entrada:** [wave-2-spec.md](wave-2-spec.md) e decisões D-061 a D-065 em [DECISIONS.md](../DECISIONS.md)  
-**Alterações de código:** em working tree — slices 1 (política/cue partilhados), 2 (núcleo MIX-01/MIX-02/MIX-03), 3 (MIX-04) e 4 (UI Android); validação Android pendente
+**Alterações de código:** slices 1 (política/cue partilhados), 2 (núcleo MIX-01/MIX-02/MIX-03), 3 (MIX-04) e 4 (UI Android) — incluídas na 0.2.2 publicada em 16-12-2026; compilação/build/lint Android e release APK verificados em CI e localmente; validação física em dispositivo/Android Auto/Media Session/teclas pendente
 
 ## 1. Objectivo
 
@@ -34,7 +34,7 @@ Implementar no núcleo Kotlin (`shared/`) e na integração Android (`app/`) as 
 
 ## 3. Expectativa de testes baseline
 
-Os documentos de release de 0.2.1 registam **1570 testes desktop, 0 falhas** (D-056; release run `49690886903`) como baseline de referência. Na Wave 3, a suite desktop foi re-executada com os novos testes de política, fila, MIX-04 e UI/strings: **121 suites, 1622 testes, 0 falhas, 0 erros** via `JAVA_HOME=/opt/jdk ./gradlew :desktop:test --offline --console=plain`; a suite focada Mix/Wave3 (52 testes) passou 5 execuções consecutivas (ver secção 5). A baseline Android (`app/`) não foi compilada nem validada em dispositivo neste ambiente: existe apenas `JAVA_HOME=/opt/jdk`, sem `ANDROID_HOME`/Android SDK nem toolchain Android; compilação/lint Android e validação Android/dispositivo continuam pendentes antes do fecho da Wave 3.
+Os documentos de release de 0.2.1 registam **1570 testes desktop, 0 falhas** (D-056; release run `49690886903`) como baseline de referência. Na Wave 3, a suite desktop foi re-executada com os novos testes de política, fila, MIX-04 e UI/strings: **121 suites, 1622 testes, 0 falhas, 0 erros** via `JAVA_HOME=/opt/jdk ./gradlew :desktop:test --offline --console=plain`; a suite focada Mix/Wave3 (52 testes) passou 5 execuções consecutivas (ver secção 5). A baseline Android (`app/`) não foi compilada neste ambiente por ausência de Android SDK/toolchain; posteriormente, a compilação/build/lint Android e a release APK foram verificadas em CI (run `49801790085`; baseline `49796117487`) e localmente, mas a validação física em dispositivo Android, Android Auto, Media Session e teclas e o fecho da Wave 3 continuam pendentes.
 
 ## 4. Trabalho planeado
 
@@ -43,9 +43,9 @@ Os documentos de release de 0.2.1 registam **1570 testes desktop, 0 falhas** (D-
 - [x] **Política “Seguinte” (MIX-02) em todas as superfícies:** mesma decisão para UI, teclas multimédia/hardware, Media Session e Android Auto; EQUAL_POWER em fila normal, MIX em fila Mix; quick fade 2–4 s; fade 0, transição activa, repeat-one, rádio/podcast/externo e fim de fila conforme especificação; D-055 preservado.
 - [x] **Estado de cue (MIX-03):** estado derivado só-de-leitura em `shared/` com `UNAVAILABLE`/`PREPARING`/`READY`, metadata, `trueMixPlanAvailable` opcional e invalidações consistentes com prefetch/scheduler; sem segredos nem alteração audível; Desktop `UNAVAILABLE`; exposição para Android/Web.
 - [x] **Blend para nova fila Mix/Smart DJ (MIX-04):** blend automático da música actual para uma nova fila Mix/Smart DJ/Mix playlist (outgoing ausente da nova fila; instalação atómica da nova fila/índice 0 com persistência; duração/curva de MIX-01 com teto manual de 12 s, fallback 8 s e clamp; readiness/gain limitados; fallback hard-switch; segurança de cancelamento/handoff; Desktop mantém hard-cut; caminho de continuação de mood).
-- [ ] **Android (`app/`):** botão “Misturar Próxima Agora” e acção MIX-04, deck B/badge de cue, textos/acessibilidade PT-PT/EN, ligação a `CrossfadePlayer`/`PlaybackService`/Media Session/AA/teclas sem override AA-específico que duplique política. *(Slice 4 feita: `CrossfadeUi.kt` com `NextCueCard` — estado do Deck B pronto/preparando e artwork remoto seguro/acessibilidade; `PlayerScreen.kt` com botão mix-now/finish e cue card no player completo/queue sheet; `SpotygramUI.kt` com ligação `cueState`/`canMixNow`/`mixNextNow`; strings PT-PT/EN e descrições correspondentes; `Wave3UiStringsTest`. Faltam build/lint e validação em dispositivo Android.)*
-- [ ] **Testes:** testes puros de política/elegibilidade/cue/invalidações, testes de fila com `Player` falso para MIX-01..04, regressão das suites desktop existentes e build/lint Android. *(Feitos: política/cue, fila MIX-01..04, MIX-04 e UI/strings com teste desktop; suite desktop com 121 suites/1622 testes/0 falhas/0 erros e suite focada Mix/Wave3 com 52 testes em 5 execuções consecutivas. Falta compilação/lint e validação Android/dispositivo.)*
-- [ ] **Documentação:** actualizar decisões/estado e registar comandos, resultados, validação manual e evidência de fecho em [WEB-WAVES.md](../WEB-WAVES.md) e neste documento. *(Progresso intermédio registado; validação Android/dispositivo e fecho da Wave 3 pendentes.)*
+- [ ] **Android (`app/`):** botão “Misturar Próxima Agora” e acção MIX-04, deck B/badge de cue, textos/acessibilidade PT-PT/EN, ligação a `CrossfadePlayer`/`PlaybackService`/Media Session/AA/teclas sem override AA-específico que duplique política. *(Slice 4 feita: `CrossfadeUi.kt` com `NextCueCard` — estado do Deck B pronto/preparando e artwork remoto seguro/acessibilidade; `PlayerScreen.kt` com botão mix-now/finish e cue card no player completo/queue sheet; `SpotygramUI.kt` com ligação `cueState`/`canMixNow`/`mixNextNow`; strings PT-PT/EN e descrições correspondentes; `Wave3UiStringsTest`. Build/lint Android e release APK verificados em CI (run `49801790085`; baseline `49796117487`) e localmente; falta validação física em dispositivo Android.)*
+- [ ] **Testes:** testes puros de política/elegibilidade/cue/invalidações, testes de fila com `Player` falso para MIX-01..04, regressão das suites desktop existentes e build/lint Android. *(Feitos: política/cue, fila MIX-01..04, MIX-04 e UI/strings com teste desktop; suite desktop com 121 suites/1622 testes/0 falhas/0 erros e suite focada Mix/Wave3 com 52 testes em 5 execuções consecutivas. Compilação/build/lint Android e release APK verificados em CI e localmente; falta validação física Android/dispositivo.)*
+- [ ] **Documentação:** actualizar decisões/estado e registar comandos, resultados, validação manual e evidência de fecho em [WEB-WAVES.md](../WEB-WAVES.md) e neste documento. *(Progresso registado; validação física Android/dispositivo/Android Auto/Media Session/teclas e fecho da Wave 3 pendentes.)*
 
 ## 5. Progresso e evidência — 16-12-2026
 
@@ -69,7 +69,7 @@ Os documentos de release de 0.2.1 registam **1570 testes desktop, 0 falhas** (D-
 - Duração/curva de MIX-01: teto manual de 12 s, fallback 8 s e clamp; readiness/gain limitados; fallback para hard-switch; segurança de cancelamento/handoff.
 - Desktop mantém hard-cut; caminho de continuação de mood coberto.
 
-**Slice 4 — UI Android (implementada; validação Android pendente):**
+**Slice 4 — UI Android (implementada; build/lint e release APK verificados em CI/localmente, validação física pendente):**
 - `CrossfadeUi.kt`: `NextCueCard` com estado do Deck B (pronto/ready/preparing), artwork remoto seguro e acessibilidade.
 - `PlayerScreen.kt`: botão mix-now/finish e cue card no player completo e no queue sheet.
 - `SpotygramUI.kt`: ligação de `cueState`/`canMixNow`/`mixNextNow`.
@@ -81,9 +81,9 @@ Os documentos de release de 0.2.1 registam **1570 testes desktop, 0 falhas** (D-
 - Correções de revisão aplicadas: fallback de outgoing em qualquer posição, limpeza de preparação do queue-blend, sinal de handoff parcial, restauração do predicado automático do scheduler, janela de blend random/repeat-all, âmbito do botão UI e realismo/flakiness/cobertura de strings nos testes.
 
 **Limitações e trabalho pendente:**
-- A compilação/lint da app Android e a validação em dispositivo **não foram executadas** porque não existe Android SDK/toolchain neste ambiente (apenas `JAVA_HOME=/opt/jdk`; sem `ANDROID_HOME`/SDK). A revisão Android foi apenas estática. Compilação/lint Android, validação em dispositivo Android, Android Auto, Media Session e teclas continuam pendentes.
+- A compilação/build/lint Android e a release APK foram verificadas em CI (run `49801790085`; baseline `49796117487`) e localmente. A validação física em dispositivo Android, Android Auto, Media Session e teclas continua pendente.
 - A Wave 3 permanece **em curso** e não está fechada; faltam a validação final do owner e o registo de fecho. O trabalho Web (W4/W5) fica para as waves seguintes.
 
 ## 6. Estado desta entrada
 
-**Wave 3 em curso; não fechada.** As slices 1 a 4 estão implementadas em working tree com testes desktop verdes (**121 suites, 1622 testes, 0 falhas, 0 erros**; suite focada Mix/Wave3 com 52 testes em 5 execuções consecutivas; 52 novos testes face à baseline 1570). A implementação desktop/shared está completa, mas compilação/lint Android, validação em dispositivo Android (UI, Android Auto, Media Session, teclas) e registo final de fecho/validação do owner continuam pendentes; não se declara a Wave 3 fechada.
+**Wave 3 em curso; não fechada.** As slices 1 a 4 estão implementadas e incluídas na 0.2.2 publicada em 16-12-2026, com testes desktop verdes (**121 suites, 1622 testes, 0 falhas, 0 erros**; suite focada Mix/Wave3 com 52 testes em 5 execuções consecutivas; 52 novos testes face à baseline 1570). A implementação desktop/shared está completa e a compilação/build/lint Android e a release APK foram verificadas em CI (run `49801790085`; baseline `49796117487`) e localmente, mas a validação física em dispositivo Android (UI, Android Auto, Media Session, teclas) e o registo final de fecho/validação do owner continuam pendentes; não se declara a Wave 3 fechada.

@@ -1,10 +1,10 @@
 # MLib — Normalização de loudness
 
 **Data:** 16-12-2026
-**Versão:** 0.2.1 publicada em 16-12-2026 (versionCode 2001; tag `v0.2.1` em/a partir de `b4cd7d7`, release run `49690886903`, https://github.com/ginjeira/MLib/releases/tag/v0.2.1; 1570 testes desktop, 0 falhas). 0.2.0 publicada em 14-12-2026 (versionCode 2000; tag `v0.2.0` em/a partir de `a06c1cc`, release run `49677937304`); 0.1.99 e 0.1.65–0.1.98 publicadas em 11–14-12-2026.
+**Versão:** 0.2.2 publicada em 16-12-2026 (versionCode 2002; tag `v0.2.2` em/a partir de `a70e5f2`, release run `49801790085`, https://github.com/ginjeira/MLib/releases/tag/v0.2.2; 121 suites / 1622 testes desktop, 0 falhas; sem alterações à normalização/DSP face à 0.2.1; validação em dispositivo pendente). 0.2.1 publicada em 16-12-2026 (versionCode 2001; tag `v0.2.1` em/a partir de `b4cd7d7`, release run `49690886903`, https://github.com/ginjeira/MLib/releases/tag/v0.2.1; 1570 testes desktop, 0 falhas). 0.2.0 publicada em 14-12-2026 (versionCode 2000; tag `v0.2.0` em/a partir de `a06c1cc`, release run `49677937304`); 0.1.99 e 0.1.65–0.1.98 publicadas em 11–14-12-2026.
 **Âmbito:** medição de loudness/true peak, política de ganho, DSP unificado de reprodução (EQ, ganho, limiter true-peak), fallback ReplayGain, cache local, retries, CTA-2075/Android 15, análise de batida Mix/gapless/phase-lock (0.2.1) e limitações. A normalização medida e o DSP existem apenas no Android; desktop e servidor mantêm ReplayGain legado via mpv.
 
-> **Natureza:** este documento descreve o comportamento atual da 0.2.1 publicada em 16-12-2026 sobre a arquitetura de normalização publicada na 0.2.0. Substitui as descrições antigas baseadas apenas no teto estático de true peak, `LoudnessEnhancer`, `DynamicsProcessing` e `Equalizer` do sistema, que foram removidos do caminho de reprodução. Também substitui as afirmações antigas de envelope Mix limitado aos primeiros 60 s/hop de 10 ms, tolerâncias Mix de ±300 ms/±100 ms e testes de fase de 55 ms: a 0.2.1 usa análise de faixa completa a 5 ms (limite 20 min), tolerâncias 12/40/90/20 ms e phase-lock ±2%. O histórico detalhado das fases 0.1.60–0.2.0 permanece no registo de decisões ([`DECISIONS.md`](DECISIONS.md)) e na auditoria ([`CROSSFADE-NORMALIZATION-AUDIT.md`](CROSSFADE-NORMALIZATION-AUDIT.md)).
+> **Natureza:** este documento descreve o comportamento atual da 0.2.1 publicada em 16-12-2026, mantido sem alterações na 0.2.2 publicada em 16-12-2026, sobre a arquitetura de normalização publicada na 0.2.0. Substitui as descrições antigas baseadas apenas no teto estático de true peak, `LoudnessEnhancer`, `DynamicsProcessing` e `Equalizer` do sistema, que foram removidos do caminho de reprodução. Também substitui as afirmações antigas de envelope Mix limitado aos primeiros 60 s/hop de 10 ms, tolerâncias Mix de ±300 ms/±100 ms e testes de fase de 55 ms: a 0.2.1 usa análise de faixa completa a 5 ms (limite 20 min), tolerâncias 12/40/90/20 ms e phase-lock ±2%. O histórico detalhado das fases 0.1.60–0.2.0 permanece no registo de decisões ([`DECISIONS.md`](DECISIONS.md)) e na auditoria ([`CROSSFADE-NORMALIZATION-AUDIT.md`](CROSSFADE-NORMALIZATION-AUDIT.md)).
 
 ---
 
@@ -180,7 +180,7 @@ Toda a normalização aplicada (ganho positivo **e** negativo), o equalizador e 
 
 ## 7. Testes
 
-Suite desktop atual: **1570 testes, 0 falhas** (baseline run `49689906971` verde; release run `49690886903` publicada em 16-12-2026; validação em dispositivo pendente). Suites relevantes:
+Suite desktop atual: **121 suites / 1622 testes, 0 falhas** (baseline run `49796117487` verde; release run `49801790085` publicada em 16-12-2026; build/lint Android e release APK verificados em CI e localmente; validação em dispositivo pendente). Suites relevantes:
 
 | Suite | Cobertura |
 |---|---|
@@ -212,7 +212,7 @@ Suite desktop atual: **1570 testes, 0 falhas** (baseline run `49689906971` verde
 6. **Desktop:** sem medição medida nem DSP; apenas ReplayGain legado/tags via mpv.
 7. **Streaming:** análise on-demand só mede ficheiros locais ou cache TDLib completos; linhas parciais nunca são medidas e ficam no fallback -6 dB até completar.
 8. **Mix/beat Sync (0.2.1):** grelha global constante de BPM/fase (sem rampas de tempo por troço), downbeat heurístico 4/4, envelope limitado a 20 min, correção de fase limitada a ±2% com fallback fora dos limites, trim gapless dependente do descodificador/contentor; a latência de DSP/arranque/seek é validada por phase-lock, não por um mixer unificado sample-accurate.
-9. **Validação em dispositivo:** Android build/lint e validação física/Android Auto/DHU continuam pendentes; ver [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md).
+9. **Validação em dispositivo:** build/lint Android e release APK verificados em CI (run 49801790085; baseline 49796117487) e localmente; a validação física/Android Auto/DHU continua pendente; ver [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md).
 10. **Schema/sync:** schema 24 sem alteração; caches e preferências são locais e não sincronizadas; o formato de sync permanece 6; `mix_analyses` usa versão 2 com purge/reanálise local.
 
 ---
@@ -235,4 +235,4 @@ Suite desktop atual: **1570 testes, 0 falhas** (baseline run `49689906971` verde
 - [ ] Android 8–14 (API 26–34): sem crash/class-load do caminho CTA-2075 e DSP/limiter ativos.
 - [ ] DSP/EOS/handoff/Mix: sem perda de frames no fim da faixa, rampa contínua, ganho consistente no handoff Mix/normal, motor único e composto A/B; Mix/Crossfade sem dip/queda; CPU/ bateria sem uso anormal; Bluetooth/headset e foco de áudio coerentes.
 - [ ] **[0.2.1] Beat Sync S1/S2:** faixa completa >60 s e cue tardio ≤10 ms; multibanda kick/snare/hat, sincopado, suave, esparso, anti-fase, desequilíbrio de canais, deriva de tempo e downbeat 4/4 vs métrica errada; timeline gapless em MP3/LAME-Xing, AAC-HE/iTunSMPB e Opus pre-skip em reprodução/seek; agendador com jitter/atraso/antecipação/graça de 40 ms; phase-lock ±2% converge até ao handoff, restaura velocidade do utilizador e cobre cancelamento/stop/seek/pré-carga/erro; espera prévia de ganho sem falso fallback e CF-01; motivos de fallback e diagnósticos (BPM/confiança, posições, erros de fase, correção) nos logs; crossfade adaptativo inalterado; sincronização audível em Android Auto; CPU/memória/bateria.
-- [ ] Ver [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md) para as checklists completas de 0.2.0/0.2.1, Android Auto e regressões.
+- [ ] Ver [`DEVICE-VALIDATION.md`](DEVICE-VALIDATION.md) para as checklists completas de 0.2.0/0.2.1/0.2.2, Android Auto e regressões.
