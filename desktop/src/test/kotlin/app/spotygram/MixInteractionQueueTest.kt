@@ -76,6 +76,17 @@ class MixInteractionQueueTest {
         repeat(3) { withContext(Dispatchers.Main) { yield() } }
     }
 
+    private fun preserveWindow(queue: PlaybackQueue) {
+        val method =
+            PlaybackQueue::class.java.getDeclaredMethod(
+                "window",
+                Boolean::class.javaPrimitiveType,
+                Long::class.javaObjectType,
+            )
+        method.isAccessible = true
+        method.invoke(queue, true, null)
+    }
+
     private fun withMixApp(
         mixAnalyses: Map<String, TrackMixAnalysis> = emptyMap(),
         desktop: Boolean = false,
@@ -2125,6 +2136,109 @@ class MixInteractionQueueTest {
                     player.notifyPlaying(false)
                     runBlocking { queue.close().join() }
                 }
+            }
+        }
+
+    @Test
+    fun preparedTrueMixPreloadsNextGainOnRefreshAndWindowPreserveThenQuickMixStarts() =
+        withMixApp(mixAnalyses = mapOf("a.mp3" to analysis(), "b.mp3" to analysis())) {
+            app,
+            platform,
+            root ->
+            val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+            val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+            var lookupReady = false
+            val player =
+                MixTestPlayer().apply {
+                    durationMs = 60_000L
+                    uiStateListener = { app.crossfadeState.value = it }
+                }
+            val queue =
+                startQueue(
+                    app,
+                    player,
+                    listOf(a, b),
+                    crossfadeSeconds = 4,
+                    sourcePlaylistId = 1L,
+                    playlists = listOf(mixPlaylist()),
+                ) { _, q ->
+                    q.gainLookupOverride = { id, _ ->
+                        if (id == "b" && !lookupReady) PlaybackGainLookup.NotReady
+                        else readyLookup(app)
+                    }
+                }
+            try {
+                awaitCondition {
+                    app.cueState.value.nextTrackId == "b" &&
+                        app.cueState.value.status == CueStatus.PREPARING &&
+                        platform.logs.any { it.contains("next gain not ready id=b") }
+                }
+                awaitCondition {
+                    app.cachedMixAnalysis("a") != null && app.cachedMixAnalysis("b") != null
+                }
+                player.position = 30_000L
+                player.notifyPlaying(true)
+                awaitCondition { player.prepareTrueMixCalls.get() > 0 }
+                awaitCondition { app.cueState.value.trueMixPlanAvailable }
+                assertNotNull(player.preparedMixPlan)
+                assertEquals(CueStatus.PREPARING, app.cueState.value.status)
+
+                // A gain refresh while the true mix is merely prepared must resolve the next
+                // gain and show READY instead of deferring forever.
+                lookupReady = true
+                queue.onGainDataChanged("b")
+                awaitCondition {
+                    app.cueState.value.status == CueStatus.READY &&
+                        platform.logs.any { it.contains("next gain ready id=b") }
+                }
+                assertNotNull(player.preparedMixPlan)
+
+                // Make the target unresolved again, then let a playback-state event retry it.
+                lookupReady = false
+                queue.onGainDataChanged("b")
+                awaitCondition {
+                    app.cueState.value.status == CueStatus.PREPARING &&
+                        platform.logs.count { it.contains("next gain not ready id=b") } >= 2
+                }
+                val startsBeforeEvents =
+                    platform.logs.count { it.contains("next gain preload start id=b") }
+                lookupReady = true
+                player.fireEvents(Player.EVENT_PLAYBACK_STATE_CHANGED)
+                awaitCondition {
+                    app.cueState.value.status == CueStatus.READY &&
+                        platform.logs.count { it.contains("next gain preload start id=b") } >
+                            startsBeforeEvents
+                }
+                assertNotNull(player.preparedMixPlan)
+
+                // Make the target unresolved again, then refresh through window preservation.
+                lookupReady = false
+                queue.onGainDataChanged("b")
+                awaitCondition {
+                    app.cueState.value.status == CueStatus.PREPARING &&
+                        platform.logs.count { it.contains("next gain not ready id=b") } >= 3
+                }
+                val startsBeforeWindow =
+                    platform.logs.count { it.contains("next gain preload start id=b") }
+                lookupReady = true
+                preserveWindow(queue)
+                awaitCondition {
+                    app.cueState.value.status == CueStatus.READY &&
+                        platform.logs.count { it.contains("next gain preload start id=b") } >
+                            startsBeforeWindow
+                }
+                assertNotNull(player.preparedMixPlan)
+
+                assertTrue(queue.attemptQuickMixNext())
+                assertEquals(listOf(4_000L), player.beginMixCrossfadeCalls.toList())
+                assertTrue(player.beginCrossfadeCalls.isEmpty())
+                assertEquals(0, player.hardSkipCalls.get())
+                assertNull(player.preparedMixPlan)
+                assertTrue(platform.logs.any { it.contains("quick mix start mode=immediate") })
+                assertFalse(app.cueState.value.trueMixPlanAvailable)
+            } finally {
+                player.notifyPlaying(false)
+                runBlocking { queue.close().join() }
             }
         }
 

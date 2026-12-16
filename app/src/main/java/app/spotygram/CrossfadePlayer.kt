@@ -91,6 +91,9 @@ class CrossfadePlayer(
     private var uiStateListener: ((CrossfadeUiState) -> Unit)? = null
     private var nextCueChangedListener: (() -> Unit)? = null
     private var lastNotifiedNextCuePrepared: Boolean? = null
+    private var preloadRetryItemId: String? = null
+    private var preloadRetryUsed = false
+    private var preloadRetryPending = false
     /** Intercepts the music Next command; return true when the command was handled. */
     var nextCommandHandler: (() -> Boolean)? = null
     private var bypassNextCommandHandler = false
@@ -112,6 +115,10 @@ class CrossfadePlayer(
         object : Runnable {
             override fun run() = phaseLockTick()
         }
+    private val preloadRetryRunnable =
+        object : Runnable {
+            override fun run() = runPreloadRetry()
+        }
 
     init {
         engineA.addListener(engineAPlayWhenReadyListener)
@@ -122,22 +129,26 @@ class CrossfadePlayer(
 
     fun setHandoffListener(listener: (MediaItem?) -> Unit) {
         handoffListener = listener
+        Log.d(TAG, "listener registered name=handoff")
     }
 
     /** Notified when a Next/Previous seek switches to another external queue item. */
     fun setExternalItemListener(listener: ((MediaItem) -> Unit)?) {
         externalItemListener = listener
+        Log.d(TAG, "listener registered name=externalItem present=${listener != null}")
     }
 
     /** Publishes presentation-ready snapshots to the in-process UI state. */
     fun setUiStateListener(listener: ((CrossfadeUiState) -> Unit)?) {
         uiStateListener = listener
+        Log.d(TAG, "listener registered name=uiState present=${listener != null}")
     }
 
     /** Notified when inactive-engine next-cue readiness (or eligibility) may have changed. */
     fun setNextCueChangedListener(listener: (() -> Unit)?) {
         nextCueChangedListener = listener
         if (listener != null) lastNotifiedNextCuePrepared = null
+        Log.d(TAG, "listener registered name=nextCueChanged present=${listener != null}")
     }
 
     /** True while an external (HTTP/HLS) stream owns the active engine. */
@@ -159,10 +170,18 @@ class CrossfadePlayer(
         val changed = lastNotifiedNextCuePrepared != prepared
         lastNotifiedNextCuePrepared = prepared
         if (!force && !changed) return
-        if (reason.isNotEmpty()) {
-            Log.d(TAG, "next cue changed reason=$reason prepared=$prepared")
-        }
-        val listener = nextCueChangedListener ?: return
+        val nextId = logicalItems.getOrNull(currentIndex + 1)?.mediaId
+        val incoming = other(active)
+        val listener = nextCueChangedListener
+        Log.d(
+            TAG,
+            "next cue changed reason=${reason.ifEmpty { "none" }} changed=$changed " +
+                "forced=$force prepared=$prepared nextId=$nextId active=${labelOf(active)} " +
+                "incomingMediaId=${incoming.currentMediaItem?.mediaId} " +
+                "incomingState=${incoming.playbackState} " +
+                "incomingPlayWhenReady=${incoming.playWhenReady} listener=${listener != null}",
+        )
+        if (listener == null) return
         runCatching { listener() }
             .onFailure { Log.w(TAG, "next cue listener failed", it) }
     }
@@ -170,25 +189,34 @@ class CrossfadePlayer(
     private fun onEngineCueRelevantChange(engine: ExoPlayer, kind: String, detail: String) {
         if (released || exitingExternal) return
         val inactive = engine !== active
+        val prepared = isNextCuePrepared()
+        val label = labelOf(engine)
+        val state = engine.playbackState
+        val currentId = engine.currentMediaItem?.mediaId
+        val expectedNext = logicalItems.getOrNull(currentIndex + 1)?.mediaId
         if (inactive) {
-            val prepared = isNextCuePrepared()
             val changed = lastNotifiedNextCuePrepared != prepared
-            if (kind == "error" || kind == "media" || changed) {
-                if (engine.playbackState != Player.STATE_READY || kind != "playback") {
-                    Log.d(
-                        TAG,
-                        "inactive engine=${labelOf(engine)} $kind=$detail " +
-                            "nextCuePrepared=$prepared",
-                    )
-                }
-                invalidateState()
-                notifyNextCueChanged(force = true, reason = "inactive_$kind")
+            Log.d(
+                TAG,
+                "inactive engine=$label $kind=$detail state=$state currentMediaId=$currentId " +
+                    "nextId=$expectedNext playWhenReady=${engine.playWhenReady} " +
+                    "nextCuePrepared=$prepared changed=$changed",
+            )
+            if (kind == "error") {
+                scheduleInactivePreloadRetry(
+                    engine,
+                    if (currentId != null && currentId == expectedNext) currentId else expectedNext,
+                    "error",
+                )
             }
+            invalidateState()
+            notifyNextCueChanged(force = true, reason = "inactive_$kind")
         } else if (kind == "error") {
             Log.e(
                 TAG,
-                "active engine=${labelOf(engine)} error=$detail nextCuePrepared=" +
-                    "${isNextCuePrepared()}",
+                "active engine=$label error=$detail state=$state currentMediaId=$currentId " +
+                    "nextId=$expectedNext playWhenReady=${engine.playWhenReady} " +
+                    "nextCuePrepared=$prepared",
             )
             invalidateState()
             notifyNextCueChanged(force = true, reason = "active_error")
@@ -1542,6 +1570,9 @@ class CrossfadePlayer(
         nextCommandHandler = null
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(phaseLockTicker)
+        handler.removeCallbacks(preloadRetryRunnable)
+        preloadRetryPending = false
+        preloadRetryItemId = null
         resetPhaseLockTracking()
         clearMixStateAndRestoreParameters(rewindPreparedIncoming = true)
         blendPreparedItem = null
@@ -1665,7 +1696,9 @@ class CrossfadePlayer(
             Player.DISCONTINUITY_REASON_AUTO_TRANSITION to incoming.currentPosition
         // Notify the queue before setPlayer() can emit the media-item transition, so the
         // queue suppresses its fade-in for this handoff.
-        runCatching { handoffListener?.invoke(logicalItems.getOrNull(currentIndex)) }
+        val handoffItem = logicalItems.getOrNull(currentIndex)
+        Log.d(TAG, "handoff listener callback item=${handoffItem?.mediaId}")
+        runCatching { handoffListener?.invoke(handoffItem) }
             .onFailure { Log.w(TAG, "handoff listener failed", it) }
         if (activeMixPlan != null || preparedMixPlan != null) {
             // Restore the user speed before the incoming engine becomes active so the matched
@@ -1854,10 +1887,32 @@ class CrossfadePlayer(
     }
 
     private fun preloadNext() {
-        if (released || externalMode) return
-        if (queueBlendActive || blendPreparedItem != null) return
+        if (released || externalMode) {
+            Log.d(
+                TAG,
+                "preload skip engine=${labelOf(active)} " +
+                    "reason=${if (released) "released" else "external"} " +
+                    "state=${active.playbackState} nextId=${logicalItems.getOrNull(currentIndex + 1)?.mediaId}",
+            )
+            return
+        }
+        if (queueBlendActive || blendPreparedItem != null) {
+            Log.d(
+                TAG,
+                "preload skip engine=${labelOf(other(active))} reason=queue_blend " +
+                    "state=${other(active).playbackState} " +
+                    "nextId=${logicalItems.getOrNull(currentIndex + 1)?.mediaId}",
+            )
+            return
+        }
         val next = logicalItems.getOrNull(currentIndex + 1)
         val target = other(active)
+        if (next?.mediaId != preloadRetryItemId) {
+            handler.removeCallbacks(preloadRetryRunnable)
+            preloadRetryPending = false
+            preloadRetryItemId = next?.mediaId
+            preloadRetryUsed = false
+        }
         val already =
             next != null &&
                 target.currentMediaItem?.mediaId == next.mediaId &&
@@ -1873,6 +1928,11 @@ class CrossfadePlayer(
             if (target !== active) restoreMixPlaybackParameters(target)
         }
         if (next == null) {
+            Log.d(
+                TAG,
+                "preload clear engine=${labelOf(target)} nextId=none " +
+                    "state=${target.playbackState} currentMediaId=${target.currentMediaItem?.mediaId}",
+            )
             runCatching {
                     if (target.mediaItemCount > 0) target.clearMediaItems()
                     target.playWhenReady = false
@@ -1890,27 +1950,55 @@ class CrossfadePlayer(
             // transition/mix targets are preserved and a fresh preload gets the safe fallback
             // instead of a raw 0 dB engine. The queue can still overwrite it when resolved.
             clearNextTarget("preload")
+            Log.d(
+                TAG,
+                "preload set engine=${labelOf(target)} nextId=${next.mediaId} " +
+                    "state=${target.playbackState} currentMediaId=${target.currentMediaItem?.mediaId} " +
+                    "playWhenReady=${target.playWhenReady}",
+            )
             runCatching {
                     target.setMediaItems(listOf(next), 0, 0)
-                    target.prepare()
                     target.playWhenReady = false
+                    target.prepare()
                 }
                 .onFailure {
                     Log.e(
                         TAG,
-                        "preload next failed engine=${labelOf(target)} item=${next.mediaId}",
+                        "preload next failed engine=${labelOf(target)} item=${next.mediaId} " +
+                            "state=${target.playbackState} currentMediaId=${target.currentMediaItem?.mediaId} " +
+                            "playWhenReady=${target.playWhenReady}",
                         it,
                     )
+                    scheduleInactivePreloadRetry(target, next.mediaId, "prepare_failed")
                 }
         } else if (target.playbackState == Player.STATE_IDLE) {
-            runCatching { target.prepare() }
+            Log.d(
+                TAG,
+                "preload prepare engine=${labelOf(target)} nextId=${next.mediaId} " +
+                    "state=${target.playbackState} currentMediaId=${target.currentMediaItem?.mediaId} " +
+                    "playWhenReady=${target.playWhenReady}",
+            )
+            runCatching {
+                    target.playWhenReady = false
+                    target.prepare()
+                }
                 .onFailure {
                     Log.e(
                         TAG,
-                        "preload prepare failed engine=${labelOf(target)} item=${next.mediaId}",
+                        "preload prepare failed engine=${labelOf(target)} item=${next.mediaId} " +
+                            "state=${target.playbackState} currentMediaId=${target.currentMediaItem?.mediaId} " +
+                            "playWhenReady=${target.playWhenReady}",
                         it,
                     )
+                    scheduleInactivePreloadRetry(target, next.mediaId, "prepare_failed")
                 }
+        } else {
+            Log.d(
+                TAG,
+                "preload already engine=${labelOf(target)} nextId=${next.mediaId} " +
+                    "state=${target.playbackState} currentMediaId=${target.currentMediaItem?.mediaId} " +
+                    "playWhenReady=${target.playWhenReady}",
+            )
         }
         target.playWhenReady = false
         machine.markPrerolled()
@@ -1920,6 +2008,67 @@ class CrossfadePlayer(
         applyVolumes()
         invalidateState()
         notifyNextCueChanged(force = true, reason = "preload")
+    }
+
+    /**
+     * Schedules one bounded retry for an inactive-engine error or prepare failure, keyed by the
+     * expected next media id. A second failure for the same id only logs and never loops.
+     */
+    private fun scheduleInactivePreloadRetry(
+        engine: ExoPlayer,
+        itemId: String?,
+        reason: String,
+    ) {
+        if (released || externalMode) return
+        val next = logicalItems.getOrNull(currentIndex + 1) ?: return
+        if (itemId == null || itemId != next.mediaId) return
+        if (preloadRetryItemId != next.mediaId) {
+            handler.removeCallbacks(preloadRetryRunnable)
+            preloadRetryPending = false
+            preloadRetryItemId = next.mediaId
+            preloadRetryUsed = false
+        }
+        if (preloadRetryUsed) {
+            Log.d(
+                TAG,
+                "preload retry limit reached engine=${labelOf(engine)} nextId=${next.mediaId} " +
+                    "reason=$reason state=${engine.playbackState}",
+            )
+            return
+        }
+        if (preloadRetryPending) return
+        preloadRetryPending = true
+        handler.postDelayed(preloadRetryRunnable, PRELOAD_RETRY_DELAY_MS)
+        Log.d(
+            TAG,
+            "preload retry scheduled engine=${labelOf(engine)} nextId=${next.mediaId} " +
+                "reason=$reason delayMs=$PRELOAD_RETRY_DELAY_MS state=${engine.playbackState} " +
+                "currentMediaId=${engine.currentMediaItem?.mediaId}",
+        )
+    }
+
+    private fun runPreloadRetry() {
+        preloadRetryPending = false
+        if (released || externalMode) return
+        val itemId = preloadRetryItemId ?: return
+        val next = logicalItems.getOrNull(currentIndex + 1) ?: return
+        if (next.mediaId != itemId) return
+        val target = other(active)
+        val ready =
+            target.currentMediaItem?.mediaId == next.mediaId &&
+                target.playbackState == Player.STATE_READY
+        if (ready) {
+            Log.d(TAG, "preload retry skipped nextId=${next.mediaId} reason=already_ready")
+            return
+        }
+        preloadRetryUsed = true
+        Log.d(
+            TAG,
+            "preload retry attempt engine=${labelOf(target)} nextId=${next.mediaId} " +
+                "state=${target.playbackState} currentMediaId=${target.currentMediaItem?.mediaId} " +
+                "playWhenReady=${target.playWhenReady}",
+        )
+        preloadNext()
     }
 
     private fun isExternalMediaItem(item: MediaItem): Boolean =
@@ -1972,6 +2121,9 @@ class CrossfadePlayer(
         nextTargetGainDb = null
         nextTargetPeak = null
         val inactive = other(active)
+        handler.removeCallbacks(preloadRetryRunnable)
+        preloadRetryPending = false
+        preloadRetryItemId = null
         runCatching {
                 inactive.pause()
                 inactive.playWhenReady = false
@@ -2003,6 +2155,9 @@ class CrossfadePlayer(
         exitingExternal = true
         try {
             clearMixStateAndRestoreParameters(rewindPreparedIncoming = true)
+            handler.removeCallbacks(preloadRetryRunnable)
+            preloadRetryPending = false
+            preloadRetryItemId = null
             normalAdvanceArmed = false
             currentGains = CrossfadeGains.IDLE
             lastTickLogProgress = -1
@@ -2075,6 +2230,10 @@ class CrossfadePlayer(
 
     private fun clearEverything() {
         cancelCrossfade()
+        handler.removeCallbacks(preloadRetryRunnable)
+        preloadRetryPending = false
+        preloadRetryItemId = null
+        preloadRetryUsed = false
         machine.reset()
         logicalItems = emptyList()
         currentIndex = 0
@@ -2636,6 +2795,7 @@ class CrossfadePlayer(
         private const val MIX_PHASE_LOCK_INITIAL_COMPENSATION_MS = 10L
         private const val MIX_MIN_PLAYBACK_SPEED = 0.05f
         private const val MIX_MAX_PLAYBACK_SPEED = 8f
+        private const val PRELOAD_RETRY_DELAY_MS = 500L
 
         private val EXTRA_COMMANDS =
             intArrayOf(

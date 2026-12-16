@@ -335,7 +335,7 @@ class PlaybackQueueHandoffGainTest {
     }
 
     @Test
-    fun gainDataChangeDuringPreparedTrueMixDefersWithoutClearingIncomingGain() = withQueueApp(mixAnalysis = true) { app, platform, root ->
+    fun gainDataChangeDuringPreparedTrueMixRefreshesNextGainWithoutTouchingCurrent() = withQueueApp(mixAnalysis = true) { app, platform, root ->
         val aFile = File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) }
         val bFile = File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) }
         val a = track("a", aFile)
@@ -374,19 +374,29 @@ class PlaybackQueueHandoffGainTest {
             delay(120)
             player.trackGainCalls.clear()
             player.nextTrackGainCalls.clear()
+            platform.logs.clear()
 
+            // A prepared true mix still needs the next target gain. A new measurement must
+            // refresh the next gain (cue readiness / quick mix) without touching the audible
+            // current target or cancelling the prepared plan.
+            saveMeasurement(app, b, bFile, lufs = -6.0)
+            val newTarget = expectedMeasuredGain(-6.0)
             queue.onGainDataChanged("b")
-            delay(150)
+            awaitCondition {
+                player.nextTrackGainCalls.any { it != null && abs(it - newTarget) <= eps }
+            }
+            delay(80)
 
             assertTrue(
-                "prepared mix must not re-apply or clear the incoming target",
+                "prepared mix refresh must not re-apply the current target",
                 player.trackGainCalls.isEmpty(),
             )
+            assertEquals(newTarget, player.nextTrackGainCalls.last()!!, eps)
+            assertTrue(platform.logs.any { it.contains("next gain preload start id=b") })
+            assertTrue(platform.logs.any { it.contains("next gain ready id=b") })
             assertTrue(
-                "prepared mix must not clear/set the next target",
-                player.nextTrackGainCalls.isEmpty(),
+                platform.logs.none { it.contains("refresh deferred (transition busy)") }
             )
-            assertTrue(platform.logs.any { it.contains("transition busy") })
         } finally {
             player.notifyPlaying(false)
             runBlocking { queue.close().join() }
