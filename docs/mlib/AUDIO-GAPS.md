@@ -1,6 +1,6 @@
 # MLib — Áudio: estado atual e pontos por fechar
 
-**Data:** 16-12-2026 (atualizado com a 0.1.50, normalização de loudness medida P1 ao nível da faixa na 0.1.60, timeline gapless/Mix beat sync S1/S2 na 0.2.1 publicada em 16-12-2026 e interações manuais de mistura na 0.2.2 publicada em 16-12-2026); proposta de EQ personalizado registada em 10-12-2026
+**Data:** 16-12-2026 (atualizado com a 0.1.50, normalização de loudness medida P1 ao nível da faixa na 0.1.60, timeline gapless/Mix beat sync S1/S2 na 0.2.1 publicada em 16-12-2026, interações manuais de mistura na 0.2.2 publicada em 16-12-2026 e hotfix de cue/mistura na 0.2.3 publicada em 16-12-2026); proposta de EQ personalizado registada em 10-12-2026
 **Âmbito:** reprodução Android/shared, downloads/streaming, player desktop e servidor.
 **Método:** revisão estática do código + roadmap/verificação; sem dispositivo, sem saída de áudio física.
 
