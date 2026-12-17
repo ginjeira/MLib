@@ -1,0 +1,86 @@
+# Wave 3 — Onboarding do utilizador
+
+**Estado:** `em validação` (17-12-2026)
+**Regra:** só passa a `fechada` depois da validação do owner no ambiente real (TDLib/Telegram reais + browser/dispositivo + servidor real).
+**Dependência:** implementada em 17-12-2026 em paralelo com a **W5.1b** do MLib Web; a decisão de posse de perfis está registada em **D-067** (`docs/mlib/DECISIONS.md`).
+
+## Nota de processo
+
+A W3 foi implementada em conjunto com a **W5.1b** do Web antes do fecho formal da W1 e da W2 (ambas permanecem `em validação`) e sem declaração de fecho da W3. Esta exceção pontual foi necessária porque o wizard de onboarding do Web (W5.1b) depende do contrato `/api/onboarding/*` da W3. Não altera o estado das restantes waves: W1 e W2 continuam em validação, a W3 fica em validação e a W4–W7 não foram iniciadas. A validação real continua pendente e o fecho da W3 não é declarado.
+
+## Objetivo e âmbito entregue
+
+Cada perfil liga a sua conta Telegram e fica operacional:
+
+- **Posse por perfil (D-067):** diretórios por perfil `<data>/profiles/<id>/` (`library.db`, preferências, `telegram/`, `tdlib.key`, `sync.key`, `cache/`) e base de dados global de autenticação `<data>/server.db` (contas, sessões, perfis e metadados de onboarding). As colunas `profile_id` legadas ficam inertes/legacy e não constituem um modelo misto de posse. A migração legacy (`ServerDataMigrator`) copia a biblioteca e ficheiros auxiliares do perfil 1 e as linhas de autenticação para `server.db` de forma idempotente, preservando os dados legados e deixando os ficheiros legacy no lugar para rollback.
+- **`ProfileRuntimeManager`:** runtimes por perfil carregados de forma preguiçosa, com serialização de **um único runtime ativo por processo** (mutex global + mutex por perfil). Trocar de perfil fecha primeiro o runtime/TDLib ativo e só depois abre os diretórios do perfil seguinte. Motivo: os singletons `AppText`/`Knowledge` e o loop global de receção TDLib continuam process-wide; a concorrência worker-por-perfil/deglobalização fica para a W7.
+- **Adapter real de onboarding:** `RealOnboardingRuntime` embrulha `SpotygramApp`/Telegram/Library/CloudSync por perfil, mais um provider fake para testes de contrato/isolamento. Ativação no `ServerMain` é estritamente preguiçosa (sem abrir o perfil 1 nem forçar `telegram_connected` no arranque).
+- **Telegram:** estados de telefone, código, reenvio, password 2FA e QR (`requestQr`/`cancelQr`); logout; guarda contra troca de conta/`telegram_user_id` inesperado antes de avançar; normalização/máscara de telefone; `flood_wait`/`telegram_busy` mapeados.
+- **Bot:** `check` (valida presença/conversa com o bot configurado) e `start` (`/start` explícito), estados `unknown`/`present`/`not_started`/`start_requested`/`error`.
+- **Destino:** pesquisa/listagem de chats (`role=destination`), validação `can_post` e rejeição de chats inválidos (bot, storage CloudSync, `mlib-*`); guarda de estado no `complete`.
+- **Origens:** seleção de chats (`role=source`) e indexação inicial em background com progresso (`processed`/`total`/`currentTitle`/`state`) e retoma após reinício/abertura do runtime.
+- **CloudSync:** skip ou restauro opcional; `CloudSync.restoreOnly` seguro e apenas de leitura, sem criação de canal, escritas, snapshots, compactação ou eliminação de mensagens; para o worker de sync antes de importar o código de recuperação; o código de recuperação nunca é persistido nem devolvido nas respostas.
+- **Gate de setup:** `403 setup_required` em `/api/tracks` e `/api/stream/{trackId}` para perfis com sessão autenticada e onboarding incompleto, antes de resolver runtime/cache; perfis `ready` usam routing/cache com âmbito do perfil da sessão.
+- **Compatibilidade W1:** sem cookie de sessão, o Bearer de serviço W1 continua a mapear para o perfil 1 (com os media roots W1); uma sessão válida prevalece sempre e é filtrada pelo perfil da sessão. Nenhum `profile_id` enviado pelo cliente é usado para autorização/escrita.
+- **Endpoints `/api/onboarding/*`:** todos exigem sessão + CSRF nas escritas, devolvem `Cache-Control: no-store` e derivam o perfil exclusivamente da sessão.
+
+## Endpoints
+
+| Método e caminho | Finalidade |
+| --- | --- |
+| `GET /api/onboarding/status` | Estado completo do onboarding do perfil: `state`, `telegramLinked`, `telegram` (estado/máscara/código/QR/erro), `bot`, `destination`/`canPost`, `sources`, `cloudsync`, `indexing`, `canComplete`. |
+| `POST /api/onboarding/telegram/start` | Inicia o cliente Telegram do perfil e devolve o estado atualizado. |
+| `POST /api/onboarding/telegram/phone` | Submete `{phone}` normalizado. |
+| `POST /api/onboarding/telegram/code` | Submete `{code}` de verificação. |
+| `POST /api/onboarding/telegram/code/resend` | Reenvia o código. |
+| `POST /api/onboarding/telegram/password` | Submete `{password}` 2FA. |
+| `POST /api/onboarding/telegram/qr` | Inicia autenticação por QR e devolve `telegram.qr.link`. |
+| `POST /api/onboarding/telegram/qr/cancel` | Cancela o QR e volta a telefone. |
+| `POST /api/onboarding/telegram/logout` | Termina a sessão Telegram do perfil e limpa o estado ligado. |
+| `POST /api/onboarding/bot/check` | Verifica a presença/conversa com o bot configurado. |
+| `POST /api/onboarding/bot/start` | Solicita `/start` ao bot. |
+| `POST /api/onboarding/destination` | Guarda `{chatId}` destino validado com `canPost` e avança para `pending_sources`. |
+| `POST /api/onboarding/cloud-sync` | `{mode: "skip" | "restore", recoveryCode?}`; restauro opcional `restoreOnly`. |
+| `POST /api/onboarding/sources` | Guarda `{sourceIds}` e inicia indexação em background. |
+| `POST /api/onboarding/complete` | Valida Telegram/bot/destino/origens e marca o perfil `ready` (inicia/retoma indexação). |
+| `GET /api/onboarding/chats?role=destination` ou `role=source` com `query=` | Pesquisa chats Telegram filtrados para destino ou origem. |
+
+Rotas de produto: `GET /api/tracks` e `GET /api/stream/{trackId}` com gate `403 setup_required` para sessões incompletas; `ready` usa o runtime/cache do perfil; Bearer W1 mantém o perfil 1.
+
+## Implementação
+
+- `server/src/main/kotlin/app/spotygram/Onboarding.kt` — serviço/estados de onboarding, normalização de telefone, definições de runtime/provider, `statusJson`, ações Telegram/bot/destino/CloudSync/origens, `complete` e indexação em background.
+- `server/src/main/kotlin/app/spotygram/ProfileRuntimeManager.kt` — registo preguiçoso de runtimes por perfil com serialização single-active-runtime, cache de média por perfil e fecho limpo.
+- `server/src/main/kotlin/app/spotygram/RealOnboardingRuntime.kt` — adaptador real sobre `SpotygramApp`/Telegram/Library/CloudSync com verificação de identidade Telegram e operações de bot/chat/indexação.
+- `server/src/main/kotlin/app/spotygram/ServerDataMigrator.kt` — migração idempotente legacy para `<data>/profiles/<id>/` + `<data>/server.db`.
+- `server/src/main/kotlin/app/spotygram/ServerConfig.kt`, `ServerPlatform.kt`, `ServerMain.kt`, `ServerAuth.kt`, `MediaCache.kt`, `HttpApi.kt` — `profileRoot`/`profileCacheDir`/`serverDbFile`, plataforma por perfil, arranque preguiçoso, metadados de onboarding, cache por perfil, gate/routing de onboarding e rotas `/api/onboarding/*`.
+- `shared/src/main/kotlin/app/spotygram/CloudSync.kt` — `restoreOnly` (read-only, sem criação de canal/escritas/compactação) e `CloudSyncUnavailableException`.
+- Testes: `OnboardingApiTest`, `ProfileRuntimeManagerTest`, `CloudSyncRestoreTest`, além de atualizações a `ServerAuthTest`/`ServerPlatformTest` e contrato HTTP live existente.
+
+## Evidência de validação (17-12-2026)
+
+| Comando / verificação | Resultado |
+| --- | --- |
+| `./gradlew :server:test` | **12 suites / 87 testes, 0 falhas** (inclui `OnboardingApiTest`, `ProfileRuntimeManagerTest`, `CloudSyncRestoreTest`, `ServerAuthHttpContractTest`). |
+| Contrato HTTP live | Fluxo HTTP real em processo com dois/três clientes tipo browser (`CookieManager`): cookie + CSRF em todas as escritas de onboarding, isolamento entre perfis (perfil incompleto `403 setup_required` antes de runtime/cache; perfil `ready` vê só o seu runtime/cache; `profile_id` do cliente ignorado), Bearer W1 -> perfil 1, `no-store`, `Retry-After`/erros e restauro CloudSync sem expor o código de recuperação. |
+| `./gradlew :desktop:test` | **121 suites / 1674 testes, 0 falhas** (inclui `CloudSyncRestoreTest` no servidor; `MixInteractionQueueTest` re-executado determinístico verde). |
+| `npm test -- --run` em `web/` | **9 ficheiros / 82 testes, 0 falhas** (wizard W5.1b contra o contrato W3). |
+| `npm run typecheck` e `npm run build` em `web/` | Passaram. |
+| `./gradlew :app:compileDebugKotlin --offline` (compile-only) | Passou com a opção documentada `-PmlibRequireNativeLicenses=false`: no ambiente de validação faltam os ficheiros de licença nativos em `/root/.local/state/mlib/tdlib-src/LICENSE_1_0.txt` e `/root/.local/state/mlib/native/openssl/LICENSE.txt` (o comando sem a opção falha apenas no `verifyNativeLicenses`, antes de compilar). Sem alterações de comportamento em `app/`. |
+| `./gradlew :app:lintDebug --offline --dependency-verification=lenient` (com `-PmlibRequireNativeLicenses=false`) | Build concluído com sucesso; aviso de verificação de dependências do classpath destacado do lint (artefactos `lint-32.1.1`/`groovy`/`uast` não fixados no metadata offline; CI usa `--dependency-verification=lenient`). |
+
+## Limitações e TODOs conhecidos
+
+- **Validação real pendente:** TDLib/Telegram reais (telefone/código/2FA/QR, bot, destino `can_post`, indexação), browser/dispositivo live e ambiente real do owner não validados; os testes usam adapter fake/contrato live em processo.
+- **Concorrência:** apenas um runtime ativo por processo (serializado); worker por perfil/deglobalização de `AppText`/`Knowledge` e concorrência real entre perfis ficam para a **W7**.
+- **CloudSync:** `restoreOnly` não reativa o sync outbound depois do restauro (o worker fica parado por segurança); reativar sincronização após onboarding requer decisão/fluxo posterior.
+- **UI/mapeamento de erros:** alguns códigos de erro raros do servidor mapeiam para mensagem genérica na UI; estados de email-code (`authorizationStateWaitEmailAddress`/`WaitEmailCode`) são expostos como `waiting_code`, sem UI dedicada de email.
+- **Destino revogado:** se o destino perder `can_post` no `complete`, o servidor rejeita (`cannot_post`) e mantém o perfil em `pending_sources`; o painel Web não volta a expor o picker de destino nesse caso.
+- **Migração legacy:** o migrador copia `library.db` e ficheiros auxiliares (`preferences`, `telegram`, chaves), mas não copia ficheiros de média legacy existentes fora dessas pastas.
+
+## Critérios de fecho ainda pendentes
+
+1. Validar no ambiente real do owner: três perfis com contas Telegram distintas; um perfil incompleto não vê biblioteca nem consome TDLib (`403 setup_required`); reinício preserva o passo de onboarding; fluxo Telegram/bot/destino/origens/CloudSync/indexação de ponta a ponta.
+2. Validar `restoreOnly` com dados CloudSync reais (favoritas/capas/playlists/álbuns/definições) e confirmar que não cria canais nem escreve.
+3. Confirmar compatibilidade W1 Bearer -> perfil 1 e migração de uma instalação legacy preservando biblioteca/sessões.
+4. Registar os resultados neste documento e mudar o estado para `fechada`; só então avançar formalmente para a W4.

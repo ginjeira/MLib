@@ -153,6 +153,8 @@ Está aberta no servidor a escolha entre:
 
 **Recomendação:** adoptar **um único modelo autoritativo** — preferencialmente a BD partilhada com `profile_id` e filtragem obrigatória por sessão/perfil, salvo se a validação técnica do dispatcher TDLib/singletons obrigar ao fallback de processo por perfil. É obrigatório **rejeitar um modelo misto ambíguo** (parte dos dados globais, parte por perfil, sem regra única): a decisão tem de estar fechada na W2 do servidor **antes** da implementação do Web de biblioteca/player, com testes de isolamento por perfil. O Web trata o perfil como derivado exclusivamente da sessão autenticada.
 
+**Nota de fecho (17-12-2026):** decisão resolvida em **D-067** — diretórios por perfil `<data>/profiles/<id>/` + base de dados global de autenticação `<data>/server.db`, com `profile_id` legado/inerte, um único runtime ativo serializado por processo na W3 (worker-por-perfil/deglobalização na W7), Bearer W1 -> perfil 1, migração legacy preservada, `CloudSync.restoreOnly` apenas de leitura e nenhuma autorização por `profile_id` do cliente. Evidência em [server/wave-3-closure.md](../server/wave-3-closure.md). O texto original acima mantém-se como histórico.
+
 ## 6. Segurança, offline e PWA
 
 ### 6.1 Segurança Web/servidor

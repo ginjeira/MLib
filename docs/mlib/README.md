@@ -41,15 +41,16 @@ This directory contains the product specification, architecture, source-project 
 | [Independent identity](INDEPENDENT-IDENTITY.md) | Separate installation, storage, signing and release identity |
 | [Persistence and sync](PERSISTENCE-AND-SYNC.md) | Local schema, CloudSync protocol and recovery-key model |
 | [MCat Player port status](MCAT-PLAYER-PORT-STATUS.md) | Current parity matrix, remaining port work and release impact |
-| [Server waves](SERVER-WAVES.md) | MLib Server execution waves: W1 em validação, W2 em validação (dependência W5.1a), W3+ não iniciadas |
+| [Server waves](SERVER-WAVES.md) | MLib Server execution waves: W1 em validação, W2 em validação (dependência W5.1a), W3 em validação (implementada 17-12-2026 com W5.1b, D-067), W4+ não iniciadas |
 | [Server wave 1 closure](server/wave-1-closure.md) | Wave 1 fundações do servidor: âmbito entregue, evidência, segurança HTTP RC1 e validação do owner pendente |
 | [Server wave 2 closure](server/wave-2-closure.md) | Wave 2 acesso e administração: implementada em 17-12-2026 como dependência da W5.1a (`em validação`), scope, endpoints, segurança, 66 testes/contrato HTTP live e validação do owner pendente |
+| [Server wave 3 closure](server/wave-3-closure.md) | Wave 3 onboarding do utilizador: implementada em 17-12-2026 com a W5.1b (`em validação`), diretórios por perfil + auth global (D-067), migração legacy, runtime único serializado, endpoints `/api/onboarding/*`, gate `403 setup_required`, CloudSync `restoreOnly`, 12 suites / 87 testes + contrato HTTP live, validação real TDLib/Telegram/browser/owner pendente |
 | [Web programme waves](WEB-WAVES.md) | MLib Web reference/tracking document: programme decisions, wave states, boundaries and parity governance |
 | [Web wave 1 audit](web/wave-1-audit.md) | Static evaluation of MCat-Player capabilities vs MLib, classifications and questions for Wave 2 |
 | [Web wave 2 spec](web/wave-2-spec.md) | Proposed Wave 2 specifications/decisions for manual mix, next quick mix, cue state, mix-queue blend and Web scope |
 | [Web wave 3 impl](web/wave-3-impl.md) | Wave 3 kickoff/implementation record: Kotlin shared and Android wiring for MIX-01..04 (0.2.9 published 17-12-2026; Wave 3 fechada em 17-12-2026 por validação do owner, com ressalva Robolectric/Media3 aceite) |
 | [Web wave 4 plan](web/wave-4-plan.md) | Plano da Wave 4 (MLib Web: arquitectura, contrato API, playback/mix, auth/perfis, PWA/offline, fases MVP e slices W5); fechado em 17-12-2026 por mandato de avanço do owner |
-| [Web wave 5 impl](web/wave-5-impl.md) | Wave 5 kickoff/implementation record: `web/` React/Vite/TypeScript/PWA concluída (W5.0, 17-12-2026) e W5.1a auth/access foundation concluída (17-12-2026, com W2 do servidor em validação; 56 testes Web, 66 servidor); W5.1b onboarding (Server W3) e W5.2–W5.5 pendentes; baseline 0.2.9/main 4a11b86 |
+| [Web wave 5 impl](web/wave-5-impl.md) | Wave 5 implementation record: W5.0 fundação Web, W5.1a auth/access e W5.1b onboarding wizard implementados (17-12-2026, com Server W3 em validação; 82 testes Web, 87 servidor, 1674 desktop); W5.1 em validação (validação real servidor/Telegram/browser/owner pendente); W5.2 próxima pendente do Server W4; W5.2–W5.5 pendentes; baseline 0.2.9/main 4a11b86 |
 | [Product and UX proposal](PRODUCT-UX-PROPOSAL.md) | What to keep/change/reject, new features and Spotify-inspired UI direction |
 | [Playlist tree plan](PLAYLIST-TREE-PLAN.md) | Proposed nested playlist folders, recursive playback and Android Auto semantics |
 | [Metadata bulk update](METADATA-BULK-UPDATE.md) | Metadata provenance, locks, M1 local fill and M2 online lookup |

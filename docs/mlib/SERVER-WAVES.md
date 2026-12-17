@@ -17,7 +17,7 @@ Registado a **23-11-2026**. Projecto separado da app Android.
 |---|---|
 | 1 — Fundações | **em validação** (evidência em `docs/mlib/server/wave-1-closure.md`) |
 | 2 — Acesso | **em validação** (implementada em 17-12-2026 como dependência da W5.1a do Web; servidor 66 testes, Web 56 testes/typecheck/build, contrato HTTP live; exceção de processo registada em `docs/mlib/server/wave-2-closure.md`; W1 continua em validação e W3+ não iniciadas) |
-| 3 — Onboarding | não iniciada |
+| 3 — Onboarding | **em validação** (implementada em 17-12-2026 em paralelo com a W5.1b do Web; perfil próprio `<data>/profiles/<id>/` + auth global `<data>/server.db`, migração legacy, runtime único serializado, endpoints `/api/onboarding/*`, gate `403 setup_required`, CloudSync `restoreOnly`; servidor 12 suites / 87 testes, Web 82 testes, desktop 1674 testes, contrato HTTP live; validação real TDLib/Telegram/browser/owner pendente; evidência em `docs/mlib/server/wave-3-closure.md` e decisão em D-067; W1/W2 continuam em validação e W4+ não iniciadas) |
 | 4 — Biblioteca | não iniciada |
 | 5 — Player | não iniciada |
 | 6 — Aquisição | não iniciada |
