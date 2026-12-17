@@ -29,6 +29,7 @@ This directory contains the product specification, architecture, source-project 
 | [News/traffic plan](NEWS-TRAFFIC-PLAN.md) | Proposed/backlog RDS-TA-like automatic news/traffic interruption for IP radio; not implemented |
 | [Implementation audit](IMPLEMENTATION-AUDIT.md) | Current source state, identity changes and validation evidence |
 | [Crossfade and normalization audit](CROSSFADE-NORMALIZATION-AUDIT.md) | Crossfade gain/timing findings, P0 status, P1 track-level loudness status and remaining album/device validation |
+| [Mix and crossfade independent review](MIX-CROSSFADE-REVIEW.md) | Revisão independente (22-12-2026) ao processo de mix/crossfade na 0.2.6 (main `d720c2b`): achados P0/P1, lacunas de testes/dispositivo, comparação MCat-Player e plano de remediação |
 | [Loudness normalization](LOUDNESS-NORMALIZATION.md) | 0.2.0 normalization architecture plus 0.2.1 Mix beat analysis, gapless timeline and phase-lock: measurement, unified DSP/EQ/true-peak limiter, ReplayGain/fallback policy, retries, cache, CTA-2075 disabled and limitations |
 | [Audio gaps](AUDIO-GAPS.md) | Current audio state, open product gaps (gapless, custom EQ, per-surface EQ) and evidence |
 | [Audio quality plan](AUDIO-QUALITY-PLAN.md) | Equalizer presets, normalization/ReplayGain, measured loudness, crossfade implementation detail, custom EQ MVP implemented and per-surface backlog |
