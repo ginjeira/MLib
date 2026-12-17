@@ -7,6 +7,8 @@
 **Baseline MLib:** branch `main`, commit `c4dc42884cddc72cf0c47cf4d83f00c99a817efd` (16-12-2026 01:21:29Z, 1 commit após a tag `v0.2.1`; versão `0.2.1`)  
 **Baseline MCat-Player:** branch `main`, commit `3dab57b397fa08abbd587c087cc53f61a1db41ef` (16-12-2026 00:16:48Z); repositório privado congelado como referência  
 **Especificação de entrada:** [wave-2-spec.md](wave-2-spec.md) e decisões D-061 a D-065 em [DECISIONS.md](../DECISIONS.md)  
+**Remediação implementada (0.2.7 em preparação):** o commit `f83d1cd` em `main` endereça os achados P0/P1 da revisão independente de mix/crossfade (sem tag/release/commit de release nesta preparação), com **app 40 testes, 0 falhas**, **121 suites / 1670 testes desktop, 0 falhas** e servidor inalterado 7 suites / 52 testes, 0 falhas; compile/assemble/lint Android locais passaram com flags do SDK. Foi adicionada infraestrutura de testes Android em `app/` (Robolectric/Media3, ExoPlayer com guião e semântica real do wrapper Media3, nos testes unitários da app em CI), que não substitui áudio/foco/Android Auto reais. **A validação em dispositivo físico/Android Auto/Media Session/teclas/foco e o fecho da Wave 3 permanecem pendentes; a Wave 3 continua em curso.**
+
 **Alterações de código:** slices 1 (política/cue partilhados), 2 (núcleo MIX-01/MIX-02/MIX-03), 3 (MIX-04) e 4 (UI Android) — incluídas na 0.2.2 publicada em 16-12-2026, com hotfix de cue/mistura/botão Mix incluído na 0.2.3 publicada em 16-12-2026 (run `49821290198`), hotfix de pré-carregamento do ganho seguinte durante mix preparado e diagnósticos de cue incluído na 0.2.4 publicada em 16-12-2026 (run `49839575756`) hotfix de gestão de cue/deck sempre acionável incluído na 0.2.5 publicada em 16-12-2026 (run `49893169941`) e hotfix de cue/Seguinte após salto duro incluído na 0.2.6 publicada em 16-12-2026 (run `49901183711`); compilação/build/lint Android e release APK verificados localmente e em CI; validação física em dispositivo/Android Auto/Media Session/teclas pendente
 
 ## 1. Objectivo
@@ -91,7 +93,7 @@ Os documentos de release de 0.2.1 registam **1570 testes desktop, 0 falhas** (D-
 
 ## 6. Revisão independente (22-12-2026)
 
-Revisão independente ao processo de mix e crossfade contra a baseline 0.2.6 (`main` `d720c2b`), documentada em [MIX-CROSSFADE-REVIEW.md](../MIX-CROSSFADE-REVIEW.md): identifica problemas sistémicos de desenho (fontes de verdade acopladas, posse de decks, duplo dono de ganho, assincronia) traduzidos em achados P0/P1, lacunas de testes de `app/`/dispositivo e um plano de remediação. A Wave 3 permanece **em curso**; a remediação dos P0 está pendente e não foi feita qualquer alteração de código nem release nesta revisão.
+Revisão independente ao processo de mix e crossfade contra a baseline 0.2.6 (`main` `d720c2b`), documentada em [MIX-CROSSFADE-REVIEW.md](../MIX-CROSSFADE-REVIEW.md): identifica problemas sistémicos de desenho (fontes de verdade acopladas, posse de decks, duplo dono de ganho, assincronia) traduzidos em achados P0/P1, lacunas de testes de `app/`/dispositivo e um plano de remediação. A remediação dos P0/P1 foi implementada no commit `f83d1cd` em `main` (0.2.7 em preparação; app 40 testes e desktop 121 suites / 1670 testes, 0 falhas; infraestrutura de testes Android Robolectric/Media3 adicionada; sem tag/release). A Wave 3 permanece **em curso**; a validação em dispositivo físico/Android Auto/Media Session/teclas/foco e o registo de fecho continuam pendentes.
 
 ## 7. Estado desta entrada
 
