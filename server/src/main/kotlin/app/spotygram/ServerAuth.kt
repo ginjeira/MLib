@@ -17,24 +17,50 @@ internal class ApiError(
 
 internal object ServerAuthSchema {
     const val STATE_PENDING_TELEGRAM = "pending_telegram"
+    const val STATE_PENDING_DESTINATION = "pending_destination"
+    const val STATE_PENDING_SOURCES = "pending_sources"
+    const val STATE_READY = "ready"
+
+    val STATES =
+        setOf(
+            STATE_PENDING_TELEGRAM,
+            STATE_PENDING_DESTINATION,
+            STATE_PENDING_SOURCES,
+            STATE_READY,
+        )
+
+    private val profileColumns =
+        linkedMapOf(
+            "account_id" to "INTEGER",
+            "setup_state" to "TEXT NOT NULL DEFAULT '$STATE_PENDING_TELEGRAM'",
+            "telegram_user_id" to "INTEGER",
+            "telegram_username" to "TEXT NOT NULL DEFAULT ''",
+            "telegram_linked_at" to "INTEGER",
+            "bot_username" to "TEXT NOT NULL DEFAULT ''",
+            "bot_status" to "TEXT NOT NULL DEFAULT 'unknown'",
+            "destination_id" to "INTEGER",
+            "destination_title" to "TEXT NOT NULL DEFAULT ''",
+            "destination_can_post" to "INTEGER NOT NULL DEFAULT 0",
+            "cloud_sync_mode" to "TEXT NOT NULL DEFAULT 'skip'",
+            "cloud_sync_state" to "TEXT NOT NULL DEFAULT 'none'",
+            "cloud_sync_message" to "TEXT",
+            "indexing_state" to "TEXT NOT NULL DEFAULT 'idle'",
+            "indexing_processed" to "INTEGER NOT NULL DEFAULT 0",
+            "indexing_total" to "INTEGER NOT NULL DEFAULT 0",
+            "indexing_current_title" to "TEXT",
+            "indexing_message" to "TEXT",
+            "updated_at" to "INTEGER",
+            "ready_at" to "INTEGER",
+        )
 
     fun ensure(db: SqlDatabase) {
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS server_profiles(id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL)"
         )
-        if (!hasColumn(db, "server_profiles", "account_id")) {
-            db.execSQL("ALTER TABLE server_profiles ADD COLUMN account_id INTEGER")
-        }
-        if (!hasColumn(db, "server_profiles", "setup_state")) {
-            db.execSQL(
-                "ALTER TABLE server_profiles ADD COLUMN setup_state TEXT NOT NULL DEFAULT '$STATE_PENDING_TELEGRAM'"
-            )
-        }
-        if (!hasColumn(db, "server_profiles", "telegram_linked_at")) {
-            db.execSQL("ALTER TABLE server_profiles ADD COLUMN telegram_linked_at INTEGER")
-        }
-        if (!hasColumn(db, "server_profiles", "ready_at")) {
-            db.execSQL("ALTER TABLE server_profiles ADD COLUMN ready_at INTEGER")
+        for ((column, definition) in profileColumns) {
+            if (!hasColumn(db, "server_profiles", column)) {
+                db.execSQL("ALTER TABLE server_profiles ADD COLUMN $column $definition")
+            }
         }
         db.execSQL(
             "INSERT OR IGNORE INTO server_profiles(id,name,created_at) VALUES(1,'Owner',?)",
@@ -66,6 +92,20 @@ internal object ServerAuthSchema {
                 "revoked_at INTEGER)"
         )
         db.execSQL(
+            "CREATE TABLE IF NOT EXISTS onboarding_sources(" +
+                "profile_id INTEGER NOT NULL REFERENCES server_profiles(id) ON DELETE CASCADE," +
+                "chat_id INTEGER NOT NULL," +
+                "title TEXT NOT NULL," +
+                "selected INTEGER NOT NULL DEFAULT 1," +
+                "updated_at INTEGER NOT NULL," +
+                "PRIMARY KEY(profile_id, chat_id))"
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS server_migrations(" +
+                "id TEXT PRIMARY KEY," +
+                "applied_at INTEGER NOT NULL)"
+        )
+        db.execSQL(
             "CREATE INDEX IF NOT EXISTS idx_server_accounts_profile_id ON server_accounts(profile_id)"
         )
         db.execSQL(
@@ -82,7 +122,7 @@ internal object ServerAuthSchema {
         )
     }
 
-    private fun hasColumn(db: SqlDatabase, table: String, column: String): Boolean =
+    fun hasColumn(db: SqlDatabase, table: String, column: String): Boolean =
         db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
             while (cursor.moveToNext()) if (cursor.getString(1) == column) return true
             false
@@ -182,7 +222,7 @@ internal class ServerAuthService(
     private val db: SqlDatabase,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
-    private val secretBox = SecretBox { config.databaseKey() }
+    private val secretBox = SecretBox { config.serverSecretKey() }
 
     init {
         ServerAuthSchema.ensure(db)
@@ -716,7 +756,7 @@ internal class ServerAuthService(
     }
 
     fun csrfFor(rawSessionToken: String): String {
-        val key = Base64.getDecoder().decode(config.databaseKey())
+        val key = Base64.getDecoder().decode(config.serverSecretKey())
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(key, "HmacSHA256"))
         return Base64.getUrlEncoder()

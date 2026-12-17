@@ -14,8 +14,15 @@ import {
   type LoginResponse,
   type LogoutResponse,
   type OkResponse,
+  type OnboardingChatsResponse,
+  type OnboardingCloudSyncRequest,
+  type OnboardingDestinationRequest,
+  type OnboardingSourcesRequest,
   type OnboardingStatusResponse,
   type SessionResponse,
+  type TelegramCodeRequest,
+  type TelegramPasswordRequest,
+  type TelegramPhoneRequest,
   type VersionResponse,
 } from './types';
 
@@ -57,6 +64,43 @@ export interface ApiClient {
   enableAccount(id: string, signal?: AbortSignal): Promise<AccountActionResponse>;
   revokeAccountSessions(id: string, signal?: AbortSignal): Promise<OkResponse>;
   getOnboardingStatus(signal?: AbortSignal): Promise<OnboardingStatusResponse>;
+  startTelegram(signal?: AbortSignal): Promise<OnboardingStatusResponse>;
+  submitTelegramPhone(
+    body: TelegramPhoneRequest,
+    signal?: AbortSignal,
+  ): Promise<OnboardingStatusResponse>;
+  submitTelegramCode(
+    body: TelegramCodeRequest,
+    signal?: AbortSignal,
+  ): Promise<OnboardingStatusResponse>;
+  resendTelegramCode(signal?: AbortSignal): Promise<OnboardingStatusResponse>;
+  submitTelegramPassword(
+    body: TelegramPasswordRequest,
+    signal?: AbortSignal,
+  ): Promise<OnboardingStatusResponse>;
+  startTelegramQr(signal?: AbortSignal): Promise<OnboardingStatusResponse>;
+  cancelTelegramQr(signal?: AbortSignal): Promise<OnboardingStatusResponse>;
+  logoutTelegram(signal?: AbortSignal): Promise<OnboardingStatusResponse>;
+  checkBot(signal?: AbortSignal): Promise<OnboardingStatusResponse>;
+  startBot(signal?: AbortSignal): Promise<OnboardingStatusResponse>;
+  setOnboardingDestination(
+    body: OnboardingDestinationRequest,
+    signal?: AbortSignal,
+  ): Promise<OnboardingStatusResponse>;
+  updateCloudSync(
+    body: OnboardingCloudSyncRequest,
+    signal?: AbortSignal,
+  ): Promise<OnboardingStatusResponse>;
+  setOnboardingSources(
+    body: OnboardingSourcesRequest,
+    signal?: AbortSignal,
+  ): Promise<OnboardingStatusResponse>;
+  completeOnboarding(signal?: AbortSignal): Promise<OnboardingStatusResponse>;
+  getOnboardingChats(
+    role: 'destination' | 'source',
+    query?: string,
+    signal?: AbortSignal,
+  ): Promise<OnboardingChatsResponse>;
 }
 
 function normaliseBaseUrl(baseUrl: string): string {
@@ -291,6 +335,76 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       }),
     getOnboardingStatus: (signal?: AbortSignal) =>
       request<OnboardingStatusResponse>('/api/onboarding/status', { signal }),
+    startTelegram: (signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/telegram/start', 'POST', {}, {
+        signal,
+      }),
+    submitTelegramPhone: (body: TelegramPhoneRequest, signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/telegram/phone', 'POST', body, {
+        signal,
+      }),
+    submitTelegramCode: (body: TelegramCodeRequest, signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/telegram/code', 'POST', body, {
+        signal,
+      }),
+    resendTelegramCode: (signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>(
+        '/api/onboarding/telegram/code/resend',
+        'POST',
+        {},
+        { signal },
+      ),
+    submitTelegramPassword: (body: TelegramPasswordRequest, signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/telegram/password', 'POST', body, {
+        signal,
+      }),
+    startTelegramQr: (signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/telegram/qr', 'POST', {}, {
+        signal,
+      }),
+    cancelTelegramQr: (signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/telegram/qr/cancel', 'POST', {}, {
+        signal,
+      }),
+    logoutTelegram: (signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/telegram/logout', 'POST', {}, {
+        signal,
+      }),
+    checkBot: (signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/bot/check', 'POST', {}, {
+        signal,
+      }),
+    startBot: (signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/bot/start', 'POST', {}, {
+        signal,
+      }),
+    setOnboardingDestination: (body: OnboardingDestinationRequest, signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/destination', 'POST', body, {
+        signal,
+      }),
+    updateCloudSync: (body: OnboardingCloudSyncRequest, signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/cloud-sync', 'POST', body, {
+        signal,
+      }),
+    setOnboardingSources: (body: OnboardingSourcesRequest, signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/sources', 'POST', body, {
+        signal,
+      }),
+    completeOnboarding: (signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/complete', 'POST', {}, {
+        signal,
+      }),
+    getOnboardingChats: (
+      role: 'destination' | 'source',
+      query?: string,
+      signal?: AbortSignal,
+    ) => {
+      const params = new URLSearchParams({ role });
+      if (query !== undefined) params.set('query', query);
+      return request<OnboardingChatsResponse>(`/api/onboarding/chats?${params.toString()}`, {
+        signal,
+      });
+    },
   };
 }
 

@@ -202,11 +202,123 @@ export type OnboardingState =
   | 'ready'
   | string;
 
+export type TelegramOnboardingStatus =
+  | 'closed'
+  | 'waiting_phone'
+  | 'waiting_code'
+  | 'waiting_password'
+  | 'waiting_qr'
+  | 'ready'
+  | 'error';
+
+export interface TelegramQrLink {
+  link: string;
+}
+
+export interface TelegramOnboardingState {
+  status: TelegramOnboardingStatus;
+  phoneMasked?: string | null;
+  codeLength?: number | null;
+  resendSeconds?: number | null;
+  qr?: TelegramQrLink | null;
+  error?: string | null;
+}
+
+export type BotOnboardingStatus =
+  | 'unknown'
+  | 'checking'
+  | 'present'
+  | 'not_started'
+  | 'start_requested'
+  | 'error';
+
+export interface BotOnboardingState {
+  username: string;
+  status: BotOnboardingStatus;
+}
+
+export interface OnboardingDestination {
+  id: string;
+  title: string;
+  canPost: boolean;
+}
+
+export interface OnboardingSource {
+  id: string;
+  title: string;
+  selected: boolean;
+}
+
+export interface CloudSyncState {
+  available: boolean;
+  state: 'none' | 'available' | 'restored' | 'error';
+  message?: string | null;
+}
+
+export type IndexingStatus = 'idle' | 'running' | 'done' | 'error';
+
+export interface IndexingState {
+  active: boolean;
+  state: IndexingStatus;
+  processed: number;
+  total: number;
+  currentTitle: string | null;
+  message: string | null;
+}
+
 export interface OnboardingStatusResponse {
   profile: { id: string; name: string };
   state: OnboardingState;
   telegramLinked: boolean;
+  telegram?: TelegramOnboardingState | null;
+  bot?: BotOnboardingState | null;
   destinationConfigured: boolean;
-  sources: unknown;
-  indexing: unknown;
+  destination?: OnboardingDestination | null;
+  sources?: OnboardingSource[] | null;
+  cloudsync?: CloudSyncState | null;
+  indexing?: Partial<IndexingState> | null;
+  canComplete?: boolean;
+}
+
+export interface OnboardingChatsQuery {
+  role: 'destination' | 'source';
+  query?: string;
+}
+
+export interface OnboardingChat {
+  id: string;
+  title: string;
+  type: string;
+  canPost?: boolean | null;
+  isMember?: boolean | null;
+  selected?: boolean;
+}
+
+export interface OnboardingChatsResponse {
+  items: OnboardingChat[];
+}
+
+export interface TelegramPhoneRequest {
+  phone: string;
+}
+
+export interface TelegramCodeRequest {
+  code: string;
+}
+
+export interface TelegramPasswordRequest {
+  password: string;
+}
+
+export interface OnboardingDestinationRequest {
+  chatId: string;
+}
+
+export interface OnboardingCloudSyncRequest {
+  mode: 'skip' | 'restore';
+  recoveryCode?: string;
+}
+
+export interface OnboardingSourcesRequest {
+  sourceIds: string[];
 }

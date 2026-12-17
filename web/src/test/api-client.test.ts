@@ -321,3 +321,137 @@ describe('auth, CSRF and admin API contract', () => {
     expect(calls[6]?.url).toBe('/api/onboarding/status');
   });
 });
+
+describe('onboarding API contract', () => {
+  const statusPayload = {
+    profile: { id: 'p1', name: 'Perfil' },
+    state: 'pending_telegram',
+    telegramLinked: false,
+    telegram: { status: 'waiting_phone', phoneMasked: '+351***678' },
+    bot: { username: 'mlib_bot', status: 'unknown' },
+    destinationConfigured: false,
+    destination: null,
+    sources: [] as Array<{ id: string; title: string; selected: boolean }>,
+    cloudsync: { available: false, state: 'none', message: null },
+    indexing: {
+      active: false,
+      state: 'idle',
+      processed: 0,
+      total: 0,
+      currentTitle: null,
+      message: null,
+    },
+    canComplete: false,
+  };
+
+  it('sends CSRF-protected JSON writes with the agreed paths and bodies', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, init });
+      if (url === '/api/onboarding/status') return jsonResponse(statusPayload);
+      if (url.startsWith('/api/onboarding/chats?')) {
+        return jsonResponse({ items: [{ id: 'c1', title: 'Chat', type: 'channel', canPost: true }] });
+      }
+      return jsonResponse(statusPayload);
+    });
+    const client = createApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    client.setCsrfToken('csrf-onboarding');
+
+    await client.getOnboardingStatus();
+    await client.startTelegram();
+    await client.submitTelegramPhone({ phone: '+351912345678' });
+    await client.submitTelegramCode({ code: '123456' });
+    await client.resendTelegramCode();
+    await client.submitTelegramPassword({ password: 'two-factor-secret' });
+    await client.startTelegramQr();
+    await client.cancelTelegramQr();
+    await client.logoutTelegram();
+    await client.checkBot();
+    await client.startBot();
+    await client.setOnboardingDestination({ chatId: 'dest-1' });
+    await client.updateCloudSync({ mode: 'restore', recoveryCode: 'RECOVERY-CODE' });
+    await client.updateCloudSync({ mode: 'skip' });
+    await client.setOnboardingSources({ sourceIds: ['src-1', 'src-2'] });
+    await client.completeOnboarding();
+    const chats = await client.getOnboardingChats('destination', 'fado');
+    expect(chats.items[0]).toMatchObject({ id: 'c1', canPost: true });
+    const chatsNoQuery = await client.getOnboardingChats('source');
+    expect(chatsNoQuery.items).toHaveLength(1);
+
+    const expectedWrites: Array<[string, Record<string, unknown>]> = [
+      ['/api/onboarding/telegram/start', {}],
+      ['/api/onboarding/telegram/phone', { phone: '+351912345678' }],
+      ['/api/onboarding/telegram/code', { code: '123456' }],
+      ['/api/onboarding/telegram/code/resend', {}],
+      ['/api/onboarding/telegram/password', { password: 'two-factor-secret' }],
+      ['/api/onboarding/telegram/qr', {}],
+      ['/api/onboarding/telegram/qr/cancel', {}],
+      ['/api/onboarding/telegram/logout', {}],
+      ['/api/onboarding/bot/check', {}],
+      ['/api/onboarding/bot/start', {}],
+      ['/api/onboarding/destination', { chatId: 'dest-1' }],
+      ['/api/onboarding/cloud-sync', { mode: 'restore', recoveryCode: 'RECOVERY-CODE' }],
+      ['/api/onboarding/cloud-sync', { mode: 'skip' }],
+      ['/api/onboarding/sources', { sourceIds: ['src-1', 'src-2'] }],
+      ['/api/onboarding/complete', {}],
+    ];
+
+    const writes = calls.filter((call) => {
+      const method = (call.init?.method ?? 'GET').toUpperCase();
+      return method === 'POST';
+    });
+    expect(writes).toHaveLength(expectedWrites.length);
+    expectedWrites.forEach(([path, body], index) => {
+      const call = writes[index];
+      expect(call?.url).toBe(path);
+      expect(call?.init?.method).toBe('POST');
+      expect(call?.init?.credentials).toBe('include');
+      expect(JSON.parse(String(call?.init?.body))).toEqual(body);
+      const headers = call?.init?.headers as Record<string, string>;
+      expect(headers['X-CSRF-Token']).toBe('csrf-onboarding');
+      expect(headers['Content-Type']).toBe('application/json');
+    });
+
+    const statusCall = calls[0];
+    expect(statusCall?.url).toBe('/api/onboarding/status');
+    expect((statusCall?.init?.headers as Record<string, string>)['X-CSRF-Token']).toBeUndefined();
+    expect(statusCall?.init?.credentials).toBe('include');
+
+    const chatsCall = calls.find((call) => call.url.startsWith('/api/onboarding/chats?'));
+    expect(chatsCall?.url).toBe('/api/onboarding/chats?role=destination&query=fado');
+    const noQueryCall = calls.filter((call) => call.url.startsWith('/api/onboarding/chats?'))[1];
+    expect(noQueryCall?.url).toBe('/api/onboarding/chats?role=source');
+  });
+
+  it('maps onboarding error envelopes, status codes and Retry-After', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === '/api/onboarding/telegram/phone') {
+        return jsonResponse(
+          { error: { code: 'flood_wait', message: 'Flood wait', field: 'phone' } },
+          { status: 429, headers: { 'Retry-After': '17' } },
+        );
+      }
+      return jsonResponse(
+        { error: { code: 'invalid_state', message: 'Invalid state' } },
+        { status: 409 },
+      );
+    });
+    const client = createApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    client.setCsrfToken('csrf');
+    const error = await client
+      .submitTelegramPhone({ phone: '+351' })
+      .catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      code: 'flood_wait',
+      status: 429,
+      retryAfter: 17,
+      field: 'phone',
+    });
+    await expect(client.completeOnboarding()).rejects.toMatchObject({
+      code: 'invalid_state',
+      status: 409,
+    });
+  });
+});

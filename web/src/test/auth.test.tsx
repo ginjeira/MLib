@@ -515,7 +515,7 @@ describe('invite flow', () => {
 });
 
 describe('onboarding and logout', () => {
-  it('shows onboarding state and steps honestly without Telegram credential fields', async () => {
+  it('shows onboarding state, steps and the Telegram wizard without browser Telegram credentials', async () => {
     const fetchMock = stubApi({
       'GET /api/onboarding/status': () => jsonResponse(pendingOnboarding),
     });
@@ -531,10 +531,14 @@ describe('onboarding and logout', () => {
     expect(
       screen.getByRole('heading', { level: 1, name: 'Configuração inicial da conta' }),
     ).toBeInTheDocument();
-    expect(await screen.findByText('A ligação ao Telegram está pendente no servidor')).toBeInTheDocument();
     expect(
-      screen.getByText(/não pede credenciais do Telegram no navegador/),
+      await screen.findByText('Inicia a ligação para continuar a configuração do perfil.'),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(/O navegador nunca recebe nem guarda apiId, apiHash ou tokens de sessão/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Iniciar ligação ao Telegram' })).toBeInTheDocument();
+    expect(document.querySelector('input[name="apiId"], input[name="apiHash"]')).toBeNull();
 
     const stepsRegion = screen.getByRole('region', { name: 'Passos da configuração inicial' });
     const telegramHeading = within(stepsRegion).getByText('Ligar o Telegram');
@@ -546,7 +550,9 @@ describe('onboarding and logout', () => {
     expect(within(main).getByRole('button', { name: 'Terminar sessão' })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Atualizar estado' }));
-    expect(await screen.findByText('A ligação ao Telegram está pendente no servidor')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Inicia a ligação para continuar a configuração do perfil.'),
+    ).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -610,9 +616,10 @@ describe('auth i18n and accessibility', () => {
       screen.getByRole('heading', { level: 1, name: 'Account onboarding' }),
     ).toBeInTheDocument();
     expect(
-      await screen.findByText('Telegram linking is pending on the server'),
+      await screen.findByText('Start linking to continue setting up your profile.'),
     ).toBeInTheDocument();
-    expect(screen.getByText(/future server release \(W3\)/)).toBeInTheDocument();
+    expect(screen.getByText(/apiId, apiHash/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start Telegram linking' })).toBeInTheDocument();
   });
 
   it('provides accessible labelled forms, 48px-ready inputs, skip link and focus management', async () => {

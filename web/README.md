@@ -23,21 +23,22 @@ Run from `web/`:
 
 The dev proxy is same-origin from the browser's perspective, so no CORS is needed. `VITE_API_BASE` defaults to an empty same-origin base; set it only when the API is mounted under another same-origin prefix.
 
-## Current scope (W5.0 foundation + W5.1a auth/access UI)
+## Current scope (W5.0 foundation + W5.1a auth/access UI + W5.1b onboarding wizard)
 
-- React 19, Vite, TypeScript strict, React Router, lucide-react and `vite-plugin-pwa`.
+- React 19, Vite, TypeScript strict, React Router, lucide-react, `qrcode` (MIT, QR SVG/data URL rendering) and `vite-plugin-pwa`.
 - Responsive MLib shell: desktop sidebar, mobile bottom navigation and mobile drawer, MLib mark and wordmark, top-bar search form, idle mini-player dock.
 - Routes: Home, Library, Search, SmartMix, Radio, Podcasts, Settings and NotFound, with honest placeholder states and no fake library data.
 - PT-PT (default) and EN translations for all visible strings, persisted in `localStorage` under `mlib.locale`.
 - Light, dark and system themes persisted under `mlib.theme`, with `data-theme` and `color-scheme` applied to the document.
 - Accessible basics: skip link, landmarks, visible focus styles, ARIA labels/state, keyboard-dismissable drawer/dialog and 48 px minimum target tokens.
 - CSS design tokens, system font stack and responsive layout; no external font or image requests.
-- Typed fetch API client (`src/api/`) with same-origin default, timeout/abort handling, error-envelope parsing, `getVersion` (`GET /api/version`), `getHealth` (`GET /healthz`) and W5.1 auth/admin/onboarding methods with in-memory CSRF support.
+- Typed fetch API client (`src/api/`) with same-origin default, timeout/abort handling, error-envelope parsing, `getVersion` (`GET /api/version`), `getHealth` (`GET /healthz`), W5.1 auth/admin methods and the full W5.1b onboarding contract with in-memory CSRF support.
 - Settings → About checks `/api/version` and `/healthz` with loading, error, retry and success states.
 - PWA manifest and original MLib icons (192/512 any and maskable, 180 apple-touch-icon, SVG mark), iOS meta tags and install guidance. Service worker uses `autoUpdate` and is shell-only: it never caches `/api/*`, `/healthz` or streams.
 - Vitest + jsdom + Testing Library tests covering routes/navigation, i18n/theme persistence, API client success/error/timeout/abort, PWA/iOS logic, shell-only SW policy, accessibility basics and Settings server status states.
-- W5.1a auth/access UI: login with TOTP challenge, first-run bootstrap with one-time TOTP secret/otpauth URI display, invite acceptance, onboarding status page, admin account management, account/settings summary, logout, route guards and PT-PT/EN strings for every new flow.
-- Extended API client/types for the auth contract: `credentials: 'include'`, timeout/abort, `ApiError` with status/code/message/retryAfter, in-memory CSRF token, and typed methods for session, bootstrap, login, logout, invite accept, admin accounts and onboarding status.
+- W5.1a auth/access UI: login with TOTP challenge, first-run bootstrap with one-time TOTP secret/otpauth URI display, invite acceptance, admin account management, account/settings summary, logout, route guards and PT-PT/EN strings for every new flow.
+- W5.1b onboarding wizard: state-driven Telegram linking (start, phone, code with resend countdown, 2FA password, QR mode with QR SVG/data URL and link fallback, QR polling, cancel, reset), bot check/start panel, destination chat search/selection with `canPost` blocking, optional CloudSync restore/skip with recovery code, source search/multi-select persisted from server state, indexing progressbar polling with backoff/retry, completion summary and continue-to-app, plus legacy status-shape fallback.
+- Extended API client/types for the auth and onboarding contracts: `credentials: 'include'`, timeout/abort, `ApiError` with status/code/message/retryAfter, in-memory CSRF token, and typed methods for every onboarding status/mutation/chat endpoint.
 
 Web Audio, Media Session, real library data, offline IndexedDB and SmartMix/radio/podcasts integration belong to later W5 slices. The idle mini-player is intentionally disabled until the playback phase.
 
@@ -57,7 +58,14 @@ The Web client is same-origin with the server API (`/api/*`). Session cookies ar
 | `GET /api/admin/accounts` | Lists accounts with role, status, setup state and profile metadata (admin only) |
 | `POST /api/admin/accounts` | Creates an account and one-time invite `{token, expiresAt, acceptPath}` (admin only) |
 | `POST /api/admin/accounts/{id}/disable`, `/enable`, `/revoke-sessions` | Admin mutations with CSRF and confirmation for session revocation |
-| `GET /api/onboarding/status` | Authenticated onboarding state (`pending_telegram → pending_destination → pending_sources → ready`) |
+| `GET /api/onboarding/status` | Authenticated onboarding state (`pending_telegram → pending_destination → pending_sources → ready`) with Telegram/bot/destination/source/CloudSync/indexing rich state and legacy-shape fallback |
+| `POST /api/onboarding/telegram/start`, `/phone`, `/code`, `/code/resend`, `/password`, `/qr`, `/qr/cancel`, `/logout` | Telegram linking mutations (`{}`, `{phone}`, `{code}`, `{}`, `{password}`, `{}`, `{}`, `{}`), returning the updated status |
+| `POST /api/onboarding/bot/check`, `/bot/start` | Bot presence check and explicit `/start` request, returning the updated status |
+| `POST /api/onboarding/destination` | Saves `{chatId}` destination and advances to `pending_sources` |
+| `POST /api/onboarding/cloud-sync` | `{mode, recoveryCode?}` with `mode` `"skip"` or `"restore"` (optional backup skip/restore) |
+| `POST /api/onboarding/sources` | Saves `{sourceIds}` and starts indexing |
+| `POST /api/onboarding/complete` | Completes setup and returns status `ready` |
+| `GET /api/onboarding/chats?role=destination&#124;source&query=` | Searches Telegram chats for destination/source pickers |
 
 Existing `/api/version` and `/healthz` remain unchanged. Errors use the envelope `{"error":{"code":"...","message":"..."}}` and are mapped to `ApiError` (`status`, `code`, `message`, optional `retryAfter` seconds).
 
@@ -68,19 +76,23 @@ Existing `/api/version` and `/healthz` remain unchanged. Errors use the envelope
 - `AuthProvider` exposes `loading` / `anonymous` / `authenticated` states and `account`, `profile`, `csrfToken`, `setupRequired`, `bootstrapRequired`, `refresh`, `login`, `bootstrap`, `acceptInvite` and `logout`. Logout clears auth state, tokens and in-memory caches, dispatches `mlib:logout` for future cache hooks, and navigates to `/login`.
 - Route guards: bootstrap-required installs are sent to `/bootstrap`; anonymous protected routes are sent to `/login` while preserving the requested path/search for post-login return; setup-required profiles are sent to `/onboarding` except `/settings`, `/account`, `/admin` and `/onboarding`; `/admin` renders a forbidden state for non-admin roles. `/login`, `/bootstrap` and `/invite` are public, with `/invite` always reachable by invited users.
 - Admin invite links are built as absolute URLs from `window.location.origin` + `acceptPath`, displayed with a copy button, and tokens are kept only in component state (shown once; not persisted).
-- The onboarding page reports the real server state and shows an honest message that Telegram linking is pending the server-side W3 step; the browser never asks for Telegram credentials.
+- The onboarding wizard treats the server status as the source of truth. The browser never handles Telegram apiId/apiHash/session strings or stream tokens; only public bot usernames, masked phone numbers and QR invite links returned by the server are displayed.
+- Phone, verification code, 2FA password, recovery code and QR link/data URL are held in component state only, cleared after submit/unmount/step changes and never written to `localStorage`/`sessionStorage`. Only UI preferences (`mlib.locale`, `mlib.theme`) are persisted.
+- QR codes are rendered client-side from `telegram.qr.link` as an SVG data URL with a text/link fallback using the MIT-licensed `qrcode` package. QR polling runs every ~1.5s while `waiting_qr`; indexing polling runs while `indexing.active`, both with backoff on errors, abort/cleanup on unmount and state transitions.
+- Onboarding errors map `invalid_phone`, `invalid_code`, `invalid_password`, `flood_wait`, `rate_limited` (with `Retry-After` countdown), `telegram_busy`, `expired`, `bot_not_checked`, `invalid_state`, `setup_required`, network/session errors and generic failures to PT-PT/EN messages. `401` refreshes the session through `AuthProvider` (anonymous sessions redirect to `/login`).
+- When onboarding completes or status polling transitions to `ready`, the wizard calls `useAuth().refresh()` so the route guard releases setup-required profiles; the completion summary links to `/`.
 
 ### Remaining integration TODOs
 
-- Actual Telegram linking onboarding UX (W3 server step) once the backend contract is available.
-- End-to-end browser smoke against a running server backend (session cookie attributes, bootstrap/login/invite/admin proxy and CSRF behavior); server W2 is implemented and covered by an in-process HTTP contract test, while real-browser/owner environment validation remains pending. Component tests mock `fetch`.
+- End-to-end browser smoke against a running server backend for the onboarding/Telegram/bot/CloudSync/indexing flows (session cookie attributes, CSRF, Retry-After and polling behavior); component tests mock `fetch`.
+- Live Telegram/bot/CloudSync/indexing integration validation remains owned by the server runtime and the owner environment; the web wizard is implemented against the agreed Wave 3 contract.
 
 ## Auth/access UI routes
 
 - `/login`: username/password, TOTP challenge when `totp_required`, generic credential errors, rate-limit retry message, bootstrap link, friendly session-check error/retry; no self-registration.
 - `/bootstrap`: token/username/displayName/password + confirmation, 12-character minimum validation, `bootstrap_already_completed` handling, one-time TOTP secret/otpauth URI with copy controls and warning, then continue into onboarding.
 - `/invite?token=...`: optional display name, password + confirmation with new-password autocomplete, missing/invalid/expired states, auto-login into onboarding/app.
-- `/onboarding`: real `/api/onboarding/status` state, step list with text statuses/ARIA current step, refresh and logout.
+- `/onboarding`: state-driven wizard for Telegram linking (phone/code/2FA/QR with polling), bot check/start, destination picker, optional CloudSync restore/skip, source multi-select, indexing progress, completion summary and continue-to-app; step list with text statuses/ARIA current step, refresh, logout and PT-PT/EN/accessibility coverage.
 - `/admin`: admin-only account table, listener invite creation with absolute link/copy/dismiss, disable/enable, revoke sessions confirmation, load/create/action errors including self/last-admin server errors.
 - `/settings` and `/account`: account name/username/role/profile/setup state, onboarding link and logout; shell/topbar/nav show account identity, admin link for admins, onboarding link/status and logout.
 
@@ -93,12 +105,13 @@ web/
   src/audio/           idle mini-player dock
   src/auth/            AuthProvider/context, route guards and auth loading screen
   src/components/      shell, navigation, forms, dialogs, copy controls, accessibility and shared UI
+  src/components/onboarding/  state-driven onboarding wizard panels
   src/i18n/            PT-PT/EN translations and provider
   src/pwa/             install prompt/iOS guidance logic and SW policy
   src/routes/          shell routes, login/bootstrap/invite/onboarding/admin/account/forbidden screens
   src/styles/          design tokens and responsive global styles
-  src/test/            Vitest setup, mocks and auth/admin/API/PWA/accessibility tests
-  src/utils/           clipboard, labels, setup-state and invite URL helpers
+  src/test/            Vitest setup, mocks and auth/admin/API/PWA/accessibility/onboarding tests
+  src/utils/           clipboard, labels, setup-state, invite URL, onboarding normalization/errors and QR helpers
   src/theme/           light/dark/system theme provider
   NOTICE               third-party notices and clean-room statement
 ```

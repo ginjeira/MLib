@@ -16,9 +16,30 @@ class ServerConfig {
             ?: defaultDataDirectory())
             .let(::File)
             .canonicalFile
+    /** Server-wide cache (shared process services); profile caches live under each profile root. */
     val cacheDir = File(dataDir, "cache")
+    /**
+     * Server Wave 3 architecture decision: accounts, sessions, profiles and onboarding
+     * metadata live in one global auth database; profile-owned Telegram/library data lives
+     * under [profileRoot]. Legacy `<data>/library.db` auth tables and profile-1 library are
+     * migrated by [ServerDataMigrator].
+     */
+    val serverDbFile: File = File(dataDir, "server.db")
     val nativeDir: String? =
         System.getProperty("spotygram.native.dir") ?: System.getenv("MLIB_NATIVE_DIR")
+
+    /** Profile-owned directory: library.db, preferences, telegram, tdlib.key, sync.key. */
+    fun profileRoot(profileId: Long): File =
+        File(dataDir, "profiles/${profileId.coerceAtLeast(1)}").canonicalFile
+
+    fun profileCacheDir(profileId: Long): File = File(profileRoot(profileId), "cache")
+
+    /** Trusted MTProto bot username used by onboarding; configurable per deployment. */
+    val musicBotUsername: String =
+        (System.getenv("MLIB_MUSIC_BOT_USERNAME") ?: "MusicsHuntersbot")
+            .trim()
+            .removePrefix("@")
+            .ifBlank { "MusicsHuntersbot" }
     val port: Int =
         (setting("mlib.server.port", "MLIB_SERVER_PORT") ?: "8080")
             .toIntOrNull()
@@ -129,6 +150,9 @@ class ServerConfig {
         FileSecurity.ensureDirectory(cacheDir)
     }
 
+    /** Profile-scoped key helper used by runtimes; env override still takes precedence. */
+    fun profileDatabaseKey(profileId: Long): String = databaseKey(profileRoot(profileId))
+
     private fun defaultDataDirectory(): String = when {
         System.getProperty("os.name").startsWith("Windows") ->
             File(System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "MLibServer").absolutePath
@@ -142,7 +166,14 @@ class ServerConfig {
      * TDLib database key: env override, an existing private file, or a new
      * 32-byte key created atomically. A malformed key always fails closed.
      */
-    fun databaseKey(): String {
+    fun databaseKey(): String = databaseKey(dataDir)
+
+    /**
+     * TDLib database key for an explicit profile root (or the legacy server root when
+     * called with the default). Explicit env/system property overrides still apply to the
+     * whole process; everything else is stored inside the profile's own directory.
+     */
+    fun databaseKey(root: File): String {
         val provided =
             System.getProperty("mlib.tdlib.key")?.takeIf { it.isNotBlank() }
                 ?: System.getenv("MLIB_TDLIB_KEY")?.takeIf { it.isNotBlank() }
@@ -150,7 +181,8 @@ class ServerConfig {
             validateDatabaseKey(provided, "mlib.tdlib.key/MLIB_TDLIB_KEY")
             return provided
         }
-        val file = File(dataDir, "tdlib.key")
+        FileSecurity.ensureDirectory(root)
+        val file = File(root, "tdlib.key")
         synchronized(keyLock) {
             if (file.isFile) {
                 val stored = readKeyFile(file, "tdlib.key")
@@ -160,11 +192,51 @@ class ServerConfig {
             }
             val encoded = newDatabaseKey()
             if (FileSecurity.createExclusive(file, encoded.toByteArray(Charsets.UTF_8))) {
-                FileSecurity.syncDirectory(dataDir)
+                FileSecurity.syncDirectory(root)
                 return encoded
             }
             val stored = readKeyFile(file, "tdlib.key")
             validateDatabaseKey(stored, "tdlib.key")
+            FileSecurity.setPrivateFile(file)
+            return stored
+        }
+    }
+
+    /**
+     * Stable server-wide key for auth secrets (TOTP encryption and CSRF derivation).
+     * Prefers the dedicated `server.key`; on upgraded W2 installs falls back to the legacy
+     * root `tdlib.key` so existing sessions/TOTP secrets remain readable.
+     */
+    fun serverSecretKey(): String {
+        val provided =
+            System.getProperty("mlib.server.key")?.takeIf { it.isNotBlank() }
+                ?: System.getenv("MLIB_SERVER_KEY")?.takeIf { it.isNotBlank() }
+        if (provided != null) {
+            validateDatabaseKey(provided, "mlib.server.key/MLIB_SERVER_KEY")
+            return provided
+        }
+        val legacy = File(dataDir, "tdlib.key")
+        val file = if (!File(dataDir, "server.key").isFile && legacy.isFile) legacy else File(dataDir, "server.key")
+        if (file.isFile) {
+            val stored = readKeyFile(file, file.name)
+            validateDatabaseKey(stored, file.name)
+            FileSecurity.setPrivateFile(file)
+            return stored
+        }
+        synchronized(keyLock) {
+            if (file.isFile) {
+                val stored = readKeyFile(file, file.name)
+                validateDatabaseKey(stored, file.name)
+                FileSecurity.setPrivateFile(file)
+                return stored
+            }
+            val encoded = newDatabaseKey()
+            if (FileSecurity.createExclusive(file, encoded.toByteArray(Charsets.UTF_8))) {
+                FileSecurity.syncDirectory(dataDir)
+                return encoded
+            }
+            val stored = readKeyFile(file, file.name)
+            validateDatabaseKey(stored, file.name)
             FileSecurity.setPrivateFile(file)
             return stored
         }

@@ -7,6 +7,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.net.InetSocketAddress
+import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Semaphore
@@ -22,6 +23,19 @@ interface HttpState {
     fun telegramReady(): Boolean
     suspend fun acquire(trackId: String): MediaCache.AcquireResult
     fun release(entry: MediaCache.Entry)
+
+    /** Profile-aware W3 routing; legacy fakes keep working through these defaults. */
+    suspend fun profileTracks(profileId: Long): List<Track> = tracks()
+
+    suspend fun profileTelegramReady(profileId: Long): Boolean = telegramReady()
+
+    suspend fun profileAcquire(trackId: String, profileId: Long): MediaCache.AcquireResult =
+        acquire(trackId)
+
+    fun profileRelease(entry: MediaCache.Entry, profileId: Long) = release(entry)
+
+    /** Legacy W1 bearer confinement roots; production runtime state overrides to profile root. */
+    fun bearerMediaRoots(profileId: Long, defaultRoots: List<File>): List<File> = defaultRoots
 }
 
 private class AppHttpState(private val app: SpotygramApp, private val cache: MediaCache) : HttpState {
@@ -33,6 +47,48 @@ private class AppHttpState(private val app: SpotygramApp, private val cache: Med
     override suspend fun acquire(trackId: String): MediaCache.AcquireResult = cache.acquire(trackId)
 
     override fun release(entry: MediaCache.Entry) = cache.release(entry)
+}
+
+/** Production HTTP state backed by the single-active [ProfileRuntimeManager]. */
+class RuntimeHttpState(
+    private val config: ServerConfig,
+    private val runtimeManager: ProfileRuntimeManager,
+) : HttpState {
+    override fun tracks(): List<Track> = kotlinx.coroutines.runBlocking { runtimeManager.tracks(1) }
+
+    override fun telegramReady(): Boolean =
+        kotlinx.coroutines.runBlocking { runtimeManager.telegramReady(1) }
+
+    override suspend fun acquire(trackId: String): MediaCache.AcquireResult =
+        runtimeManager.acquire(1, trackId)
+
+    override fun release(entry: MediaCache.Entry) = runtimeManager.release(1, entry)
+
+    override suspend fun profileTracks(profileId: Long): List<Track> =
+        runtimeManager.tracks(profileId)
+
+    override suspend fun profileTelegramReady(profileId: Long): Boolean =
+        runtimeManager.telegramReady(profileId)
+
+    override suspend fun profileAcquire(
+        trackId: String,
+        profileId: Long,
+    ): MediaCache.AcquireResult = runtimeManager.acquire(profileId, trackId)
+
+    override fun profileRelease(entry: MediaCache.Entry, profileId: Long) =
+        runtimeManager.release(profileId, entry)
+
+    override fun bearerMediaRoots(profileId: Long, defaultRoots: List<File>): List<File> =
+        listOf(config.profileRoot(profileId))
+}
+
+private object UnavailableOnboardingRuntimeProvider : OnboardingRuntimeProvider {
+    override val cloudSyncRestoreSupported: Boolean = false
+
+    override suspend fun <T> withRuntime(
+        profileId: Long,
+        block: suspend (OnboardingRuntime) -> T,
+    ): T = throw ApiError(503, "runtime_unavailable", "Profile runtime is unavailable.")
 }
 
 class ServerAuthRateLimits(
@@ -58,6 +114,7 @@ class HttpApi(
     private val version: String = BuildConfig.VERSION_NAME,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val rateLimits: ServerAuthRateLimits = ServerAuthRateLimits(),
+    private val runtimeProvider: OnboardingRuntimeProvider? = null,
 ) {
     constructor(app: SpotygramApp, cache: MediaCache, config: ServerConfig) :
         this(config, AppHttpState(app, cache))
@@ -93,8 +150,19 @@ class HttpApi(
             ThreadPoolExecutor.AbortPolicy(),
         )
     private val streamGate = Semaphore(config.maxConcurrentStreams)
-    private val authDb = ServerDatabase(File(config.dataDir, "library.db"))
+    private val authDb =
+        run {
+            ServerDataMigrator.migrate(config)
+            ServerDatabase(config.serverDbFile)
+        }
     private val auth = ServerAuthService(config, authDb, clock)
+    internal val onboarding =
+        OnboardingService(
+            config,
+            authDb,
+            runtimeProvider ?: UnavailableOnboardingRuntimeProvider,
+            clock,
+        )
     private val rateLimiter = SlidingWindowRateLimiter(clock)
     private val server =
         HttpServer.create(InetSocketAddress(config.host, config.port), 64).apply {
@@ -114,6 +182,7 @@ class HttpApi(
 
     fun stop() {
         runCatching { server.stop(0) }
+        runCatching { onboarding.close() }
         runCatching { authDb.close() }
         executor.shutdownNow()
         runCatching { executor.awaitTermination(5, TimeUnit.SECONDS) }
@@ -169,16 +238,42 @@ class HttpApi(
         )
     }
 
+    private data class ProductAuth(val profileId: Long, val viaSession: Boolean)
+
+    /**
+     * Product route gate: a valid session cookie always wins (and is gated by setup_state);
+     * without a session cookie the legacy W1 Bearer stream token maps to profile 1.
+     */
+    private fun authorizeProduct(exchange: HttpExchange): ProductAuth? {
+        val rawCookie = sessionCookie(exchange)
+        if (rawCookie != null) {
+            val session = auth.authenticate(rawCookie)
+            if (session == null) {
+                unauthorized(exchange)
+                return null
+            }
+            if (session.setupRequired) {
+                throw ApiError(403, "setup_required", "Complete onboarding before using this endpoint.")
+            }
+            return ProductAuth(session.profile.id, viaSession = true)
+        }
+        if (!authorized(exchange)) {
+            unauthorized(exchange)
+            return null
+        }
+        return ProductAuth(1, viaSession = false)
+    }
+
     private fun tracks(exchange: HttpExchange) {
         if (!allowedMethod(exchange)) return
-        if (!authorized(exchange)) return unauthorized(exchange)
+        val productAuth = authorizeProduct(exchange) ?: return
         val limit = exchange.requestURI.query
             ?.split('&')
             ?.firstOrNull { it.startsWith("limit=") }
             ?.substringAfter('=')
             ?.toIntOrNull()
             ?.coerceIn(1, 500) ?: 100
-        val all = state.tracks()
+        val all = runBlocking { state.profileTracks(productAuth.profileId) }
         val array = JSONArray()
         all.asSequence()
             .filter { it.fileId != 0 || it.path.isNotBlank() }
@@ -206,13 +301,13 @@ class HttpApi(
 
     private fun stream(exchange: HttpExchange) {
         if (!allowedMethod(exchange)) return
-        if (!authorized(exchange)) return unauthorized(exchange)
+        val productAuth = authorizeProduct(exchange) ?: return
         val trackId = exchange.requestURI.path.removePrefix("/api/stream/").trim('/')
         if (trackId.isBlank()) {
             send(exchange, 400, "text/plain", "Missing track id".toByteArray())
             return
         }
-        if (!state.telegramReady()) {
+        if (!runBlocking { state.profileTelegramReady(productAuth.profileId) }) {
             send(exchange, 503, "text/plain", "Telegram is not ready".toByteArray())
             return
         }
@@ -221,16 +316,16 @@ class HttpApi(
             return
         }
         try {
-            when (val result = runBlocking { state.acquire(trackId) }) {
+            when (val result = runBlocking { state.profileAcquire(trackId, productAuth.profileId) }) {
                 MediaCache.AcquireResult.Unavailable ->
                     send(exchange, 404, "text/plain", "Track not available".toByteArray())
                 MediaCache.AcquireResult.Busy ->
                     send(exchange, 503, "text/plain", "Download already pending".toByteArray())
                 is MediaCache.AcquireResult.Ready -> {
                     try {
-                        serveFile(exchange, result.entry.path)
+                        serveFile(exchange, result.entry.path, productAuth)
                     } finally {
-                        state.release(result.entry)
+                        state.profileRelease(result.entry, productAuth.profileId)
                     }
                 }
             }
@@ -239,8 +334,14 @@ class HttpApi(
         }
     }
 
-    private fun serveFile(exchange: HttpExchange, file: File) {
-        val confined = MediaPaths.confined(config, file.path)
+    private fun serveFile(exchange: HttpExchange, file: File, productAuth: ProductAuth) {
+        val roots =
+            if (productAuth.viaSession) {
+                listOf(config.profileRoot(productAuth.profileId))
+            } else {
+                state.bearerMediaRoots(productAuth.profileId, config.mediaRoots)
+            }
+        val confined = MediaPaths.confinedToRoots(roots, file.path)
         if (confined == null) {
             send(exchange, 404, "text/plain", "Track not available".toByteArray())
             return
@@ -377,11 +478,125 @@ class HttpApi(
             "/api/onboarding/status" -> {
                 requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
                 val session = requireSession(exchange)
-                sendJson(exchange, 200, auth.onboardingStatus(session), noStore = true)
+                sendJson(exchange, 200, onboarding.statusJson(session.profile.id), noStore = true)
+            }
+            "/api/onboarding/chats" -> {
+                requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
+                val session = requireSession(exchange)
+                val query = parseQuery(exchange.requestURI.rawQuery)
+                val role = query["role"].orEmpty()
+                val text = query["query"].orEmpty()
+                sendJson(exchange, 200, onboarding.chats(session.profile.id, role, text), noStore = true)
+            }
+            "/api/onboarding/telegram/phone" -> onboardingPost(exchange) { session, body ->
+                onboarding.submitPhone(session.profile.id, requiredString(body, "phone"))
+            }
+            "/api/onboarding/telegram/code" -> onboardingPost(exchange) { session, body ->
+                onboarding.submitCode(session.profile.id, requiredString(body, "code"))
+            }
+            "/api/onboarding/telegram/code/resend" -> onboardingPost(exchange) { session, _ ->
+                onboarding.resendCode(session.profile.id)
+            }
+            "/api/onboarding/telegram/password" -> onboardingPost(exchange) { session, body ->
+                onboarding.submitPassword(session.profile.id, requiredString(body, "password"))
+            }
+            "/api/onboarding/telegram/start" -> onboardingPost(exchange) { session, _ ->
+                onboarding.startTelegram(session.profile.id)
+            }
+            "/api/onboarding/telegram/qr" -> onboardingPost(exchange) { session, _ ->
+                onboarding.requestQr(session.profile.id)
+            }
+            "/api/onboarding/telegram/qr/cancel" -> onboardingPost(exchange) { session, _ ->
+                onboarding.cancelQr(session.profile.id)
+            }
+            "/api/onboarding/telegram/logout" -> onboardingPost(exchange) { session, _ ->
+                onboarding.logoutTelegram(session.profile.id)
+            }
+            "/api/onboarding/bot/check" -> onboardingPost(exchange) { session, _ ->
+                onboarding.checkBot(session.profile.id)
+            }
+            "/api/onboarding/bot/start" -> onboardingPost(exchange) { session, _ ->
+                onboarding.startBot(session.profile.id)
+            }
+            "/api/onboarding/destination" -> onboardingPost(exchange) { session, body ->
+                val chatId =
+                    when (val value = body.opt("chatId")) {
+                        is String -> value
+                        is Number -> value.toLong().toString()
+                        else ->
+                            throw ApiError(
+                                400,
+                                "validation_error",
+                                "Field 'chatId' is required.",
+                                field = "chatId",
+                            )
+                    }
+                onboarding.setDestination(session.profile.id, chatId)
+            }
+            "/api/onboarding/cloud-sync" -> onboardingPost(exchange) { session, body ->
+                val mode = requiredString(body, "mode")
+                onboarding.configureCloudSync(session.profile.id, mode, optionalString(body, "recoveryCode"))
+            }
+            "/api/onboarding/sources" -> onboardingPost(exchange) { session, body ->
+                val raw = body.opt("sourceIds")
+                if (raw !is JSONArray) {
+                    throw ApiError(
+                        400,
+                        "validation_error",
+                        "Field 'sourceIds' is required.",
+                        field = "sourceIds",
+                    )
+                }
+                val ids =
+                    (0 until raw.length()).map { index ->
+                        when (val value = raw.opt(index)) {
+                            is String -> value
+                            is Number -> value.toLong().toString()
+                            else ->
+                                throw ApiError(
+                                    400,
+                                    "validation_error",
+                                    "Field 'sourceIds' must contain chat ids.",
+                                    field = "sourceIds",
+                                )
+                        }
+                    }
+                onboarding.setSources(session.profile.id, ids)
+            }
+            "/api/onboarding/complete" -> onboardingPost(exchange) { session, _ ->
+                onboarding.complete(session.profile.id)
             }
             else -> throw ApiError(404, "not_found", "Not found.")
         }
     }
+
+    private fun onboardingPost(
+        exchange: HttpExchange,
+        block: (AuthSession, JSONObject) -> JSONObject,
+    ) {
+        requireMethod(exchange, setOf("POST"), "POST")
+        val session = requireSession(exchange)
+        requireCsrf(exchange, session)
+        val body = readOnboardingJson(exchange)
+        val result = block(session, body)
+        sendJson(exchange, 200, result, noStore = true)
+    }
+
+    private fun parseQuery(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val result = linkedMapOf<String, String>()
+        for (part in raw.split('&')) {
+            if (part.isEmpty()) continue
+            val index = part.indexOf('=')
+            val key = if (index < 0) part else part.substring(0, index)
+            val value = if (index < 0) "" else part.substring(index + 1)
+            result[decodeQuery(key)] = decodeQuery(value)
+        }
+        return result
+    }
+
+    private fun decodeQuery(value: String): String =
+        runCatching { URLDecoder.decode(value, Charsets.UTF_8.name()) }.getOrDefault(value)
 
     private fun adminRoutes(exchange: HttpExchange) {
         val path = exchange.requestURI.path
@@ -608,6 +823,47 @@ class HttpApi(
         throw ApiError(405, "method_not_allowed", "Method not allowed.")
     }
 
+    private fun readOnboardingJson(exchange: HttpExchange): JSONObject {
+        val declared = exchange.requestHeaders.getFirst("Content-Length")?.toLongOrNull()
+        if (declared != null && declared > MAX_BODY_BYTES) {
+            throw ApiError(413, "payload_too_large", "Request body is too large.")
+        }
+        val bytes =
+            try {
+                val output = ByteArrayOutputStream()
+                exchange.requestBody.use { input ->
+                    val buffer = ByteArray(8 * 1024)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_BODY_BYTES) {
+                            throw ApiError(413, "payload_too_large", "Request body is too large.")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
+                output.toByteArray()
+            } catch (error: ApiError) {
+                throw error
+            } catch (_: IOException) {
+                throw ApiError(400, "invalid_request", "Could not read request body.")
+            }
+        if (bytes.isEmpty()) return JSONObject()
+        val contentType = exchange.requestHeaders.getFirst("Content-Type").orEmpty()
+        if (!contentType.substringBefore(';').trim().equals("application/json", ignoreCase = true)) {
+            throw ApiError(400, "invalid_request", "Content-Type must be application/json.")
+        }
+        val text = String(bytes, Charsets.UTF_8)
+        if (text.isBlank()) return JSONObject()
+        return try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            throw ApiError(400, "invalid_request", "Malformed JSON body.")
+        }
+    }
+
     private fun readJsonObject(exchange: HttpExchange): JSONObject {
         val contentType = exchange.requestHeaders.getFirst("Content-Type").orEmpty()
         if (!contentType.substringBefore(';').trim().equals("application/json", ignoreCase = true)) {
@@ -691,7 +947,7 @@ class HttpApi(
             exchange,
             error.status,
             JSONObject().put("error", detail),
-            noStore = isNewApi(exchange.requestURI.path),
+            noStore = isNewApi(exchange.requestURI.path) || error.code == "setup_required",
         )
     }
 

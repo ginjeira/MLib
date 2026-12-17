@@ -123,6 +123,9 @@ private class LimitedByteArrayOutputStream(private val limit: Int) :
 /** The channel exists but was written with a different 256-bit key. */
 private class SyncKeyMismatchException(message: String) : Exception(message)
 
+/** Restore-only needs an existing storage channel; creating one is never implicit. */
+class CloudSyncUnavailableException(message: String) : Exception(message)
+
 class CloudSync(private val app: SpotygramApp) {
     val state = MutableStateFlow(SyncState())
     private val signals = Channel<Unit>(Channel.CONFLATED)
@@ -502,6 +505,97 @@ class CloudSync(private val app: SpotygramApp) {
                 .getJSONArray("chat_ids")
         for (i in 0 until search.length()) candidates += search.getLong(i)
         candidates += telegram.channelChats
+        val valid = validStorageRooms(candidates, user, ignored)
+        inspected.addAll(candidates)
+        if (valid.isEmpty()) {
+            require(remembered == null) { tr(R.string.sync_storage_missing) }
+            val uid = UUID.randomUUID().toString()
+            val chat =
+                telegram.request(
+                    json(
+                        "createNewSupergroupChat",
+                        "title" to "mlib-${uid.replace("-", "").take(12)}",
+                        "is_forum" to false,
+                        "is_channel" to true,
+                        "description" to
+                            "$marker\n${JSONObject().put("account", user).put("id", uid)}",
+                        "message_auto_delete_time" to 0,
+                        "for_import" to false,
+                    )
+                )
+            valid += chat.getLong("id")
+            inspected += chat.getLong("id")
+        }
+        val result = valid.distinct().sortedBy { -it }
+        store.meta("channel/$user", result.first().toString())
+        return result
+    }
+
+    /**
+     * Restore-only path: incoming discovery/read/merge without creating a channel, sending
+     * snapshots or deleting/compacting remote messages. The normal background worker is
+     * stopped first so importing the recovery code cannot trigger outbound sync.
+     */
+    suspend fun restoreOnly(recoveryCode: String? = null) {
+        stop()
+        if (recoveryCode != null) importRecoveryCode(recoveryCode)
+        requireSyncKey()
+        val user = telegram.request(json("getMe")).getLong("id")
+        store.bind(user)
+        floodAt = store.meta("flood/$user").toLongOrNull() ?: 0
+        if (floodAt > System.currentTimeMillis())
+            throw TelegramException(
+                429,
+                "FLOOD_WAIT_${(floodAt - System.currentTimeMillis() + 999) / 1000}",
+            )
+        val ignored = ignoredChannels()
+        val candidates = linkedSetOf<Long>()
+        val remembered = store.meta("channel/$user").toLongOrNull()?.takeIf { it !in ignored }
+        if (remembered != null) candidates += remembered
+        for (list in listOf("chatListMain", "chatListArchive")) {
+            while (true) {
+                try {
+                    telegram.request(json("loadChats", "chat_list" to json(list), "limit" to 100))
+                } catch (e: TelegramException) {
+                    if (e.code != 404) throw e
+                    break
+                }
+            }
+        }
+        val search =
+            runCatching {
+                    telegram
+                        .request(json("searchChatsOnServer", "query" to "mlib", "limit" to 100))
+                        .getJSONArray("chat_ids")
+                }
+                .getOrNull()
+        if (search != null) for (i in 0 until search.length()) candidates += search.getLong(i)
+        candidates += telegram.channelChats
+        val valid = validStorageRooms(candidates, user, ignored)
+        inspected.addAll(candidates)
+        if (valid.isEmpty()) {
+            throw CloudSyncUnavailableException("No existing CloudSync storage channel was found")
+        }
+        val result = valid.distinct().sortedBy { -it }
+        rooms = result
+        telegram.storageChats.addAll(result)
+        store.meta("channel/$user", result.first().toString())
+        heads.clear()
+        val changed = linkedSetOf<String>()
+        for (room in result) changed += read(room)
+        applyPreferences()
+        if (changed.isNotEmpty())
+            withContext(Dispatchers.Main.immediate) { app.cloudLibraryChanged(changed) }
+        val now = System.currentTimeMillis()
+        store.meta("last_sync/${store.account}", now.toString())
+        state.value = SyncState("ready", now)
+    }
+
+    private suspend fun validStorageRooms(
+        candidates: Collection<Long>,
+        user: Long,
+        ignored: Set<Long>,
+    ): MutableList<Long> {
         val valid = mutableListOf<Long>()
         for (id in candidates) {
             if (id in ignored) continue
@@ -540,29 +634,7 @@ class CloudSync(private val app: SpotygramApp) {
             )
                 valid += id
         }
-        inspected.addAll(candidates)
-        if (valid.isEmpty()) {
-            require(remembered == null) { tr(R.string.sync_storage_missing) }
-            val uid = UUID.randomUUID().toString()
-            val chat =
-                telegram.request(
-                    json(
-                        "createNewSupergroupChat",
-                        "title" to "mlib-${uid.replace("-", "").take(12)}",
-                        "is_forum" to false,
-                        "is_channel" to true,
-                        "description" to
-                            "$marker\n${JSONObject().put("account", user).put("id", uid)}",
-                        "message_auto_delete_time" to 0,
-                        "for_import" to false,
-                    )
-                )
-            valid += chat.getLong("id")
-            inspected += chat.getLong("id")
-        }
-        val result = valid.distinct().sortedBy { -it }
-        store.meta("channel/$user", result.first().toString())
-        return result
+        return valid
     }
 
     private suspend fun quiet(room: Long) {

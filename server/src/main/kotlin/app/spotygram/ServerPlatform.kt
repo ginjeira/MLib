@@ -5,10 +5,21 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 
-/** Headless JVM platform: no UI, no offline downloads, streaming happens in HttpApi. */
-class ServerPlatform(private val config: ServerConfig = ServerConfig()) : Platform {
-    override val filesDir: File = config.dataDir
-    override val cacheDir: File = config.cacheDir
+/**
+ * Headless JVM platform: no UI, no offline downloads, streaming happens in HttpApi.
+ *
+ * Wave 3: profile runtimes construct this with explicit [filesDir] (profile root),
+ * [cacheDir] (profile cache) and key directory so profile-owned data never shares the
+ * legacy server root. The single-argument constructor keeps the legacy root layout for
+ * direct callers/tests; no process-global configuration is mutated.
+ */
+class ServerPlatform(
+    private val config: ServerConfig = ServerConfig(),
+    override val filesDir: File = config.dataDir,
+    override val cacheDir: File = config.cacheDir,
+    private val keyRoot: File = filesDir,
+    private val key: String? = null,
+) : Platform {
     override val fullOptics = false
     override val deviceModel get() = "MLib Server"
     override val systemVersion get() = System.getProperty("os.version").orEmpty()
@@ -33,6 +44,7 @@ class ServerPlatform(private val config: ServerConfig = ServerConfig()) : Platfo
     private val text = ServerText()
 
     init {
+        ServerDataMigrator.migrate(config)
         listOf(filesDir, cacheDir).forEach(FileSecurity::ensureDirectory)
     }
 
@@ -71,9 +83,11 @@ class ServerPlatform(private val config: ServerConfig = ServerConfig()) : Platfo
         }
     }
 
-    /** Wave 1 groundwork: profile columns exist; enforcement arrives with onboarding (Wave 3). */
+    /**
+     * Profile DB keeps profile columns only; auth/account tables live in the global
+     * `<data>/server.db` database since Wave 3.
+     */
     private fun ensureProfileSchema(db: SqlDatabase) {
-        ServerAuthSchema.ensure(db)
         for (table in listOf("tracks", "sources", "playlists", "downloads", "albums")) {
             if (!tableExists(db, table)) continue
             if (!hasColumn(db, table, "profile_id")) {
@@ -99,7 +113,20 @@ class ServerPlatform(private val config: ServerConfig = ServerConfig()) : Platfo
             false
         }
 
-    override fun databaseKey(): String = config.databaseKey()
+    override fun databaseKey(): String = key ?: config.databaseKey(keyRoot)
+
+    companion object {
+        /** Explicit profile-scoped platform (filesDir/cacheDir/key all under the profile root). */
+        fun forProfile(config: ServerConfig, profileId: Long): ServerPlatform {
+            val root = config.profileRoot(profileId)
+            return ServerPlatform(
+                config = config,
+                filesDir = root,
+                cacheDir = config.profileCacheDir(profileId),
+                keyRoot = root,
+            )
+        }
+    }
 
     private val syncKeyFile get() = File(filesDir, "sync.key")
 

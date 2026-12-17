@@ -17,11 +17,18 @@ import kotlinx.coroutines.withTimeout
 
 /** Resolves local media paths and fails closed outside the configured roots. */
 object MediaPaths {
-    fun confined(config: ServerConfig, path: String): File? {
+    fun confined(config: ServerConfig, path: String): File? =
+        confinedToRoots(config.mediaRoots, path)
+
+    /** Profile-scoped confinement: media must resolve strictly inside the profile root. */
+    fun confinedToRoot(root: File, path: String): File? =
+        confinedToRoots(listOfNotNull(runCatching { root.canonicalFile }.getOrNull()), path)
+
+    fun confinedToRoots(roots: List<File>, path: String): File? {
         if (path.isBlank()) return null
         val canonical = runCatching { File(path).canonicalFile }.getOrNull() ?: return null
         return canonical.takeIf { candidate ->
-            config.mediaRoots.any { root ->
+            roots.any { root ->
                 candidate.toPath().startsWith(root.toPath()) && candidate != root
             }
         }
@@ -84,6 +91,12 @@ class MediaCache(
     private val downloadGate = Semaphore(maxDownloads)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val enforcing = AtomicBoolean(false)
+    @Volatile private var closed = false
+
+    fun close() {
+        closed = true
+        runCatching { scope.coroutineContext[kotlinx.coroutines.Job]?.cancel() }
+    }
 
     fun start() {
         scope.launch {
@@ -169,7 +182,7 @@ class MediaCache(
 
     private fun requestEnforce() {
         // Tests disable background enforcement to exercise the sweep in isolation.
-        if (!enforceInBackground) return
+        if (!enforceInBackground || closed) return
         if (!enforcing.compareAndSet(false, true)) return
         scope.launch {
             try {
@@ -328,13 +341,15 @@ class MediaCache(
 /** Production source: library lookups, TDLib downloads and confined paths. */
 internal class AppMediaSource(
     private val app: SpotygramApp,
-    private val config: ServerConfig,
+    private val roots: List<File>,
 ) : MediaSource {
+    constructor(app: SpotygramApp, config: ServerConfig) : this(app, config.mediaRoots)
+
     override fun track(trackId: String): Track? = app.library.state.value.byId[trackId]
 
     override suspend fun file(track: Track): File? {
         if (track.path.isNotBlank()) {
-            MediaPaths.confined(config, track.path)
+            MediaPaths.confinedToRoots(roots, track.path)
                 ?.takeIf { it.isFile && it.length() > 0 }
                 ?.let { return it }
         }
@@ -356,7 +371,7 @@ internal class AppMediaSource(
     private fun completeFile(fileId: Int): File? {
         val state = app.telegram.files[fileId] ?: return null
         if (!state.complete || state.path.isBlank()) return null
-        return MediaPaths.confined(config, state.path)
+        return MediaPaths.confinedToRoots(roots, state.path)
             ?.takeIf { it.isFile && it.length() > 0 }
     }
 
@@ -370,3 +385,9 @@ internal class AppMediaSource(
         }
     }
 }
+
+/** Per-profile media source confined strictly to the profile's own directory. */
+internal class ProfileMediaSource(
+    private val app: SpotygramApp,
+    private val profileRoot: File,
+) : MediaSource by AppMediaSource(app, listOf(profileRoot.canonicalFile))

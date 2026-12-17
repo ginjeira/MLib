@@ -826,7 +826,7 @@ class ServerAuthTest {
         assertEquals(0, json.getJSONArray("sources").length())
         assertFalse(json.getJSONObject("indexing").getBoolean("active"))
 
-        val raw = ServerDatabase(File(directory, "library.db"))
+        val raw = ServerDatabase(File(directory, "server.db"))
         try {
             raw.execSQL(
                 "UPDATE server_profiles SET setup_state='ready', telegram_linked_at=?, ready_at=? WHERE id=1",
@@ -846,7 +846,8 @@ class ServerAuthTest {
     fun sessionsPersistAcrossRestartAndSecretsAreHashedAtRest() {
         val boot = doBootstrap()
         api.stop()
-        val platform = ServerPlatform(ServerConfig())
+        config = ServerConfig()
+        val platform = ServerPlatform.forProfile(config, 1)
         val db =
             platform.openDatabase(
                 "library.db",
@@ -856,7 +857,8 @@ class ServerAuthTest {
                 opened = {},
             )
         db.close()
-        config = ServerConfig()
+        assertTrue(File(config.profileRoot(1), "library.db").isFile)
+        assertTrue(config.serverDbFile.isFile)
         api = HttpApi(config, FakeState())
         api.start()
 
@@ -868,7 +870,7 @@ class ServerAuthTest {
         val logout = request("/api/auth/logout", method = "POST", cookie = boot.cookie, csrf = boot.csrf)
         assertEquals(200, logout.statusCode())
 
-        val raw = ServerDatabase(File(directory, "library.db"))
+        val raw = ServerDatabase(File(directory, "server.db"))
         try {
             raw.rawQuery("SELECT password_hash, totp_secret_enc FROM server_accounts WHERE username='admin'", null).use {
                 assertTrue(it.moveToFirst())
@@ -1068,50 +1070,115 @@ class ServerAuthTest {
         val previous = System.getProperty("mlib.server.data")
         try {
             System.setProperty("mlib.server.data", other.absolutePath)
-            val platform = ServerPlatform(ServerConfig())
-            val first =
-                platform.openDatabase(
-                    "library.db",
-                    1,
-                    create = { db ->
-                        db.execSQL("CREATE TABLE tracks(id TEXT PRIMARY KEY)")
-                        db.execSQL("CREATE TABLE sources(id INTEGER PRIMARY KEY)")
-                        db.execSQL("CREATE TABLE playlists(id INTEGER PRIMARY KEY)")
-                        db.execSQL("CREATE TABLE downloads(track TEXT PRIMARY KEY)")
-                        db.execSQL("CREATE TABLE albums(id TEXT PRIMARY KEY)")
-                    },
-                    upgrade = { _, _, _ -> },
-                    opened = {},
-                )
+            val legacy = ServerDatabase(File(other, "library.db"))
             try {
-                for (column in listOf("account_id", "setup_state", "telegram_linked_at", "ready_at")) {
-                    assertTrue(hasColumn(first, "server_profiles", column))
-                }
-                assertTrue(tableExists(first, "server_accounts"))
-                assertTrue(tableExists(first, "server_sessions"))
-                first.rawQuery("SELECT setup_state FROM server_profiles WHERE id=1", null).use {
-                    assertTrue(it.moveToFirst())
-                    assertEquals("pending_telegram", it.getString(0))
-                }
-                assertEquals(1, count(first, "server_profiles"))
+                legacy.execSQL("CREATE TABLE tracks(id TEXT PRIMARY KEY, title TEXT)")
+                legacy.execSQL("INSERT INTO tracks(id,title) VALUES('legacy-track','Legacy')")
+                legacy.execSQL(
+                    "CREATE TABLE server_profiles(id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, account_id INTEGER, setup_state TEXT NOT NULL DEFAULT 'pending_telegram', telegram_linked_at INTEGER, ready_at INTEGER)"
+                )
+                legacy.execSQL(
+                    "INSERT INTO server_profiles(id,name,created_at,account_id,setup_state,telegram_linked_at,ready_at) VALUES(1,'Legacy Owner',?,1,'pending_sources',?,NULL)",
+                    arrayOf<Any?>(1000L, 2000L),
+                )
+                legacy.execSQL(
+                    "CREATE TABLE server_accounts(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL COLLATE NOCASE UNIQUE, display_name TEXT NOT NULL, role TEXT NOT NULL, status TEXT NOT NULL, password_hash TEXT NOT NULL DEFAULT '', totp_secret_enc TEXT NOT NULL DEFAULT '', totp_confirmed INTEGER NOT NULL DEFAULT 0, profile_id INTEGER NOT NULL, created_at INTEGER NOT NULL, last_login_at INTEGER, invite_token_hash TEXT NOT NULL DEFAULT '', invite_expires_at INTEGER)"
+                )
+                legacy.execSQL(
+                    "INSERT INTO server_accounts(username,display_name,role,status,password_hash,totp_secret_enc,totp_confirmed,profile_id,created_at) VALUES('legacy','Legacy','admin','active','hash','secret',1,1,1000)"
+                )
+                legacy.execSQL(
+                    "CREATE TABLE server_sessions(token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL, csrf_hash TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER)"
+                )
+                legacy.execSQL(
+                    "INSERT INTO server_sessions(token_hash,account_id,csrf_hash,created_at,expires_at,revoked_at) VALUES('token','1','csrf',1000,999999, NULL)"
+                )
+                legacy.execSQL("PRAGMA user_version=1")
             } finally {
-                first.close()
+                legacy.close()
             }
-            val second =
-                platform.openDatabase(
-                    "library.db",
-                    1,
-                    create = { error("must not recreate") },
-                    upgrade = { _, _, _ -> error("must not upgrade") },
-                    opened = {},
-                )
+
+            ServerDataMigrator.migrate(ServerConfig())
+            val profileLibrary = File(ServerConfig().profileRoot(1), "library.db")
+            assertTrue(profileLibrary.isFile)
+            val profileDb = ServerDatabase(profileLibrary)
             try {
-                assertEquals(1, count(second, "server_profiles"))
-                assertTrue(tableExists(second, "server_accounts"))
-                assertTrue(tableExists(second, "server_sessions"))
-                assertTrue(hasColumn(second, "server_profiles", "setup_state"))
+                profileDb.rawQuery("SELECT title FROM tracks WHERE id='legacy-track'", null).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("Legacy", it.getString(0))
+                }
+                assertFalse(tableExists(profileDb, "server_accounts"))
+                assertFalse(tableExists(profileDb, "server_profiles"))
+                assertFalse(tableExists(profileDb, "server_sessions"))
             } finally {
-                second.close()
+                profileDb.close()
+            }
+
+            val serverDb = ServerDatabase(ServerConfig().serverDbFile)
+            try {
+                for (column in listOf(
+                    "account_id",
+                    "setup_state",
+                    "telegram_user_id",
+                    "telegram_username",
+                    "telegram_linked_at",
+                    "bot_username",
+                    "bot_status",
+                    "destination_id",
+                    "destination_title",
+                    "destination_can_post",
+                    "cloud_sync_mode",
+                    "cloud_sync_state",
+                    "cloud_sync_message",
+                    "indexing_state",
+                    "indexing_processed",
+                    "indexing_total",
+                    "indexing_current_title",
+                    "indexing_message",
+                    "updated_at",
+                    "ready_at",
+                )) {
+                    assertTrue(hasColumn(serverDb, "server_profiles", column))
+                }
+                assertTrue(tableExists(serverDb, "server_accounts"))
+                assertTrue(tableExists(serverDb, "server_sessions"))
+                assertTrue(tableExists(serverDb, "onboarding_sources"))
+                serverDb.rawQuery(
+                    "SELECT name,account_id,setup_state,telegram_linked_at FROM server_profiles WHERE id=1",
+                    null,
+                ).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("Legacy Owner", it.getString(0))
+                    assertEquals(1L, it.getLong(1))
+                    assertEquals("pending_sources", it.getString(2))
+                    assertEquals(2000L, it.getLong(3))
+                }
+                serverDb.rawQuery("SELECT username FROM server_accounts WHERE id=1", null).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("legacy", it.getString(0))
+                }
+                serverDb.rawQuery("SELECT csrf_hash FROM server_sessions WHERE token_hash='token'", null).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("csrf", it.getString(0))
+                }
+                assertEquals(1, count(serverDb, "server_profiles"))
+                // Idempotent: no duplicates and migrated state is not overwritten on restart.
+                serverDb.execSQL("UPDATE server_profiles SET name='Changed' WHERE id=1")
+            } finally {
+                serverDb.close()
+            }
+            ServerDataMigrator.migrate(ServerConfig())
+            val reopened = ServerDatabase(ServerConfig().serverDbFile)
+            try {
+                assertEquals(1, count(reopened, "server_profiles"))
+                assertEquals(1, count(reopened, "server_accounts"))
+                assertEquals(1, count(reopened, "server_sessions"))
+                reopened.rawQuery("SELECT name FROM server_profiles WHERE id=1", null).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("Changed", it.getString(0))
+                }
+            } finally {
+                reopened.close()
             }
         } finally {
             if (previous == null) System.clearProperty("mlib.server.data")

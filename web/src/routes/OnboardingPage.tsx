@@ -1,83 +1,262 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { CheckCircle2, Circle, Clock, LogOut, RefreshCw } from 'lucide-react';
+import { LogOut, RefreshCw } from 'lucide-react';
 import { apiClient } from '../api/client';
-import {
-  ApiError,
-  isApiError,
-  type OnboardingState,
-  type OnboardingStatusResponse,
-} from '../api/types';
+import type { ApiError, OnboardingStatusResponse } from '../api/types';
 import { useAuth } from '../auth/AuthProvider';
+import { DestinationPanel } from '../components/onboarding/DestinationPanel';
+import { OnboardingSteps } from '../components/onboarding/OnboardingSteps';
+import { ReadyPanel } from '../components/onboarding/ReadyPanel';
+import { SourcesPanel } from '../components/onboarding/SourcesPanel';
+import { TelegramPanel } from '../components/onboarding/TelegramPanel';
 import { useI18n } from '../i18n/I18nProvider';
-import type { TranslationKey } from '../i18n/translations';
+import {
+  normalizeOnboardingStatus,
+  onboardingErrorMessage,
+  toApiError,
+  type NormalizedOnboardingStatus,
+} from '../utils/onboarding';
 import { setupStateLabel } from '../utils/labels';
-
-const STEPS: Array<{
-  state: OnboardingState;
-  titleKey: TranslationKey;
-  descriptionKey: TranslationKey;
-}> = [
-  {
-    state: 'pending_telegram',
-    titleKey: 'onboarding.step.telegram.title',
-    descriptionKey: 'onboarding.step.telegram.description',
-  },
-  {
-    state: 'pending_destination',
-    titleKey: 'onboarding.step.destination.title',
-    descriptionKey: 'onboarding.step.destination.description',
-  },
-  {
-    state: 'pending_sources',
-    titleKey: 'onboarding.step.sources.title',
-    descriptionKey: 'onboarding.step.sources.description',
-  },
-  {
-    state: 'ready',
-    titleKey: 'onboarding.step.ready.title',
-    descriptionKey: 'onboarding.step.ready.description',
-  },
-];
 
 type LoadState =
   | { status: 'loading' }
-  | { status: 'success'; data: OnboardingStatusResponse }
+  | { status: 'success'; data: NormalizedOnboardingStatus }
   | { status: 'error'; error: ApiError };
+
+function useStatusPolling(
+  enabled: boolean,
+  intervalMs: number,
+  onStatus: (status: OnboardingStatusResponse) => void,
+  onError: (error: ApiError) => void,
+) {
+  const onStatusRef = useRef(onStatus);
+  const onErrorRef = useRef(onError);
+  onStatusRef.current = onStatus;
+  onErrorRef.current = onError;
+
+  useEffect(() => {
+    if (!enabled) return undefined;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let delay = intervalMs;
+    const controller = new AbortController();
+
+    const tick = async () => {
+      try {
+        const raw = await apiClient.getOnboardingStatus(controller.signal);
+        if (cancelled) return;
+        delay = intervalMs;
+        onStatusRef.current(raw);
+      } catch (error: unknown) {
+        if (cancelled) return;
+        const apiError = toApiError(error);
+        if (apiError.code === 'aborted') return;
+        onErrorRef.current(apiError);
+        delay = Math.min(Math.max(delay * 2, intervalMs), 15_000);
+      } finally {
+        if (!cancelled) {
+          timer = setTimeout(() => {
+            void tick();
+          }, delay);
+        }
+      }
+    };
+
+    timer = setTimeout(() => {
+      void tick();
+    }, intervalMs);
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (timer) clearTimeout(timer);
+    };
+  }, [enabled, intervalMs]);
+}
 
 export function OnboardingPage() {
   const { t } = useI18n();
-  const { logout } = useAuth();
-  const [state, setState] = useState<LoadState>({ status: 'loading' });
+  const { logout, refresh, account } = useAuth();
+  const [loadState, setLoadState] = useState<LoadState>({ status: 'loading' });
+  const [actionError, setActionError] = useState<ApiError | null>(null);
+  const [pollError, setPollError] = useState<ApiError | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [rateRemaining, setRateRemaining] = useState(0);
   const [loggingOut, setLoggingOut] = useState(false);
-  const requestRef = useRef<AbortController | null>(null);
+  const loadRequestRef = useRef<AbortController | null>(null);
+  const actionBusyRef = useRef(false);
+  const readyRefreshedRef = useRef(false);
+  const hadRateLimitRef = useRef(false);
+  const telegramReconcileRef = useRef<string | null>(null);
 
-  const load = useCallback(() => {
-    requestRef.current?.abort();
-    const controller = new AbortController();
-    requestRef.current = controller;
-    setState({ status: 'loading' });
-    apiClient
-      .getOnboardingStatus(controller.signal)
-      .then((data) => {
-        if (!controller.signal.aborted) setState({ status: 'success', data });
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        if (isApiError(error) && error.code === 'aborted') return;
-        setState({
-          status: 'error',
-          error: isApiError(error)
-            ? error
-            : new ApiError('Could not load onboarding status.', { code: 'unknown', cause: error }),
+  const load = useCallback(
+    (showLoading = true) => {
+      loadRequestRef.current?.abort();
+      const controller = new AbortController();
+      loadRequestRef.current = controller;
+      if (showLoading) {
+        setLoadState({ status: 'loading' });
+        setActionError(null);
+        setPollError(null);
+      }
+      apiClient
+        .getOnboardingStatus(controller.signal)
+        .then((raw) => {
+          if (controller.signal.aborted) return;
+          setLoadState({ status: 'success', data: normalizeOnboardingStatus(raw) });
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          const apiError = toApiError(error);
+          if (apiError.code === 'aborted') return;
+          if (apiError.status === 401) void refresh();
+          if (showLoading) {
+            setLoadState({ status: 'error', error: apiError });
+          } else {
+            setPollError(apiError);
+          }
         });
-      });
-  }, []);
+    },
+    [refresh],
+  );
 
   useEffect(() => {
-    load();
-    return () => requestRef.current?.abort();
+    load(true);
+    return () => loadRequestRef.current?.abort();
   }, [load]);
+
+  useEffect(() => {
+    if (rateRemaining > 0) {
+      const timer = setTimeout(() => {
+        setRateRemaining((value) => Math.max(0, value - 1));
+      }, 1000);
+      return () => clearTimeout(timer);
+    }
+    if (hadRateLimitRef.current) {
+      hadRateLimitRef.current = false;
+      setActionError((current) =>
+        current &&
+        (current.status === 429 ||
+          current.code === 'rate_limited' ||
+          current.code === 'flood_wait')
+          ? null
+          : current,
+      );
+    }
+    return undefined;
+  }, [rateRemaining]);
+
+  const data = loadState.status === 'success' ? loadState.data : null;
+
+  useEffect(() => {
+    if (!data) {
+      readyRefreshedRef.current = false;
+      return;
+    }
+    if (data.state === 'ready') {
+      if (!readyRefreshedRef.current) {
+        readyRefreshedRef.current = true;
+        void refresh();
+      }
+    } else {
+      readyRefreshedRef.current = false;
+    }
+  }, [data, refresh]);
+
+  const runMutation = useCallback(
+    async (
+      operation: () => Promise<OnboardingStatusResponse>,
+    ): Promise<NormalizedOnboardingStatus | null> => {
+      if (actionBusyRef.current) return null;
+      actionBusyRef.current = true;
+      setActionBusy(true);
+      setActionError(null);
+      try {
+        const raw = await operation();
+        const next = normalizeOnboardingStatus(raw);
+        setPollError(null);
+        setLoadState({ status: 'success', data: next });
+        return next;
+      } catch (error: unknown) {
+        const apiError = toApiError(error);
+        if (apiError.code === 'aborted') return null;
+        if (apiError.status === 401) void refresh();
+        if (
+          apiError.status === 429 ||
+          apiError.code === 'rate_limited' ||
+          apiError.code === 'flood_wait'
+        ) {
+          if (apiError.retryAfter && apiError.retryAfter > 0) {
+            hadRateLimitRef.current = true;
+            setRateRemaining(Math.ceil(apiError.retryAfter));
+          }
+        }
+        setActionError(apiError);
+        return null;
+      } finally {
+        actionBusyRef.current = false;
+        setActionBusy(false);
+      }
+    },
+    [refresh],
+  );
+
+  useEffect(() => {
+    if (!data) {
+      telegramReconcileRef.current = null;
+      return;
+    }
+    const needsReconcile =
+      data.state === 'pending_telegram' &&
+      data.telegram?.status === 'ready' &&
+      !data.telegramLinked;
+    if (!needsReconcile) {
+      telegramReconcileRef.current = null;
+      return;
+    }
+    const key = `${data.profile.id}:${data.state}:${data.telegram?.status}`;
+    if (telegramReconcileRef.current === key) return;
+    telegramReconcileRef.current = key;
+    void runMutation(() => apiClient.startTelegram()).then((result) => {
+      if (result === null) telegramReconcileRef.current = null;
+    });
+  }, [data, runMutation]);
+
+  const refreshSilently = useCallback(async (): Promise<boolean> => {
+    try {
+      const raw = await apiClient.getOnboardingStatus();
+      setPollError(null);
+      setLoadState({ status: 'success', data: normalizeOnboardingStatus(raw) });
+      return true;
+    } catch (error: unknown) {
+      const apiError = toApiError(error);
+      if (apiError.code === 'aborted') return false;
+      if (apiError.status === 401) void refresh();
+      setPollError(apiError);
+      return false;
+    }
+  }, [refresh]);
+
+  const handlePolledStatus = useCallback((raw: OnboardingStatusResponse) => {
+    setPollError(null);
+    setActionError(null);
+    setLoadState({ status: 'success', data: normalizeOnboardingStatus(raw) });
+  }, []);
+
+  const handlePollError = useCallback(
+    (error: ApiError) => {
+      if (error.status === 401) void refresh();
+      setPollError(error);
+    },
+    [refresh],
+  );
+
+  const telegramPolling = Boolean(
+    data && data.state === 'pending_telegram' && data.telegram?.status === 'waiting_qr',
+  );
+  const indexingPolling = Boolean(data && data.indexing.active);
+
+  useStatusPolling(telegramPolling, 1500, handlePolledStatus, handlePollError);
+  useStatusPolling(indexingPolling, 1500, handlePolledStatus, handlePollError);
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -88,25 +267,43 @@ export function OnboardingPage() {
     }
   };
 
-  const data = state.status === 'success' ? state.data : null;
-  const currentIndex = data
-    ? data.state === 'ready'
-      ? STEPS.length - 1
-      : Math.max(
-          0,
-          STEPS.findIndex((step) => step.state === data.state),
-        )
-    : 0;
+  const handleTelegramLogout = async () => {
+    await runMutation(() => apiClient.logoutTelegram());
+  };
+
+  const handleCloudSync = async (
+    mode: 'skip' | 'restore',
+    recoveryCode?: string,
+  ): Promise<boolean> => {
+    const result = await runMutation(() =>
+      apiClient.updateCloudSync(
+        mode === 'restore' ? { mode, recoveryCode } : { mode },
+      ),
+    );
+    return result !== null;
+  };
+
+  const handleSaveSources = async (sourceIds: string[]): Promise<boolean> => {
+    const result = await runMutation(() =>
+      apiClient.setOnboardingSources({ sourceIds }),
+    );
+    return result !== null;
+  };
+
+  const handleComplete = async (): Promise<boolean> => {
+    const result = await runMutation(() => apiClient.completeOnboarding());
+    return result !== null;
+  };
 
   return (
-    <section className="page">
+    <section className="page onboarding-page">
       <header className="page-header">
         <p className="eyebrow">{t('nav.onboarding')}</p>
         <h1>{t('onboarding.title')}</h1>
         <p className="lede">{t('onboarding.description')}</p>
       </header>
 
-      {state.status === 'loading' && (
+      {loadState.status === 'loading' && (
         <div className="card">
           <div className="spinner-row" role="status">
             <span className="spinner" aria-hidden="true" />
@@ -115,16 +312,16 @@ export function OnboardingPage() {
         </div>
       )}
 
-      {state.status === 'error' && (
-        <div className="alert alert-danger" role="alert">
+      {loadState.status === 'error' && (
+        <div className="alert alert-danger" role="alert" aria-live="assertive">
           <strong>{t('onboarding.errorTitle')}</strong>
-          <p>{state.error.message}</p>
+          <p>{onboardingErrorMessage(t, loadState.error, rateRemaining)}</p>
           <p className="muted">{t('onboarding.errorHint')}</p>
           <p className="error-code">
-            {t('settings.errorCode')}: {state.error.code}
+            {t('settings.errorCode')}: {loadState.error.code}
           </p>
           <div className="actions">
-            <button type="button" className="button" onClick={load}>
+            <button type="button" className="button" onClick={() => load(true)}>
               <RefreshCw size={18} aria-hidden="true" />
               {t('onboarding.retry')}
             </button>
@@ -141,31 +338,36 @@ export function OnboardingPage() {
         </div>
       )}
 
-      {state.status === 'success' && data && (
+      {loadState.status === 'success' && data && (
         <>
-          <div className="card stack">
+          <section className="card stack onboarding-account-card">
+            <div className="section-heading-row">
+              <div className="card-header">
+                <h2 id="onboarding-account-title">{t('onboarding.accountTitle')}</h2>
+              </div>
+              <div className="onboarding-status-badge">
+                <span className="field-label">{t('onboarding.stateLabel')}</span>
+                <span className="badge badge-accent" role="status">
+                  {setupStateLabel(t, data.state)}
+                </span>
+              </div>
+            </div>
             <dl className="status-list">
               <div className="status-row">
                 <dt>{t('onboarding.profileLabel')}</dt>
                 <dd>{data.profile.name}</dd>
               </div>
-              <div className="status-row">
-                <dt>{t('onboarding.stateLabel')}</dt>
-                <dd>
-                  <span className="badge badge-accent">{setupStateLabel(t, data.state)}</span>
-                </dd>
-              </div>
-              <div className="status-row">
-                <dt>{t('onboarding.telegramLinked')}</dt>
-                <dd>{data.telegramLinked ? t('onboarding.yes') : t('onboarding.no')}</dd>
-              </div>
-              <div className="status-row">
-                <dt>{t('onboarding.destinationConfigured')}</dt>
-                <dd>{data.destinationConfigured ? t('onboarding.yes') : t('onboarding.no')}</dd>
-              </div>
+              {account && (
+                <div className="status-row">
+                  <dt>{t('onboarding.ready.account')}</dt>
+                  <dd>
+                    {account.displayName} (@{account.username})
+                  </dd>
+                </div>
+              )}
             </dl>
             <div className="actions">
-              <button type="button" className="button" onClick={load}>
+              <button type="button" className="button" onClick={() => load(true)}>
                 <RefreshCw size={18} aria-hidden="true" />
                 {t('onboarding.refresh')}
               </button>
@@ -178,71 +380,95 @@ export function OnboardingPage() {
                 <LogOut size={18} aria-hidden="true" />
                 {loggingOut ? t('auth.logoutPending') : t('auth.logout')}
               </button>
-              {data.state === 'ready' && (
-                <Link to="/" className="button button-primary">
-                  {t('onboarding.continue')}
-                </Link>
-              )}
             </div>
-          </div>
-
-          <section className="card stack" aria-labelledby="onboarding-steps-title">
-            <h2 id="onboarding-steps-title">{t('onboarding.stepsLabel')}</h2>
-            <ol className="onboarding-steps">
-              {STEPS.map((step, index) => {
-                const isDone = data.state === 'ready' || index < currentIndex;
-                const isCurrent = !isDone && index === currentIndex;
-                const status = isDone ? 'done' : isCurrent ? 'current' : 'upcoming';
-                const Icon = isDone ? CheckCircle2 : isCurrent ? Clock : Circle;
-                return (
-                  <li
-                    key={step.state}
-                    className={`onboarding-step onboarding-step-${status}`}
-                    aria-current={isCurrent ? 'step' : undefined}
-                  >
-                    <span className="onboarding-step-icon" aria-hidden="true">
-                      <Icon size={20} />
-                    </span>
-                    <div className="onboarding-step-body">
-                      <div className="onboarding-step-heading">
-                        <h3>{t(step.titleKey)}</h3>
-                        <span
-                          className={`badge ${
-                            isDone ? 'badge-success' : isCurrent ? 'badge-accent' : ''
-                          }`}
-                        >
-                          {isDone
-                            ? t('onboarding.step.done')
-                            : isCurrent
-                              ? t('onboarding.step.current')
-                              : t('onboarding.step.upcoming')}
-                        </span>
-                      </div>
-                      <p>{t(step.descriptionKey)}</p>
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
           </section>
 
-          <section className="card stack" aria-labelledby="onboarding-current-title">
-            <h2 id="onboarding-current-title">
-              {data.state === 'pending_telegram'
-                ? t('onboarding.pendingTelegramTitle')
-                : data.state === 'ready'
-                  ? t('onboarding.step.ready.title')
-                  : t('onboarding.stateLabel')}
-            </h2>
-            <p className="muted">
-              {data.state === 'pending_telegram'
-                ? t('onboarding.pendingTelegramBody')
-                : data.state === 'ready'
-                  ? t('onboarding.readyBody')
-                  : t('onboarding.pendingNextBody')}
-            </p>
-            <p className="muted">{t('onboarding.serverManaged')}</p>
-          </section>
+          <OnboardingSteps state={data.state} />
+
+          {data.state === 'pending_telegram' && (
+            <>
+              <TelegramPanel
+                key={data.telegram?.status ?? 'closed'}
+                telegram={data.telegram}
+                busy={actionBusy}
+                actionError={actionError}
+                pollError={pollError}
+                rateRemaining={rateRemaining}
+                onStart={() => runMutation(() => apiClient.startTelegram())}
+                onPhone={(phone) =>
+                  runMutation(() => apiClient.submitTelegramPhone({ phone }))
+                }
+                onCode={(code) =>
+                  runMutation(() => apiClient.submitTelegramCode({ code }))
+                }
+                onResend={() => runMutation(() => apiClient.resendTelegramCode())}
+                onPassword={(password) =>
+                  runMutation(() => apiClient.submitTelegramPassword({ password }))
+                }
+                onQrStart={() => runMutation(() => apiClient.startTelegramQr())}
+                onQrCancel={() => runMutation(() => apiClient.cancelTelegramQr())}
+                onLogoutTelegram={handleTelegramLogout}
+                onRefreshStatus={refreshSilently}
+              />
+              {data.telegramLinked && (
+                <DestinationPanel
+                  data={data}
+                  busy={actionBusy}
+                  actionError={actionError}
+                  rateRemaining={rateRemaining}
+                  onCheckBot={() => runMutation(() => apiClient.checkBot())}
+                  onStartBot={() => runMutation(() => apiClient.startBot())}
+                  onSaveDestination={(chatId) =>
+                    runMutation(() => apiClient.setOnboardingDestination({ chatId }))
+                  }
+                />
+              )}
+            </>
+          )}
+
+          {data.state === 'pending_destination' && (
+            <DestinationPanel
+              data={data}
+              busy={actionBusy}
+              actionError={actionError}
+              rateRemaining={rateRemaining}
+              onCheckBot={() => runMutation(() => apiClient.checkBot())}
+              onStartBot={() => runMutation(() => apiClient.startBot())}
+              onSaveDestination={(chatId) =>
+                runMutation(() => apiClient.setOnboardingDestination({ chatId }))
+              }
+            />
+          )}
+
+          {data.state === 'pending_sources' && (
+            <SourcesPanel
+              data={data}
+              busy={actionBusy}
+              actionError={actionError}
+              pollError={pollError}
+              rateRemaining={rateRemaining}
+              onCloudSync={handleCloudSync}
+              onSaveSources={handleSaveSources}
+              onComplete={handleComplete}
+              onRefreshStatus={refreshSilently}
+            />
+          )}
+
+          {data.state === 'ready' && <ReadyPanel data={data} account={account} />}
+
+          {!['pending_telegram', 'pending_destination', 'pending_sources', 'ready'].includes(
+            data.state,
+          ) && (
+            <section className="card stack">
+              <p role="alert">{t('onboarding.error.invalidState')}</p>
+              <div className="actions">
+                <button type="button" className="button" onClick={() => load(true)}>
+                  <RefreshCw size={18} aria-hidden="true" />
+                  {t('onboarding.refresh')}
+                </button>
+              </div>
+            </section>
+          )}
         </>
       )}
     </section>

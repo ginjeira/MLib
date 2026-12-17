@@ -138,7 +138,7 @@ export function AuthProvider({ children, client = apiClient, initialSession }: A
     async (signal?: AbortSignal): Promise<SessionResponse | null> => {
       setState((previous) => ({
         ...previous,
-        status: 'loading',
+        status: previous.status === 'authenticated' ? 'authenticated' : 'loading',
         sessionError: null,
       }));
       try {

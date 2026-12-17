@@ -5,6 +5,7 @@ import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -20,7 +21,8 @@ class ServerPlatformTest {
         }
         try {
             System.setProperty("mlib.server.data", directory.absolutePath)
-            val platform = ServerPlatform(ServerConfig())
+            val config = ServerConfig()
+            val platform = ServerPlatform.forProfile(config, 1)
             val name = "test.db"
             val first =
                 platform.openDatabase(
@@ -36,12 +38,15 @@ class ServerPlatformTest {
                     upgrade = { _, _, _ -> },
                     opened = {},
                 )
-            assertEquals(1, count(first, "server_profiles"))
+            assertTrue(File(config.profileRoot(1), name).isFile)
             assertTrue(hasColumn(first, "tracks", "profile_id"))
             assertTrue(hasColumn(first, "sources", "profile_id"))
             assertTrue(hasColumn(first, "playlists", "profile_id"))
             assertTrue(hasColumn(first, "downloads", "profile_id"))
             assertTrue(hasColumn(first, "albums", "profile_id"))
+            // Auth tables belong to the global server.db, never the profile library.
+            assertFalse(tableExists(first, "server_accounts"))
+            assertFalse(tableExists(first, "server_sessions"))
             first.close()
 
             val second =
@@ -52,7 +57,7 @@ class ServerPlatformTest {
                     upgrade = { _, _, _ -> error("must not upgrade") },
                     opened = {},
                 )
-            assertEquals(1, count(second, "server_profiles"))
+            assertTrue(hasColumn(second, "tracks", "profile_id"))
             second.close()
         } finally {
             System.clearProperty("mlib.server.data")
@@ -70,6 +75,12 @@ class ServerPlatformTest {
             while (cursor.moveToNext()) if (cursor.getString(1) == column) return true
             false
         }
+
+    private fun tableExists(db: SqlDatabase, table: String): Boolean =
+        db.rawQuery(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+            arrayOf(table),
+        ).use { it.moveToFirst() }
 
     private fun indexNames(db: SqlDatabase, table: String): Set<String> =
         db.rawQuery("PRAGMA index_list($table)", null).use { cursor ->

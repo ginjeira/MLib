@@ -1,17 +1,16 @@
 package app.spotygram
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.runBlocking
 
 fun main() {
     val config = ServerConfig()
     val streamToken = config.streamToken
     println("MLib Server ${BuildConfig.VERSION_NAME} starting")
     println("  data: ${config.dataDir}")
+    println("  auth: ${config.serverDbFile}")
+    println("  profiles: ${File(config.dataDir, "profiles")}")
     println("  cache: ${config.cacheDir} (ttl ${config.cacheTtlMillis / 60_000} min, max ${config.cacheMaxBytes / 1_048_576} MB)")
     println("  http: ${config.host}:${config.port} (plain HTTP; use a TLS reverse proxy for remote access)")
     if (config.generatedStreamToken) {
@@ -31,53 +30,18 @@ fun main() {
         )
     }
 
-    val platform = ServerPlatform(config)
-    val app = SpotygramApp(platform)
-    app.start()
-    runBlocking {
-        app.awaitLibrary()
-        app.prefs.edit().putBoolean("telegram_connected", true).commit()
-        if (config.telegramEnabled) {
-            runCatching { app.telegram.start() }
-                .onFailure { System.err.println("Telegram start failed: ${it.message}") }
-        } else {
-            println("Telegram disabled by MLIB_TELEGRAM_ENABLED=0")
-        }
-    }
-
-    val cache = MediaCache(app, config)
-    cache.start()
-    val http = HttpApi(app, cache, config)
-    http.start()
-
-    if (config.telegramEnabled && config.sourceChat != null) {
-        app.scope.launch {
-            while (app.telegram.auth.value.type != "authorizationStateReady") {
-                delay(2_000)
-            }
-            val id = config.sourceChat ?: return@launch
-            println("Indexing source $id (${config.sourceTitle})")
-            runCatching {
-                app.library.source(ChatChoice(id, config.sourceTitle), true)
-                app.refresh()
-            }.onFailure { System.err.println("Source indexing failed: ${it.message}") }
-            println("Indexed tracks: ${app.library.state.value.tracks.size}")
-        }
-    }
-
-    if (config.consoleLogin && config.telegramEnabled) {
-        Thread(
-            {
-                runBlocking {
-                    runCatching { ConsoleAuth.login(app, config) }
-                        .onFailure { System.err.println("Telegram login: ${it.message}") }
-                }
-            },
-            "MLib console login",
+    ServerDataMigrator.migrate(config)
+    // Wave 3: runtimes and Telegram are strictly lazy per profile; the server no longer
+    // opens profile 1 or forces telegram_connected=true at startup. Onboarding actions and
+    // ready profile product requests activate the single active runtime through the manager.
+    val runtimeManager = ProfileRuntimeManager(config)
+    val http =
+        HttpApi(
+            config = config,
+            state = RuntimeHttpState(config, runtimeManager),
+            runtimeProvider = runtimeManager,
         )
-            .apply { isDaemon = true }
-            .start()
-    }
+    http.start()
 
     val stopped = CountDownLatch(1)
     Runtime.getRuntime().addShutdownHook(
@@ -85,7 +49,7 @@ fun main() {
             {
                 println("MLib Server stopping")
                 http.stop()
-                runBlocking { runCatching { app.close() } }
+                runBlocking { runCatching { runtimeManager.close() } }
                 TdRouter.closeAll()
                 stopped.countDown()
             },
@@ -94,76 +58,4 @@ fun main() {
     )
     println("MLib Server ready: listening on ${config.host}:${config.port}/healthz")
     stopped.await()
-}
-
-object ConsoleAuth {
-    suspend fun login(app: SpotygramApp, config: ServerConfig) {
-        val input = System.`in`.bufferedReader()
-        var handled = ""
-        while (true) {
-            val state = app.telegram.auth.value
-            when (state.type) {
-                "authorizationStateReady" -> {
-                    println("Telegram: ready")
-                    return
-                }
-                "authorizationStateClosed" -> return
-                "authorizationStateWaitPhoneNumber" -> {
-                    if (handled != state.type) {
-                        handled = state.type
-                        val value =
-                            config.phone ?: withContext(Dispatchers.IO) {
-                                print("Telegram phone (international): ")
-                                System.out.flush()
-                                input.readLine().orEmpty()
-                            }
-                        if (value.isNotBlank()) app.telegram.submit(value, state)
-                    }
-                }
-                "authorizationStateWaitCode" -> {
-                    if (handled != state.type) {
-                        handled = state.type
-                        val value =
-                            config.code ?: withContext(Dispatchers.IO) {
-                                print("Telegram code: ")
-                                System.out.flush()
-                                input.readLine().orEmpty()
-                            }
-                        if (value.isNotBlank()) app.telegram.submit(value, state)
-                    }
-                }
-                "authorizationStateWaitPassword" -> {
-                    if (handled != state.type) {
-                        handled = state.type
-                        val value =
-                            config.password ?: withContext(Dispatchers.IO) {
-                                readSecret("Telegram 2FA password: ", input)
-                            }
-                        if (value.isNotBlank()) app.telegram.submit(value, state)
-                    }
-                }
-                else -> {
-                    handled = ""
-                }
-            }
-            delay(1_000)
-        }
-    }
-
-    /**
-     * Reads a secret without echo when a console is attached. Redirected input
-     * cannot hide characters, so warn rather than pretending it is private.
-     */
-    private fun readSecret(prompt: String, input: java.io.BufferedReader): String {
-        val console = System.console()
-        if (console != null) {
-            return console.readPassword("%s", prompt)?.concatToString().orEmpty()
-        }
-        System.err.println(
-            "WARNING: no interactive console available; the 2FA password will be visible in terminal input"
-        )
-        print(prompt)
-        System.out.flush()
-        return input.readLine().orEmpty()
-    }
 }
