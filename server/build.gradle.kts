@@ -115,6 +115,7 @@ dependencies {
     implementation(compose.materialIconsExtended)
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
     implementation("org.json:json:20250517")
+    implementation("com.password4j:password4j:1.8.2")
     implementation("org.xerial:sqlite-jdbc:3.50.3.0")
     implementation("net.java.dev.jna:jna:5.17.0")
     implementation("net.java.dev.jna:jna-platform:5.17.0")

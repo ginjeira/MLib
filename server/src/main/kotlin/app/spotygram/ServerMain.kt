@@ -17,6 +17,12 @@ fun main() {
     if (config.generatedStreamToken) {
         println("  stream token (generated once, stored 0600 in ${config.dataDir}/stream-token): $streamToken")
     }
+    val bootstrapToken = config.adminBootstrapToken
+    if (config.generatedAdminBootstrapToken) {
+        println(
+            "  admin bootstrap token (generated once, stored 0600 in ${config.dataDir}/admin-bootstrap-token): $bootstrapToken"
+        )
+    }
     val loopback = config.host in setOf("127.0.0.1", "localhost", "::1", "[::1]")
     if (!loopback) {
         println(

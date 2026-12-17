@@ -4,6 +4,7 @@ import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import { ServerStatusPanel } from '../components/ServerStatusPanel';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { PwaInstallButton } from '../pwa/PwaInstallButton';
+import { AccountDetails } from '../components/AccountDetails';
 
 export function SettingsPage() {
   const { t } = useI18n();
@@ -16,6 +17,14 @@ export function SettingsPage() {
       </header>
 
       <div className="settings-grid">
+        <section className="card stack" aria-labelledby="settings-account-title">
+          <div className="card-header">
+            <h2 id="settings-account-title">{t('settings.accountTitle')}</h2>
+            <p>{t('settings.accountBody')}</p>
+          </div>
+          <AccountDetails />
+        </section>
+
         <section className="card stack" aria-labelledby="settings-appearance-title">
           <div className="card-header">
             <h2 id="settings-appearance-title">{t('settings.appearanceTitle')}</h2>

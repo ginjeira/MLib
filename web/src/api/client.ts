@@ -1,12 +1,27 @@
 import {
   ApiError,
+  type AccountActionResponse,
+  type AdminAccountsResponse,
+  type AdminCreateAccountRequest,
+  type AdminCreateAccountResponse,
   type ApiErrorEnvelope,
+  type BootstrapRequest,
+  type BootstrapResponse,
   type HealthResponse,
+  type InviteAcceptRequest,
+  type InviteAcceptResponse,
+  type LoginRequest,
+  type LoginResponse,
+  type LogoutResponse,
+  type OkResponse,
+  type OnboardingStatusResponse,
+  type SessionResponse,
   type VersionResponse,
 } from './types';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_BASE_URL = import.meta.env.VITE_API_BASE ?? '';
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 export interface ApiClientOptions {
   baseUrl?: string;
@@ -19,12 +34,29 @@ export interface RequestOptions {
   signal?: AbortSignal;
   body?: BodyInit | null;
   headers?: Record<string, string>;
+  csrf?: boolean;
 }
 
 export interface ApiClient {
   request<T>(path: string, options?: RequestOptions): Promise<T>;
+  setCsrfToken(token: string | null): void;
+  getCsrfToken(): string | null;
   getVersion(signal?: AbortSignal): Promise<VersionResponse>;
   getHealth(signal?: AbortSignal): Promise<HealthResponse>;
+  getSession(signal?: AbortSignal): Promise<SessionResponse>;
+  bootstrap(body: BootstrapRequest, signal?: AbortSignal): Promise<BootstrapResponse>;
+  login(body: LoginRequest, signal?: AbortSignal): Promise<LoginResponse>;
+  logout(signal?: AbortSignal): Promise<LogoutResponse>;
+  acceptInvite(body: InviteAcceptRequest, signal?: AbortSignal): Promise<InviteAcceptResponse>;
+  getAdminAccounts(signal?: AbortSignal): Promise<AdminAccountsResponse>;
+  createAdminAccount(
+    body: AdminCreateAccountRequest,
+    signal?: AbortSignal,
+  ): Promise<AdminCreateAccountResponse>;
+  disableAccount(id: string, signal?: AbortSignal): Promise<AccountActionResponse>;
+  enableAccount(id: string, signal?: AbortSignal): Promise<AccountActionResponse>;
+  revokeAccountSessions(id: string, signal?: AbortSignal): Promise<OkResponse>;
+  getOnboardingStatus(signal?: AbortSignal): Promise<OnboardingStatusResponse>;
 }
 
 function normaliseBaseUrl(baseUrl: string): string {
@@ -46,23 +78,45 @@ function parseEnvelope(payload: unknown): ApiErrorEnvelope | null {
     const record = error as Record<string, unknown>;
     const code = typeof record.code === 'string' ? record.code : 'http_error';
     const message = typeof record.message === 'string' ? record.message : 'Request failed';
-    return { code, message };
+    const field = typeof record.field === 'string' ? record.field : undefined;
+    return field === undefined ? { code, message } : { code, message, field };
   }
   return null;
 }
 
+function parseRetryAfter(value: string | null | undefined): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return undefined;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isNaN(timestamp)) {
+    return Math.max(0, Math.ceil((timestamp - Date.now()) / 1000));
+  }
+  return undefined;
+}
+
+function extractCsrfToken(payload: unknown): string | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const record = payload as Record<string, unknown>;
+  return typeof record.csrfToken === 'string' && record.csrfToken.length > 0
+    ? record.csrfToken
+    : null;
+}
+
 function isAbortError(error: unknown): boolean {
   return (
-    error instanceof DOMException && error.name === 'AbortError'
-  ) || (error instanceof Error && error.name === 'AbortError');
+    (error instanceof DOMException && error.name === 'AbortError') ||
+    (error instanceof Error && error.name === 'AbortError')
+  );
 }
 
 export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   const baseUrl = normaliseBaseUrl(options.baseUrl ?? DEFAULT_BASE_URL);
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  let csrfToken: string | null = null;
 
-  // TODO(W5.1): attach the session CSRF token on state-changing requests and
-  // handle 401 responses through a shared session refresh hook.
   const request = async <T>(path: string, requestOptions: RequestOptions = {}): Promise<T> => {
     const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     const controller = new AbortController();
@@ -83,15 +137,20 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       controller.abort();
     }, timeoutMs);
 
+    const method = (requestOptions.method ?? 'GET').toUpperCase();
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      ...requestOptions.headers,
+    };
+    if (!SAFE_METHODS.has(method) && requestOptions.csrf !== false && csrfToken) {
+      headers['X-CSRF-Token'] = csrfToken;
+    }
+
     try {
-      const headers: Record<string, string> = {
-        Accept: 'application/json',
-        ...requestOptions.headers,
-      };
       const response = await fetchImpl(buildUrl(baseUrl, path), {
-        method: requestOptions.method ?? 'GET',
+        method,
         headers,
-        credentials: 'same-origin',
+        credentials: 'include',
         body: requestOptions.body ?? null,
         signal: controller.signal,
       });
@@ -113,10 +172,29 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 
       if (!response.ok) {
         const envelope = parseEnvelope(payload);
+        const retryAfter = parseRetryAfter(response.headers?.get?.('Retry-After'));
         throw new ApiError(envelope?.message ?? `Request failed with status ${response.status}.`, {
           code: envelope?.code ?? 'http_error',
           status: response.status,
+          retryAfter,
+          field: envelope?.field,
         });
+      }
+
+      if (path === '/api/auth/logout') {
+        csrfToken = null;
+      } else {
+        const nextCsrfToken = extractCsrfToken(payload);
+        if (nextCsrfToken) {
+          csrfToken = nextCsrfToken;
+        } else if (
+          path === '/api/auth/session' &&
+          typeof payload === 'object' &&
+          payload !== null &&
+          (payload as { authenticated?: unknown }).authenticated === false
+        ) {
+          csrfToken = null;
+        }
       }
 
       if (payload === null || typeof payload !== 'object') {
@@ -151,10 +229,68 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     }
   };
 
+  const sendJson = <T>(
+    path: string,
+    method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+    body: unknown,
+    requestOptions: { signal?: AbortSignal; csrf?: boolean } = {},
+  ) =>
+    request<T>(path, {
+      method,
+      body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json' },
+      signal: requestOptions.signal,
+      csrf: requestOptions.csrf,
+    });
+
   return {
     request,
+    setCsrfToken: (token: string | null) => {
+      csrfToken = token && token.length > 0 ? token : null;
+    },
+    getCsrfToken: () => csrfToken,
     getVersion: (signal?: AbortSignal) => request<VersionResponse>('/api/version', { signal }),
     getHealth: (signal?: AbortSignal) => request<HealthResponse>('/healthz', { signal }),
+    getSession: (signal?: AbortSignal) =>
+      request<SessionResponse>('/api/auth/session', { signal }),
+    bootstrap: (body: BootstrapRequest, signal?: AbortSignal) =>
+      sendJson<BootstrapResponse>('/api/auth/bootstrap', 'POST', body, {
+        signal,
+        csrf: false,
+      }),
+    login: (body: LoginRequest, signal?: AbortSignal) =>
+      sendJson<LoginResponse>('/api/auth/login', 'POST', body, {
+        signal,
+        csrf: false,
+      }),
+    logout: (signal?: AbortSignal) =>
+      request<LogoutResponse>('/api/auth/logout', { method: 'POST', signal }),
+    acceptInvite: (body: InviteAcceptRequest, signal?: AbortSignal) =>
+      sendJson<InviteAcceptResponse>('/api/auth/invite/accept', 'POST', body, {
+        signal,
+        csrf: false,
+      }),
+    getAdminAccounts: (signal?: AbortSignal) =>
+      request<AdminAccountsResponse>('/api/admin/accounts', { signal }),
+    createAdminAccount: (body: AdminCreateAccountRequest, signal?: AbortSignal) =>
+      sendJson<AdminCreateAccountResponse>('/api/admin/accounts', 'POST', body, { signal }),
+    disableAccount: (id: string, signal?: AbortSignal) =>
+      request<AccountActionResponse>(
+        `/api/admin/accounts/${encodeURIComponent(id)}/disable`,
+        { method: 'POST', signal },
+      ),
+    enableAccount: (id: string, signal?: AbortSignal) =>
+      request<AccountActionResponse>(`/api/admin/accounts/${encodeURIComponent(id)}/enable`, {
+        method: 'POST',
+        signal,
+      }),
+    revokeAccountSessions: (id: string, signal?: AbortSignal) =>
+      request<OkResponse>(`/api/admin/accounts/${encodeURIComponent(id)}/revoke-sessions`, {
+        method: 'POST',
+        signal,
+      }),
+    getOnboardingStatus: (signal?: AbortSignal) =>
+      request<OnboardingStatusResponse>('/api/onboarding/status', { signal }),
   };
 }
 

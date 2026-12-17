@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
+import { AuthProvider } from './auth/AuthProvider';
 import { I18nProvider } from './i18n/I18nProvider';
 import { ThemeProvider } from './theme/ThemeProvider';
 import { PwaInstallProvider } from './pwa/PwaInstallProvider';
@@ -17,7 +18,9 @@ createRoot(rootElement).render(
       <I18nProvider>
         <PwaInstallProvider>
           <BrowserRouter>
-            <App />
+            <AuthProvider>
+              <App />
+            </AuthProvider>
           </BrowserRouter>
         </PwaInstallProvider>
       </I18nProvider>

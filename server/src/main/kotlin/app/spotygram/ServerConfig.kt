@@ -38,6 +38,20 @@ class ServerConfig {
     var generatedStreamToken: Boolean = false
         private set
 
+    /** Session cookies are Secure by default; only explicit local HTTP dev disables it. */
+    val cookieSecure: Boolean =
+        when ((setting("mlib.cookie.secure", "MLIB_COOKIE_SECURE") ?: "true").trim().lowercase()) {
+            "false", "0", "no" -> false
+            else -> true
+        }
+
+    /** One-time admin bootstrap token: env/system property or a private generated file. */
+    val adminBootstrapToken: String by lazy { resolveAdminBootstrapToken() }
+
+    @Volatile
+    var generatedAdminBootstrapToken: Boolean = false
+        private set
+
     val cacheTtlMillis: Long =
         ((System.getenv("MLIB_CACHE_TTL_MINUTES") ?: "10").toLongOrNull() ?: 10L) * 60_000L
     val cacheMaxBytes: Long =
@@ -196,6 +210,31 @@ class ServerConfig {
             return token
         }
         val stored = readTokenFile(file, "stream-token")
+        FileSecurity.setPrivateFile(file)
+        return stored
+    }
+
+    private fun resolveAdminBootstrapToken(): String {
+        val provided =
+            System.getProperty("mlib.admin.bootstrap.token")
+                ?: System.getenv("MLIB_ADMIN_BOOTSTRAP_TOKEN")?.takeIf { it.isNotBlank() }
+        if (provided != null) {
+            require(provided.isNotBlank()) { "MLIB_ADMIN_BOOTSTRAP_TOKEN must not be blank" }
+            return provided
+        }
+        val file = File(dataDir, "admin-bootstrap-token")
+        if (file.isFile) {
+            val token = readTokenFile(file, "admin-bootstrap-token")
+            FileSecurity.setPrivateFile(file)
+            return token
+        }
+        val token = newStreamToken()
+        if (FileSecurity.createExclusive(file, token.toByteArray(Charsets.UTF_8))) {
+            FileSecurity.syncDirectory(dataDir)
+            generatedAdminBootstrapToken = true
+            return token
+        }
+        val stored = readTokenFile(file, "admin-bootstrap-token")
         FileSecurity.setPrivateFile(file)
         return stored
     }

@@ -73,14 +73,9 @@ class ServerPlatform(private val config: ServerConfig = ServerConfig()) : Platfo
 
     /** Wave 1 groundwork: profile columns exist; enforcement arrives with onboarding (Wave 3). */
     private fun ensureProfileSchema(db: SqlDatabase) {
-        db.execSQL(
-            "CREATE TABLE IF NOT EXISTS server_profiles(id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL)"
-        )
-        db.execSQL(
-            "INSERT OR IGNORE INTO server_profiles(id,name,created_at) VALUES(1,'Owner',?)",
-            arrayOf(System.currentTimeMillis()),
-        )
+        ServerAuthSchema.ensure(db)
         for (table in listOf("tracks", "sources", "playlists", "downloads", "albums")) {
+            if (!tableExists(db, table)) continue
             if (!hasColumn(db, table, "profile_id")) {
                 db.execSQL("ALTER TABLE $table ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1")
             }
@@ -91,6 +86,12 @@ class ServerPlatform(private val config: ServerConfig = ServerConfig()) : Platfo
             )
         }
     }
+
+    private fun tableExists(db: SqlDatabase, table: String): Boolean =
+        db.rawQuery(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+            arrayOf(table),
+        ).use { it.moveToFirst() }
 
     private fun hasColumn(db: SqlDatabase, table: String, column: String): Boolean =
         db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->

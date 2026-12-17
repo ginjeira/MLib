@@ -2,17 +2,46 @@ import { render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { vi } from 'vitest';
 import { App } from '../App';
+import { AuthProvider } from '../auth/AuthProvider';
+import type { SessionResponse } from '../api/types';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { ThemeProvider } from '../theme/ThemeProvider';
 import { PwaInstallProvider } from '../pwa/PwaInstallProvider';
 
-export function renderApp(initialPath = '/') {
+export const defaultSession: SessionResponse = {
+  authenticated: true,
+  bootstrapRequired: false,
+  account: {
+    id: 'acct-1',
+    username: 'ana',
+    displayName: 'Ana Silva',
+    role: 'listener',
+    status: 'active',
+    totpEnabled: true,
+  },
+  profile: {
+    id: 'profile-1',
+    name: 'Perfil principal',
+    setupState: 'ready',
+  },
+  csrfToken: 'csrf-default-token',
+  setupRequired: false,
+};
+
+export interface RenderAppOptions {
+  session?: SessionResponse;
+}
+
+export function renderApp(initialPath = '/', options: RenderAppOptions = {}) {
+  const session = 'session' in options ? options.session : defaultSession;
   return render(
     <ThemeProvider>
       <I18nProvider>
         <PwaInstallProvider>
           <MemoryRouter initialEntries={[initialPath]}>
-            <App />
+            <AuthProvider initialSession={session}>
+              <App />
+            </AuthProvider>
           </MemoryRouter>
         </PwaInstallProvider>
       </I18nProvider>
@@ -22,13 +51,19 @@ export function renderApp(initialPath = '/') {
 
 export function jsonResponse(
   payload: unknown,
-  options: { status?: number; ok?: boolean } = {},
+  options: { status?: number; ok?: boolean; headers?: Record<string, string> } = {},
 ): Response {
   const status = options.status ?? 200;
   const ok = options.ok ?? (status >= 200 && status < 300);
+  const headerMap = new Map(
+    Object.entries(options.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
+  );
   return {
     ok,
     status,
+    headers: {
+      get: (name: string) => headerMap.get(name.toLowerCase()) ?? null,
+    },
     text: vi.fn(async () => JSON.stringify(payload)),
   } as unknown as Response;
 }

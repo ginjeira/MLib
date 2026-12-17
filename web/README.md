@@ -23,7 +23,7 @@ Run from `web/`:
 
 The dev proxy is same-origin from the browser's perspective, so no CORS is needed. `VITE_API_BASE` defaults to an empty same-origin base; set it only when the API is mounted under another same-origin prefix.
 
-## Current scope (W5.0 foundation)
+## Current scope (W5.0 foundation + W5.1a auth/access UI)
 
 - React 19, Vite, TypeScript strict, React Router, lucide-react and `vite-plugin-pwa`.
 - Responsive MLib shell: desktop sidebar, mobile bottom navigation and mobile drawer, MLib mark and wordmark, top-bar search form, idle mini-player dock.
@@ -32,26 +32,73 @@ The dev proxy is same-origin from the browser's perspective, so no CORS is neede
 - Light, dark and system themes persisted under `mlib.theme`, with `data-theme` and `color-scheme` applied to the document.
 - Accessible basics: skip link, landmarks, visible focus styles, ARIA labels/state, keyboard-dismissable drawer/dialog and 48 px minimum target tokens.
 - CSS design tokens, system font stack and responsive layout; no external font or image requests.
-- Typed fetch API client (`src/api/`) with same-origin default, timeout/abort handling, error-envelope parsing, `getVersion` (`GET /api/version`), `getHealth` (`GET /healthz`) and TODO seams for W5.1 auth/CSRF.
+- Typed fetch API client (`src/api/`) with same-origin default, timeout/abort handling, error-envelope parsing, `getVersion` (`GET /api/version`), `getHealth` (`GET /healthz`) and W5.1 auth/admin/onboarding methods with in-memory CSRF support.
 - Settings → About checks `/api/version` and `/healthz` with loading, error, retry and success states.
 - PWA manifest and original MLib icons (192/512 any and maskable, 180 apple-touch-icon, SVG mark), iOS meta tags and install guidance. Service worker uses `autoUpdate` and is shell-only: it never caches `/api/*`, `/healthz` or streams.
 - Vitest + jsdom + Testing Library tests covering routes/navigation, i18n/theme persistence, API client success/error/timeout/abort, PWA/iOS logic, shell-only SW policy, accessibility basics and Settings server status states.
+- W5.1a auth/access UI: login with TOTP challenge, first-run bootstrap with one-time TOTP secret/otpauth URI display, invite acceptance, onboarding status page, admin account management, account/settings summary, logout, route guards and PT-PT/EN strings for every new flow.
+- Extended API client/types for the auth contract: `credentials: 'include'`, timeout/abort, `ApiError` with status/code/message/retryAfter, in-memory CSRF token, and typed methods for session, bootstrap, login, logout, invite accept, admin accounts and onboarding status.
 
-Web Audio, Media Session, real library data, auth/onboarding, offline IndexedDB and SmartMix/radio/podcasts integration belong to later W5 slices (W5.1–W5.5). The idle mini-player is intentionally disabled until the playback phase.
+Web Audio, Media Session, real library data, offline IndexedDB and SmartMix/radio/podcasts integration belong to later W5 slices. The idle mini-player is intentionally disabled until the playback phase.
+
+## Authentication and access contract
+
+The Web client is same-origin with the server API (`/api/*`). Session cookies are set and cleared by the server as `HttpOnly; Secure; SameSite=Lax`; browser code never reads or writes session cookies, session tokens, CSRF tokens, passwords, bootstrap tokens, invite tokens or TOTP secrets to `localStorage` or `sessionStorage`. Only non-sensitive UI preferences (`mlib.locale`, `mlib.theme`) are persisted.
+
+### Endpoints used
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/auth/session` | Restores the session: `{authenticated:false, bootstrapRequired}` or `{authenticated:true, bootstrapRequired:false, account, profile, csrfToken, setupRequired}` |
+| `POST /api/auth/bootstrap` | Creates the first administrator from `{token, username, displayName, password}`; returns account/profile/CSRF plus one-time `totp:{secret, otpauthUri}` |
+| `POST /api/auth/login` | `{username, password, totp?}`; handles `totp_required`, `invalid_totp`, `invalid_credentials` and `429 rate_limited` with `Retry-After` |
+| `POST /api/auth/logout` | Authenticated write with CSRF; clears the server cookie and local auth state |
+| `POST /api/auth/invite/accept` | `{token, password, displayName?}`; auto-login on success, `invalid_invite` on failure |
+| `GET /api/admin/accounts` | Lists accounts with role, status, setup state and profile metadata (admin only) |
+| `POST /api/admin/accounts` | Creates an account and one-time invite `{token, expiresAt, acceptPath}` (admin only) |
+| `POST /api/admin/accounts/{id}/disable`, `/enable`, `/revoke-sessions` | Admin mutations with CSRF and confirmation for session revocation |
+| `GET /api/onboarding/status` | Authenticated onboarding state (`pending_telegram → pending_destination → pending_sources → ready`) |
+
+Existing `/api/version` and `/healthz` remain unchanged. Errors use the envelope `{"error":{"code":"...","message":"..."}}` and are mapped to `ApiError` (`status`, `code`, `message`, optional `retryAfter` seconds).
+
+### CSRF and security notes
+
+- Every fetch uses `credentials: 'include'` so the HttpOnly cookie is sent on same-origin requests.
+- The CSRF token from session/auth responses is held only in memory by the API client. Authenticated POST writes send it as `X-CSRF-Token`; public bootstrap/login/invite requests do not send it. The client clears the token on logout and when the session resolves as anonymous.
+- `AuthProvider` exposes `loading` / `anonymous` / `authenticated` states and `account`, `profile`, `csrfToken`, `setupRequired`, `bootstrapRequired`, `refresh`, `login`, `bootstrap`, `acceptInvite` and `logout`. Logout clears auth state, tokens and in-memory caches, dispatches `mlib:logout` for future cache hooks, and navigates to `/login`.
+- Route guards: bootstrap-required installs are sent to `/bootstrap`; anonymous protected routes are sent to `/login` while preserving the requested path/search for post-login return; setup-required profiles are sent to `/onboarding` except `/settings`, `/account`, `/admin` and `/onboarding`; `/admin` renders a forbidden state for non-admin roles. `/login`, `/bootstrap` and `/invite` are public, with `/invite` always reachable by invited users.
+- Admin invite links are built as absolute URLs from `window.location.origin` + `acceptPath`, displayed with a copy button, and tokens are kept only in component state (shown once; not persisted).
+- The onboarding page reports the real server state and shows an honest message that Telegram linking is pending the server-side W3 step; the browser never asks for Telegram credentials.
+
+### Remaining integration TODOs
+
+- Actual Telegram linking onboarding UX (W3 server step) once the backend contract is available.
+- End-to-end browser smoke against a running server backend (session cookie attributes, bootstrap/login/invite/admin proxy and CSRF behavior); server W2 is implemented and covered by an in-process HTTP contract test, while real-browser/owner environment validation remains pending. Component tests mock `fetch`.
+
+## Auth/access UI routes
+
+- `/login`: username/password, TOTP challenge when `totp_required`, generic credential errors, rate-limit retry message, bootstrap link, friendly session-check error/retry; no self-registration.
+- `/bootstrap`: token/username/displayName/password + confirmation, 12-character minimum validation, `bootstrap_already_completed` handling, one-time TOTP secret/otpauth URI with copy controls and warning, then continue into onboarding.
+- `/invite?token=...`: optional display name, password + confirmation with new-password autocomplete, missing/invalid/expired states, auto-login into onboarding/app.
+- `/onboarding`: real `/api/onboarding/status` state, step list with text statuses/ARIA current step, refresh and logout.
+- `/admin`: admin-only account table, listener invite creation with absolute link/copy/dismiss, disable/enable, revoke sessions confirmation, load/create/action errors including self/last-admin server errors.
+- `/settings` and `/account`: account name/username/role/profile/setup state, onboarding link and logout; shell/topbar/nav show account identity, admin link for admins, onboarding link/status and logout.
 
 ## Structure
 
 ```text
 web/
   public/icons/        original MLib SVG and PNG app icons
-  src/api/             typed fetch client, error envelope and contract types
+  src/api/             typed fetch client, error envelope/auth contract types, CSRF handling
   src/audio/           idle mini-player dock
-  src/components/      shell, navigation, accessibility and shared UI
+  src/auth/            AuthProvider/context, route guards and auth loading screen
+  src/components/      shell, navigation, forms, dialogs, copy controls, accessibility and shared UI
   src/i18n/            PT-PT/EN translations and provider
   src/pwa/             install prompt/iOS guidance logic and SW policy
-  src/routes/          route screens
+  src/routes/          shell routes, login/bootstrap/invite/onboarding/admin/account/forbidden screens
   src/styles/          design tokens and responsive global styles
-  src/test/            Vitest setup and tests
+  src/test/            Vitest setup, mocks and auth/admin/API/PWA/accessibility tests
+  src/utils/           clipboard, labels, setup-state and invite URL helpers
   src/theme/           light/dark/system theme provider
   NOTICE               third-party notices and clean-room statement
 ```
