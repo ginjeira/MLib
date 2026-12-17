@@ -16,7 +16,7 @@ Registado a **23-11-2026**. Projecto separado da app Android.
 | Wave | Estado |
 |---|---|
 | 1 — Fundações | **em validação** (evidência em `docs/mlib/server/wave-1-closure.md`) |
-| 2 — Acesso | não iniciada |
+| 2 — Acesso | **em validação** (implementada em 17-12-2026 como dependência da W5.1a do Web; servidor 66 testes, Web 56 testes/typecheck/build, contrato HTTP live; exceção de processo registada em `docs/mlib/server/wave-2-closure.md`; W1 continua em validação e W3+ não iniciadas) |
 | 3 — Onboarding | não iniciada |
 | 4 — Biblioteca | não iniciada |
 | 5 — Player | não iniciada |

@@ -8,7 +8,7 @@
 **Wave 2:** [web/wave-2-spec.md](web/wave-2-spec.md) — fechada em 16-12-2026 por validação do owner  
 **Wave 3:** [web/wave-3-impl.md](web/wave-3-impl.md) — fechada em 17-12-2026 por validação do owner\
 **Wave 4:** [web/wave-4-plan.md](web/wave-4-plan.md) — fechada em 17-12-2026 (plano aprovado no mandato de avanço do owner)\
-**Wave 5:** [web/wave-5-impl.md](web/wave-5-impl.md) — em curso (W5.0 Fundação Web concluída em 17-12-2026; W5.1–W5.5 pendentes)\
+**Wave 5:** [web/wave-5-impl.md](web/wave-5-impl.md) — em curso (W5.0 Fundação Web concluída em 17-12-2026; W5.1a Auth/access foundation concluída em 17-12-2026; W5.1b–W5.5 pendentes)\
 
 ## Objectivo do programa
 
@@ -40,7 +40,7 @@ Estão registadas em [DECISIONS.md](DECISIONS.md), em especial D-057 a D-065; D-
 ## Arquitectura alvo
 
 ```text
-web/ (React/Vite/TS/PWA, fundação W5.0 concluída em 17-12-2026; W5.1+ pendentes)
+web/ (React/Vite/TS/PWA, fundação W5.0 e W5.1a auth/access concluídas em 17-12-2026; W5.1b–W5.5 pendentes)
   |  HTTPS + cookie de sessão; consome API; sem segredos Telegram
   v
 server/ (Kotlin: API, sessões MLib, TDLib, cache/média, jobs)
@@ -61,7 +61,7 @@ MCat-Player (congelado, só referência) não entra em nenhum build/runtime.
 | App Android | `app/` — existente | Aplicação Android local-first, TDLib directo, Media3, Android Auto nativo, UI Compose. | `shared/`; nunca `server/` ou `web/` em runtime. |
 | Desktop | `desktop/` — existente até W7 | Alvo herdado mantido compilável; não tem motor de true crossfade/Mix (D-045). Descontinuação condicionada. | `shared/`; nunca `server/` ou `web/` em runtime. |
 | Server | `server/` — existente (superfície mínima actual) | API Kotlin, autenticação MLib, sessões, TDLib por perfil, cache de média, streaming autorizado, jobs e API para o Web. Evolui conforme [SERVER-WAVES.md](SERVER-WAVES.md). | `shared/`; não depende de `app/`, `desktop/` nem `web/`. |
-| Web | `web/` — **fundação W5.0 concluída em 17-12-2026; W5.1+ pendentes** | Cliente React/Vite/TypeScript/PWA; UI/UX, PWA, Web Audio, Media Session, offline IndexedDB, Modo Carro Web opcional. | API de `server/`; sem duplicar domínio Kotlin; nunca acesso directo a Telegram/TDLib. |
+| Web | `web/` — **fundação W5.0 e W5.1a auth/access concluídas em 17-12-2026; W5.1b–W5.5 pendentes** | Cliente React/Vite/TypeScript/PWA; UI/UX, PWA, Web Audio, Media Session, offline IndexedDB, Modo Carro Web opcional. | API de `server/`; sem duplicar domínio Kotlin; nunca acesso directo a Telegram/TDLib. |
 | MCat-Player congelado | repositório privado auditado com acesso autenticado; baseline `3dab57b397fa08abbd587c087cc53f61a1db41ef` | Doador/referência visual e funcional durante o port; congelado depois. | Nenhuma dependência de build/runtime. |
 
 Notas de fronteira:
@@ -79,7 +79,7 @@ Notas de fronteira:
 | 2 — Decidir/especificar melhorias | Decidir o que adoptar/adaptar e especificar contratos, semântica de mistura manual, cue state, limites, exclusões e âmbito Web. | **fechada** (16-12-2026; validação do owner registada) | [web/wave-2-spec.md](web/wave-2-spec.md) |
 | 3 — Consolidar no núcleo MLib | Implementar no Kotlin `shared/`/`server/` as melhorias decididas, com testes golden/contrato e sem duplicação TS. | **fechada** (17-12-2026; validação do owner com ressalva Robolectric/Media3 aceite; incluída na 0.2.2, hotfix na 0.2.3, hotfix na 0.2.4, hotfix na 0.2.5, hotfix na 0.2.6, remediação mix/crossfade `f83d1cd` na 0.2.7, fix de handoff/Next e botões explícitos unificados `5e90508` na 0.2.8 e fix do Seguinte/Media Session Next `d3fff2f` na 0.2.9 publicadas em 17-12-2026; app 46 testes, 121 suites / 1674 testes desktop e servidor 7 suites / 52 testes, 0 falhas; compilação/build/lint Android e release APK verificados localmente e em CI (run 50084873029 na 0.2.9; anteriormente 50076578445 na 0.2.8, 50063279220 na 0.2.7, 49901183711, 49893169941 e 49839575756); validação física em dispositivo/Android Auto/Media Session/teclas não realizada, com ressalva Robolectric/Media3 aceite pelo owner em 17-12-2026) | [web/wave-3-impl.md](web/wave-3-impl.md) |
 | 4 — Planear MLib Web | Especificar arquitectura, ecrãs, API, autenticação/perfis, PWA, offline, Media Session, segurança e critérios de aceitação do Web. | **fechada** (17-12-2026; plano aprovado no mandato de avanço do owner) | [web/wave-4-plan.md](web/wave-4-plan.md) |
-| 5 — Construir/consolidar MLib Web | Criar `web/` e integrar com a API; UI/UX inspirada no MCat-Player; PWA/offline/Web Audio/Media Session; validação manual. | **em curso** (W5.0 Fundação Web concluída em 17-12-2026; W5.1–W5.5 pendentes) | [web/wave-5-impl.md](web/wave-5-impl.md) |
+| 5 — Construir/consolidar MLib Web | Criar `web/` e integrar com a API; UI/UX inspirada no MCat-Player; PWA/offline/Web Audio/Media Session; validação manual. | **em curso** (W5.0 Fundação Web concluída em 17-12-2026; W5.1a Auth/access foundation concluída em 17-12-2026; W5.1b–W5.5 pendentes) | [web/wave-5-impl.md](web/wave-5-impl.md) |
 | 6 — Governação de paridade/evolução contínua | Fixar checklist de paridade, contratos, testes e processo para alterações futuras em Android/Web/Server/Shared; MCat-Player congelado. | não iniciada | — |
 | 7 — Avaliação/eventual descontinuação do Desktop | Avaliar critérios de paridade Web, implantação, cópias de segurança, migração e retirada do Desktop. | não iniciada | — |
 
@@ -104,6 +104,7 @@ Notas de fronteira:
 | 17-12-2026 | Wave 4 **iniciada e fechada** com o plano [web/wave-4-plan.md](web/wave-4-plan.md), aprovado no mandato de avanço do owner; baseline 0.2.9 / `main` `4a11b86`. |
 | 17-12-2026 | Wave 5 **iniciada** — scaffold `web/` (React/Vite/TypeScript/PWA) em curso em [web/wave-5-impl.md](web/wave-5-impl.md); baseline 0.2.9 / `main` `4a11b86`. |
 | 17-12-2026 | Wave 5 em curso — **W5.0 Fundação Web concluída (17-12-2026)**: `web/` React 19 / Vite 8 / TypeScript strict / `react-router-dom` / `lucide-react` / `vite-plugin-pwa`; lockfile npm com Node 24 e `npm ci` de **416 packages**; `npm run typecheck` passou; `npm test -- --run` passou **6 ficheiros / 30 testes**; `npm run build` passou (manifest, service worker, Workbox e ícones MLib); proxy dev `/healthz` e `/api/version` verificado contra backend local; SW shell-only com denylist `/api` e `/healthz` e sem precache/cache de API; job CI `web` com Node 24 e actions fixadas por SHA; `.gitignore`, `docs/build.md`, `web/README.md` e `web/NOTICE`; ícones/marca MLib originais sem referências MCat/AI Studio; sem alterações Gradle. Próxima slice **W5.1 auth/onboarding** (depende do servidor W2/W3); W5.1–W5.5 pendentes, Wave 5 em curso com fecho pendente. |
+| 17-12-2026 | Wave 5 em curso — **W5.1a Auth/access foundation concluída (17-12-2026)** em conjunto com a W2 do servidor (`em validação`, dependência da W5.1a): UI de login/TOTP, bootstrap admin com TOTP de uso único, convite, sessão/CSRF em memória sem segredos em storage, guards, onboarding status `pending_telegram`, admin (contas/convite listener/desativar/ativar/revogar sessões), conta/logout, PT-PT/EN e acessibilidade; `web/` 8 ficheiros / **56 testes**, `npm run typecheck` e `npm run build` verdes. Servidor W2: `ServerAuth`/`ServerAuthCrypto`/`HttpApi` `/api/auth/*`, `/api/admin/*`, `/api/onboarding/status`, Argon2id/TOTP/cookies/CSRF/rate limits/64 KB; `:server:test` **66 testes, 0 falhas** incluindo contrato HTTP live em processo (dois clientes/cookie/CSRF); desktop **1674 testes** inalterados. **W5.1b onboarding pendente (Server W3)**: Telegram/bot/destino/origens, restauro CloudSync, indexação em background, `403 setup_required` em biblioteca/stream, modelo de posse por perfil; validação do owner em ambiente real pendente. Wave 5 e W5.1 continuam em curso/não fechadas; evidência em [web/wave-5-impl.md](web/wave-5-impl.md) e [server/wave-2-closure.md](server/wave-2-closure.md). |
 
 ## Regras de gestão das waves
 
