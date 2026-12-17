@@ -1397,6 +1397,131 @@ class CrossfadePlayerRegressionTest {
         assertNull(fixture.player.nextCueDiagnostics().issue)
     }
 
+    @Test
+    fun regression_mixNowAfterHandoffOverridesPreparedTrueMixAndHandsOffAgain() {
+        val fixture = fixture()
+        fixture.loadQueue("A", "B", "C", "D")
+        val plan =
+            MixTransitionPlan(
+                outgoingStartMs = 40_000L,
+                incomingStartMs = 0L,
+                fadeDurationMs = 8_000L,
+                beats = 16,
+                incomingTempoRatio = 1.0,
+                confidence = 0.9f,
+                phraseAligned = true,
+                outgoingBpm = 120.0,
+                incomingBpm = 120.0,
+            )
+
+        assertTrue(fixture.player.beginMixCrossfade(1_000L))
+        idleFor(1_100)
+        assertEquals("B", fixture.player.currentMediaItem?.mediaId)
+        assertEquals(listOf("C"), fixture.engineA.mediaIds)
+        assertTrue(fixture.player.isNextCuePrepared())
+
+        // SmartMix scheduler parks B->C on the inactive deck before the second Mix Now.
+        assertTrue(fixture.player.prepareTrueMix(plan))
+        idle()
+        assertTrue(fixture.player.hasPreparedMix(plan))
+        assertEquals(listOf("C"), fixture.engineA.mediaIds)
+        assertEquals(Player.STATE_READY, fixture.engineA.playbackState)
+        assertFalse(fixture.engineA.playWhenReady)
+        assertTrue(fixture.player.isNextCuePrepared())
+
+        assertTrue(
+            "second Mix Now must clear the prepared true mix and start B->C",
+            fixture.player.beginMixCrossfade(1_000L),
+        )
+        idleFor(500)
+        assertTrue("B outgoing playing", fixture.engineB.playWhenReady)
+        assertTrue("A incoming C playing", fixture.engineA.playWhenReady)
+        assertEquals("B", fixture.player.currentMediaItem?.mediaId)
+        idleFor(600)
+        assertEquals("C", fixture.player.currentMediaItem?.mediaId)
+        assertEquals(2, fixture.player.currentMediaItemIndex)
+        assertTrue(fixture.engineA.handlesAudioFocus)
+        assertFalse(fixture.engineB.handlesAudioFocus)
+        assertTrue(fixture.engineA.playWhenReady)
+        assertFalse(fixture.engineB.playWhenReady)
+        assertEquals(listOf("C", "D"), fixture.engineA.mediaIds)
+        assertEquals(listOf("D"), fixture.engineB.mediaIds)
+        assertTrue(fixture.player.isNextCuePrepared())
+        assertEquals("D", fixture.engineB.currentMediaItem?.mediaId)
+        assertEquals(Player.STATE_READY, fixture.engineB.playbackState)
+    }
+
+    @Test
+    fun regression_consecutiveMixHandoffCyclesKeepDecksParityGainAndCueReady() {
+        val fixture = fixture()
+        fixture.loadQueue("A", "B", "C", "D")
+        val states = mutableListOf<CrossfadeUiState>()
+        fixture.player.setUiStateListener { states.add(it) }
+
+        assertTrue("first manual mix should start A->B", fixture.player.beginMixCrossfade(1_000L))
+        idleFor(500)
+        assertTrue("cycle1 mid-fade outgoing A must still play", fixture.engineA.playWhenReady)
+        assertTrue("cycle1 mid-fade incoming B must play", fixture.engineB.playWhenReady)
+        assertTrue("cycle1 outgoing A gain must be audible", fixture.engineA.volume > 0f)
+        assertTrue("cycle1 incoming B gain must be audible", fixture.engineB.volume > 0f)
+        assertEquals("A", fixture.player.currentMediaItem?.mediaId)
+        idleFor(600)
+        assertEquals("cycle1 handoff current", "B", fixture.player.currentMediaItem?.mediaId)
+        assertEquals("cycle1 handoff index", 1, fixture.player.currentMediaItemIndex)
+        assertTrue("cycle1 handoff B focus", fixture.engineB.handlesAudioFocus)
+        assertFalse("cycle1 handoff A focus released", fixture.engineA.handlesAudioFocus)
+        assertTrue("cycle1 handoff B playing", fixture.engineB.playWhenReady)
+        assertFalse("cycle1 handoff A paused", fixture.engineA.playWhenReady)
+        assertEquals("cycle1 handoff B deck", listOf("B", "C"), fixture.engineB.mediaIds)
+        assertEquals("cycle1 handoff A preload", listOf("C"), fixture.engineA.mediaIds)
+        assertEquals("cycle1 handoff A gain silent", 0f, fixture.engineA.volume, 0.001f)
+        assertEquals("cycle1 handoff B gain full", 1f, fixture.engineB.volume, 0.001f)
+        assertTrue("cycle1 cue C prepared after handoff", fixture.player.isNextCuePrepared())
+        assertEquals("C", fixture.engineA.currentMediaItem?.mediaId)
+        assertEquals(Player.STATE_READY, fixture.engineA.playbackState)
+        val cycle1IdleState = states.last()
+
+        assertTrue("second manual mix should start B->C", fixture.player.beginMixCrossfade(1_000L))
+        idleFor(500)
+        assertTrue("cycle2 mid-fade outgoing B must still play", fixture.engineB.playWhenReady)
+        assertTrue("cycle2 mid-fade incoming A (C) must play", fixture.engineA.playWhenReady)
+        assertTrue("cycle2 outgoing B gain must be audible", fixture.engineB.volume > 0f)
+        assertTrue("cycle2 incoming A gain must be audible", fixture.engineA.volume > 0f)
+        assertEquals("B", fixture.player.currentMediaItem?.mediaId)
+        idleFor(600)
+        assertEquals("cycle2 handoff current", "C", fixture.player.currentMediaItem?.mediaId)
+        assertEquals("cycle2 handoff index", 2, fixture.player.currentMediaItemIndex)
+        assertTrue("cycle2 handoff A focus", fixture.engineA.handlesAudioFocus)
+        assertFalse("cycle2 handoff B focus released", fixture.engineB.handlesAudioFocus)
+        assertTrue("cycle2 handoff A playing", fixture.engineA.playWhenReady)
+        assertFalse("cycle2 handoff B paused", fixture.engineB.playWhenReady)
+        assertEquals("cycle2 handoff A deck", listOf("C", "D"), fixture.engineA.mediaIds)
+        assertEquals("cycle2 handoff B preload", listOf("D"), fixture.engineB.mediaIds)
+        assertEquals("cycle2 handoff B gain silent", 0f, fixture.engineB.volume, 0.001f)
+        assertEquals("cycle2 handoff A gain full", 1f, fixture.engineA.volume, 0.001f)
+        assertTrue("cycle2 cue D prepared after handoff", fixture.player.isNextCuePrepared())
+        assertEquals("D", fixture.engineB.currentMediaItem?.mediaId)
+        assertEquals(Player.STATE_READY, fixture.engineB.playbackState)
+        val cycle2IdleState = states.last()
+
+        assertFalse("cycle1 idle snapshot must not be visible", cycle1IdleState.visible)
+        assertEquals("cycle1 idle snapshot phase", CrossfadePhase.IDLE, cycle1IdleState.phase)
+        assertFalse("cycle2 idle snapshot must not be visible", cycle2IdleState.visible)
+        assertEquals("cycle2 idle snapshot phase", CrossfadePhase.IDLE, cycle2IdleState.phase)
+        assertEquals(
+            "A->B handoff must publish canonical CrossfadeUiState.IDLE; a metadata-bearing " +
+                "idle snapshot is treated as an active transition by PlaybackQueue: " +
+                cycle1IdleState,
+            CrossfadeUiState.IDLE,
+            cycle1IdleState,
+        )
+        assertEquals(
+            "B->C handoff must publish canonical CrossfadeUiState.IDLE: $cycle2IdleState",
+            CrossfadeUiState.IDLE,
+            cycle2IdleState,
+        )
+    }
+
     private fun fixture(): Fixture = Fixture().also { fixtures.add(it) }
 
     private fun idle() {

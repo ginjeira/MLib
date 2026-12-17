@@ -215,6 +215,7 @@ class MixInteractionQueueTest {
             sourcePlaylistId = sourcePlaylistId,
             mixOverride = mixOverride,
         )
+        player.attachedQueue = queue
         return queue
     }
 
@@ -560,7 +561,7 @@ class MixInteractionQueueTest {
     }
 
     @Test
-    fun quickNextUsesTwoToFourSecondFadeWithCurveByQueueType() = withMixApp { app, _, root ->
+    fun quickNextUsesManualMixFadeAndMixCurveByQueueType() = withMixApp { app, _, root ->
         val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
         val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
 
@@ -569,8 +570,8 @@ class MixInteractionQueueTest {
         try {
             awaitCueReady(app)
             assertTrue(normalQueue.attemptQuickMixNext())
-            assertEquals(listOf(4_000L), normalPlayer.beginCrossfadeCalls.toList())
-            assertTrue(normalPlayer.beginMixCrossfadeCalls.isEmpty())
+            assertEquals(listOf(6_000L), normalPlayer.beginMixCrossfadeCalls.toList())
+            assertTrue(normalPlayer.beginCrossfadeCalls.isEmpty())
         } finally {
             normalPlayer.notifyPlaying(false)
             runBlocking { normalQueue.close().join() }
@@ -581,7 +582,8 @@ class MixInteractionQueueTest {
         try {
             awaitCueReady(app)
             assertTrue(twoSecondQueue.attemptQuickMixNext())
-            assertEquals(listOf(2_000L), twoSecondPlayer.beginCrossfadeCalls.toList())
+            assertEquals(listOf(2_000L), twoSecondPlayer.beginMixCrossfadeCalls.toList())
+            assertTrue(twoSecondPlayer.beginCrossfadeCalls.isEmpty())
         } finally {
             twoSecondPlayer.notifyPlaying(false)
             runBlocking { twoSecondQueue.close().join() }
@@ -600,7 +602,7 @@ class MixInteractionQueueTest {
         try {
             awaitCueReady(app)
             assertTrue(mixQueue.attemptQuickMixNext())
-            assertEquals(listOf(4_000L), mixPlayer.beginMixCrossfadeCalls.toList())
+            assertEquals(listOf(8_000L), mixPlayer.beginMixCrossfadeCalls.toList())
             assertTrue(mixPlayer.beginCrossfadeCalls.isEmpty())
         } finally {
             mixPlayer.notifyPlaying(false)
@@ -609,16 +611,18 @@ class MixInteractionQueueTest {
     }
 
     @Test
-    fun quickNextReturnsFalseForFadeZeroAndIneligibleStates() = withMixApp { app, _, root ->
+    fun quickNextMixesAtFadeZeroAndRejectsIneligibleStates() = withMixApp { app, _, root ->
         val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
         val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
 
         val fadeZeroPlayer = MixTestPlayer()
         val fadeZeroQueue = startQueue(app, fadeZeroPlayer, listOf(a, b), crossfadeSeconds = 0)
         try {
-            assertFalse(fadeZeroQueue.attemptQuickMixNext())
+            awaitCueReady(app)
+            assertTrue(fadeZeroQueue.attemptQuickMixNext())
+            assertEquals(listOf(8_000L), fadeZeroPlayer.beginMixCrossfadeCalls.toList())
             assertTrue(fadeZeroPlayer.beginCrossfadeCalls.isEmpty())
-            assertTrue(fadeZeroPlayer.beginMixCrossfadeCalls.isEmpty())
+            assertEquals(0, fadeZeroPlayer.hardSkipCalls.get())
         } finally {
             fadeZeroPlayer.notifyPlaying(false)
             runBlocking { fadeZeroQueue.close().join() }
@@ -665,8 +669,14 @@ class MixInteractionQueueTest {
             awaitCueReady(app)
             app.crossfadeState.value =
                 CrossfadeUiState(active = true, phase = CrossfadePhase.CROSSFADING, fadeMs = 2_000)
-            assertFalse(activeQueue.attemptQuickMixNext())
+            assertTrue(
+                "Next during an active transition must finish/skip it, not be unhandled",
+                activeQueue.attemptQuickMixNext(),
+            )
+            assertEquals(1, activePlayer.hardSkipCalls.get())
+            assertEquals("b", activePlayer.currentMediaItem?.mediaId)
             assertTrue(activePlayer.beginCrossfadeCalls.isEmpty())
+            assertTrue(activePlayer.beginMixCrossfadeCalls.isEmpty())
         } finally {
             activePlayer.notifyPlaying(false)
             runBlocking { activeQueue.close().join() }
@@ -697,21 +707,30 @@ class MixInteractionQueueTest {
     }
 
     @Test
-    fun quickNextRefusalFallsBackToEngineNormalHardSkip() = withMixApp { app, _, root ->
+    fun quickNextRefusalFallsBackToHardSkipAndDoesNotLatch() = withMixApp { app, _, root ->
         val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
         val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
-        val player = MixTestPlayer().apply { acceptBeginCrossfade = false }
-        val queue = startQueue(app, player, listOf(a, b), crossfadeSeconds = 4)
+        val c = track("c", File(root, "c.mp3").apply { writeBytes(byteArrayOf(3)) })
+        val player = MixTestPlayer().apply { acceptBeginMixCrossfade = false }
+        val queue = startQueue(app, player, listOf(a, b, c), crossfadeSeconds = 4)
         try {
             awaitCueReady(app)
-            assertFalse(queue.attemptQuickMixNext())
-            assertEquals(1, player.beginCrossfadeCalls.size)
-            assertEquals(0, player.hardSkipCalls.get())
+            assertTrue(queue.attemptQuickMixNext())
+            assertEquals(listOf(4_000L), player.beginMixCrossfadeCalls.toList())
+            assertTrue(player.beginCrossfadeCalls.isEmpty())
+            assertEquals(1, player.hardSkipCalls.get())
+            assertEquals("b", player.currentMediaItem?.mediaId)
 
             // A refusal must not latch the interaction state: the next attempt can mix.
-            player.acceptBeginCrossfade = true
+            player.acceptBeginMixCrossfade = true
+            awaitCondition {
+                player.currentMediaItem?.mediaId == "b" &&
+                    app.cueState.value.nextTrackId == "c" &&
+                    app.cueState.value.status == CueStatus.READY
+            }
             assertTrue(queue.attemptQuickMixNext())
-            assertEquals(2, player.beginCrossfadeCalls.size)
+            assertEquals(2, player.beginMixCrossfadeCalls.size)
+            assertEquals(1, player.hardSkipCalls.get())
         } finally {
             player.notifyPlaying(false)
             runBlocking { queue.close().join() }
@@ -738,8 +757,9 @@ class MixInteractionQueueTest {
             )
             // The next gain lookup is still in flight here; the quick mix must wait for it.
             assertTrue(queue.attemptQuickMixNext())
-            awaitCondition { player.beginCrossfadeCalls.size == 1 }
-            assertEquals(listOf(4_000L), player.beginCrossfadeCalls.toList())
+            awaitCondition { player.beginMixCrossfadeCalls.size == 1 }
+            assertEquals(listOf(4_000L), player.beginMixCrossfadeCalls.toList())
+            assertTrue(player.beginCrossfadeCalls.isEmpty())
         } finally {
             player.notifyPlaying(false)
             runBlocking { queue.close().join() }
@@ -1027,9 +1047,9 @@ class MixInteractionQueueTest {
                 assertFalse(queue.canMixNow())
 
                 gate.countDown()
-                awaitCondition { player.beginCrossfadeCalls.size == 1 }
-                assertEquals(listOf(4_000L), player.beginCrossfadeCalls.toList())
-                assertTrue(player.beginMixCrossfadeCalls.isEmpty())
+                awaitCondition { player.beginMixCrossfadeCalls.size == 1 }
+                assertEquals(listOf(4_000L), player.beginMixCrossfadeCalls.toList())
+                assertTrue(player.beginCrossfadeCalls.isEmpty())
                 assertEquals(0, player.hardSkipCalls.get())
                 assertEquals("a", player.currentMediaItem?.mediaId)
             } finally {
@@ -1359,8 +1379,9 @@ class MixInteractionQueueTest {
                 assertEquals("c", app.cueState.value.nextTrackId)
 
                 assertTrue(queue.attemptQuickMixNext())
-                awaitCondition { player.beginCrossfadeCalls.size == 1 }
-                assertEquals(listOf(4_000L), player.beginCrossfadeCalls.toList())
+                awaitCondition { player.beginMixCrossfadeCalls.size == 1 }
+                assertEquals(listOf(4_000L), player.beginMixCrossfadeCalls.toList())
+                assertTrue(player.beginCrossfadeCalls.isEmpty())
                 assertEquals(0, player.hardSkipCalls.get())
                 assertEquals("a", player.currentMediaItem?.mediaId)
             } finally {
@@ -2762,8 +2783,9 @@ class MixInteractionQueueTest {
             assertTrue(player.beginCrossfadeCalls.isEmpty())
             assertTrue(player.beginMixCrossfadeCalls.isEmpty())
             player.publishNextCueReady(true)
-            awaitCondition { player.beginCrossfadeCalls.size == 1 }
-            assertEquals(listOf(4_000L), player.beginCrossfadeCalls.toList())
+            awaitCondition { player.beginMixCrossfadeCalls.size == 1 }
+            assertEquals(listOf(4_000L), player.beginMixCrossfadeCalls.toList())
+            assertTrue(player.beginCrossfadeCalls.isEmpty())
             assertEquals(0, player.hardSkipCalls.get())
             assertEquals("a", player.currentMediaItem?.mediaId)
         } finally {
@@ -2932,12 +2954,8 @@ class MixInteractionQueueTest {
                             platform.logs.any { it.contains("next gain ready id=b") }
                     }
                     assertTrue(if (manual) queue.mixNextNow() else queue.attemptQuickMixNext())
-                    awaitCondition {
-                        if (manual) player.beginMixCrossfadeCalls.size == 1
-                        else player.beginCrossfadeCalls.size == 1
-                    }
-                    if (manual) assertTrue(player.beginCrossfadeCalls.isEmpty())
-                    else assertTrue(player.beginMixCrossfadeCalls.isEmpty())
+                    awaitCondition { player.beginMixCrossfadeCalls.size == 1 }
+                    assertTrue(player.beginCrossfadeCalls.isEmpty())
                     assertEquals(0, player.hardSkipCalls.get())
                     assertEquals(1, player.retryNextCueCalls.get())
                     assertTrue(
@@ -3021,12 +3039,14 @@ class MixInteractionQueueTest {
                 }
                 assertTrue(dupQueue.attemptQuickMixNext())
                 assertTrue(dupPlayer.beginCrossfadeCalls.isEmpty())
-                assertFalse(dupQueue.attemptQuickMixNext())
+                // Second Next during the pending wait hard-skips deterministically like Mix.
+                assertTrue(dupQueue.attemptQuickMixNext())
                 dupPlayer.publishNextCueReady(true)
                 awaitMainIdle()
+                assertEquals(1, dupPlayer.hardSkipCalls.get())
+                assertEquals("b", dupPlayer.currentMediaItem?.mediaId)
                 assertTrue(dupPlayer.beginCrossfadeCalls.isEmpty())
                 assertTrue(dupPlayer.beginMixCrossfadeCalls.isEmpty())
-                assertEquals(0, dupPlayer.hardSkipCalls.get())
                 assertTrue(dupQueue.canMixNow())
 
                 // Manual mix second tap during the same readiness wait hard-skips deterministically.
@@ -3154,25 +3174,35 @@ class MixInteractionQueueTest {
         }
 
     @Test
-    fun normalQueueFadeZeroStillHardSkipsWhileManualMixUsesDefaultFallback() =
+    fun normalQueueFadeZeroExplicitNextMixesWithManualFallback() =
         withMixApp { app, _, root ->
             val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
             val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
-            val player = MixTestPlayer()
-            val queue = startQueue(app, player, listOf(a, b), crossfadeSeconds = 0)
+            val nextPlayer = MixTestPlayer()
+            val nextQueue = startQueue(app, nextPlayer, listOf(a, b), crossfadeSeconds = 0)
             try {
                 awaitCueReady(app)
-                assertFalse(queue.attemptQuickMixNext())
-                assertTrue(player.beginCrossfadeCalls.isEmpty())
-                assertTrue(player.beginMixCrossfadeCalls.isEmpty())
-                assertEquals(0, player.hardSkipCalls.get())
-                assertTrue(queue.canMixNow())
-                assertTrue(queue.mixNextNow())
-                assertEquals(listOf(8_000L), player.beginMixCrossfadeCalls.toList())
-                assertTrue(player.beginCrossfadeCalls.isEmpty())
+                assertTrue("explicit Next must mix even with auto crossfade disabled", nextQueue.attemptQuickMixNext())
+                assertEquals(listOf(8_000L), nextPlayer.beginMixCrossfadeCalls.toList())
+                assertTrue(nextPlayer.beginCrossfadeCalls.isEmpty())
+                assertEquals(0, nextPlayer.hardSkipCalls.get())
             } finally {
-                player.notifyPlaying(false)
-                runBlocking { queue.close().join() }
+                nextPlayer.notifyPlaying(false)
+                runBlocking { nextQueue.close().join() }
+            }
+
+            val manualPlayer = MixTestPlayer()
+            val manualQueue = startQueue(app, manualPlayer, listOf(a, b), crossfadeSeconds = 0)
+            try {
+                awaitCueReady(app)
+                assertTrue(manualQueue.canMixNow())
+                assertTrue(manualQueue.mixNextNow())
+                assertEquals(listOf(8_000L), manualPlayer.beginMixCrossfadeCalls.toList())
+                assertTrue(manualPlayer.beginCrossfadeCalls.isEmpty())
+                assertEquals(0, manualPlayer.hardSkipCalls.get())
+            } finally {
+                manualPlayer.notifyPlaying(false)
+                runBlocking { manualQueue.close().join() }
             }
         }
 
@@ -4205,6 +4235,242 @@ class MixInteractionQueueTest {
         }
 
     @Test
+    fun regressionConsecutiveManualMixHandoffsKeepNextCueReadyAndMixAvailable() =
+        withMixApp { app, platform, root ->
+            val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+            val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+            val c = track("c", File(root, "c.mp3").apply { writeBytes(byteArrayOf(3)) })
+            val d = track("d", File(root, "d.mp3").apply { writeBytes(byteArrayOf(4)) })
+            val player =
+                MixTestPlayer().apply {
+                    durationMs = 20_000L
+                    uiStateListener = { app.crossfadeState.value = it }
+                }
+            val queue =
+                startQueue(
+                    app,
+                    player,
+                    listOf(a, b, c, d),
+                    crossfadeSeconds = 4,
+                    sourcePlaylistId = 1L,
+                    playlists = listOf(mixPlaylist()),
+                )
+            val cycles = listOf(Triple("a", "b", "c"), Triple("b", "c", "d"))
+            try {
+                awaitCueReady(app)
+                cycles.forEachIndexed { index, (expectedCurrent, expectedIncoming, expectedNext) ->
+                    val beforeLogs = platform.logs.size
+                    assertTrue(
+                        "cycle${index + 1}: canMixNow should be true before mix " +
+                            "current=${player.currentMediaItem?.mediaId} " +
+                            "queue=${queue.snapshot()} cue=${app.cueState.value} " +
+                            "interaction=${queue.interactionState.value}",
+                        queue.canMixNow(),
+                    )
+                    assertTrue(
+                        "cycle${index + 1}: mixNextNow should start a new mix " +
+                            "current=${player.currentMediaItem?.mediaId} " +
+                            "queue=${queue.snapshot()} cue=${app.cueState.value}",
+                        queue.mixNextNow(),
+                    )
+                    assertEquals(
+                        "cycle${index + 1}: expected a new beginMixCrossfade call " +
+                            "calls=${player.beginMixCrossfadeCalls} " +
+                            "hardSkips=${player.hardSkipCalls.get()} " +
+                            "logs=${platform.logs.drop(beforeLogs)}",
+                        index + 1,
+                        player.beginMixCrossfadeCalls.size,
+                    )
+                    assertTrue("cycle${index + 1}: mix transition must be active", player.transitionActive)
+                    assertEquals(expectedCurrent, player.currentMediaItem?.mediaId)
+                    player.completeAutomaticMixHandoff()
+                    awaitCondition {
+                        player.currentMediaItem?.mediaId == expectedIncoming &&
+                            queue.snapshot().current == index + 1
+                    }
+                    val crossfadeAfter = app.crossfadeState.value
+                    assertFalse(
+                        "cycle${index + 1}: handoff state must be visually idle: $crossfadeAfter",
+                        crossfadeAfter.visible,
+                    )
+                    assertEquals(
+                        "cycle${index + 1}: handoff state phase must be IDLE: $crossfadeAfter",
+                        CrossfadePhase.IDLE,
+                        crossfadeAfter.phase,
+                    )
+                    assertFalse(
+                        "cycle${index + 1}: handoff must clear pendingCrossfadeHandoff",
+                        getQueueField(queue, "pendingCrossfadeHandoff") as Boolean,
+                    )
+                    assertTrue(
+                        "cycle${index + 1}: after automatic handoff the next mix must remain " +
+                            "available (canMixNow=false means the metadata-bearing idle " +
+                            "CrossfadeUiState is treated as an active transition). " +
+                            "current=${player.currentMediaItem?.mediaId} " +
+                            "queue=${queue.snapshot()} cue=${app.cueState.value} " +
+                            "crossfade=$crossfadeAfter " +
+                            "prepared=${getQueueField(queue, "preparedTrueMix")} " +
+                            "interactionMixActive=${getQueueField(queue, "interactionMixActive")} " +
+                            "interaction=${queue.interactionState.value} " +
+                            "logs=${platform.logs.drop(beforeLogs)}",
+                        queue.canMixNow(),
+                    )
+                    try {
+                        awaitCondition {
+                            app.cueState.value.nextTrackId == expectedNext &&
+                                app.cueState.value.status == CueStatus.READY
+                        }
+                    } catch (t: Throwable) {
+                        throw AssertionError(
+                            "cycle${index + 1}: next cue did not reach READY after handoff " +
+                                "(expected next=$expectedNext): cue=${app.cueState.value} " +
+                                "crossfade=$crossfadeAfter " +
+                                "queue=${queue.snapshot()} " +
+                                "logs=${platform.logs.drop(beforeLogs)}",
+                            t,
+                        )
+                    }
+                    assertEquals(PlaybackInteractionState.Idle, queue.interactionState.value)
+                    assertFalse(queue.isMixInteractionPending())
+                    assertFalse(player.transitionActive)
+                }
+            } finally {
+                player.notifyPlaying(false)
+                runBlocking { queue.close().join() }
+            }
+        }
+
+    @Test
+    fun regressionSecondMixNowAfterAutomaticHandoffMustMixNotHardSkipAndThirdRecovers() =
+        withMixApp { app, platform, root ->
+            val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+            val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+            val c = track("c", File(root, "c.mp3").apply { writeBytes(byteArrayOf(3)) })
+            val d = track("d", File(root, "d.mp3").apply { writeBytes(byteArrayOf(4)) })
+            val player =
+                MixTestPlayer().apply {
+                    durationMs = 20_000L
+                    uiStateListener = { app.crossfadeState.value = it }
+                }
+            val queue =
+                startQueue(
+                    app,
+                    player,
+                    listOf(a, b, c, d),
+                    crossfadeSeconds = 4,
+                    sourcePlaylistId = 1L,
+                    playlists = listOf(mixPlaylist()),
+                )
+            try {
+                awaitCueReady(app)
+                assertTrue(queue.mixNextNow())
+                assertEquals(1, player.beginMixCrossfadeCalls.size)
+                player.completeAutomaticMixHandoff()
+                awaitCondition {
+                    player.currentMediaItem?.mediaId == "b" && queue.snapshot().current == 1
+                }
+
+                val logsBeforeSecond = platform.logs.size
+                val crossfadeBeforeSecond = app.crossfadeState.value
+                val secondHandled = queue.mixNextNow()
+                val secondStarts = player.beginMixCrossfadeCalls.size
+                val hardSkipsAfterSecond = player.hardSkipCalls.get()
+                val currentAfterSecond = player.currentMediaItem?.mediaId
+                val crossfadeAfterSecond = app.crossfadeState.value
+                val secondLogs = platform.logs.drop(logsBeforeSecond)
+
+                if (secondStarts != 2) {
+                    // Current failure path: the second command is interpreted as a stale
+                    // active transition, clears it and hard-skips B->C. The third Mix Now then
+                    // works because that skip reset the metadata-bearing idle UI state.
+                    awaitCondition {
+                        player.currentMediaItem?.mediaId == "c" && queue.snapshot().current == 2
+                    }
+                    awaitCueReady(app)
+                    val thirdHandled = queue.mixNextNow()
+                    val thirdStarts = player.beginMixCrossfadeCalls.size
+                    val thirdActive = player.transitionActive
+                    throw AssertionError(
+                        "second Mix Now after A->B handoff must start B->C mix, not hard skip: " +
+                            "handled=$secondHandled starts=$secondStarts " +
+                            "hardSkips=$hardSkipsAfterSecond current=$currentAfterSecond " +
+                            "crossfadeBefore=$crossfadeBeforeSecond " +
+                            "crossfadeAfter=$crossfadeAfterSecond " +
+                            "thirdHandled=$thirdHandled thirdStarts=$thirdStarts " +
+                            "thirdActive=$thirdActive thirdCurrent=${player.currentMediaItem?.mediaId} " +
+                            "logs=$secondLogs",
+                    )
+                }
+                assertTrue("second mix must be active", player.transitionActive)
+                assertEquals(0, hardSkipsAfterSecond)
+                assertEquals("b", currentAfterSecond)
+                player.completeAutomaticMixHandoff()
+                awaitCondition {
+                    player.currentMediaItem?.mediaId == "c" && queue.snapshot().current == 2
+                }
+                awaitCueReady(app)
+                assertTrue("third Mix Now should start C->D", queue.mixNextNow())
+                assertEquals(3, player.beginMixCrossfadeCalls.size)
+                assertTrue(player.transitionActive)
+            } finally {
+                player.notifyPlaying(false)
+                runBlocking { queue.close().join() }
+            }
+        }
+
+    @Test
+    fun regressionHardNextAfterAutomaticHandoffUsesQuickMixNotHardSkip() =
+        withMixApp { app, platform, root ->
+            val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
+            val b = track("b", File(root, "b.mp3").apply { writeBytes(byteArrayOf(2)) })
+            val c = track("c", File(root, "c.mp3").apply { writeBytes(byteArrayOf(3)) })
+            val d = track("d", File(root, "d.mp3").apply { writeBytes(byteArrayOf(4)) })
+            val player =
+                MixTestPlayer().apply {
+                    durationMs = 20_000L
+                    uiStateListener = { app.crossfadeState.value = it }
+                }
+            val queue =
+                startQueue(
+                    app,
+                    player,
+                    listOf(a, b, c, d),
+                    crossfadeSeconds = 4,
+                    sourcePlaylistId = 1L,
+                    playlists = listOf(mixPlaylist()),
+                )
+            try {
+                awaitCueReady(app)
+                assertTrue(queue.mixNextNow())
+                player.completeAutomaticMixHandoff()
+                awaitCondition {
+                    player.currentMediaItem?.mediaId == "b" && queue.snapshot().current == 1
+                }
+
+                val logsBefore = platform.logs.size
+                val crossfadeBefore = app.crossfadeState.value
+                val handled = queue.attemptQuickMixNext()
+                val starts = player.beginMixCrossfadeCalls.size
+                val hardSkips = player.hardSkipCalls.get()
+                assertTrue(
+                    "hard Next after A->B handoff must quick-mix B->C instead of rejecting " +
+                        "the metadata-bearing idle state as crossfade_active: " +
+                        "handled=$handled starts=$starts hardSkips=$hardSkips " +
+                        "current=${player.currentMediaItem?.mediaId} " +
+                        "crossfadeBefore=$crossfadeBefore " +
+                        "crossfadeNow=${app.crossfadeState.value} " +
+                        "logs=${platform.logs.drop(logsBefore)}",
+                    handled && starts == 2,
+                )
+                assertTrue(player.transitionActive)
+                assertEquals("b", player.currentMediaItem?.mediaId)
+            } finally {
+                player.notifyPlaying(false)
+                runBlocking { queue.close().join() }
+            }
+        }
+
+    @Test
     fun failedInteractionStateClearsOnClose() =
         withMixApp { app, _, root ->
             val a = track("a", File(root, "a.mp3").apply { writeBytes(byteArrayOf(1)) })
@@ -4269,6 +4535,7 @@ private class MixTestPlayer : Player {
     @Volatile var transitionActive = false
     @Volatile var preparedMixPlan: MixTransitionPlan? = null
     @Volatile var uiStateListener: ((CrossfadeUiState) -> Unit)? = null
+    @Volatile var attachedQueue: PlaybackQueue? = null
     @Volatile var trueCrossfade = true
     @Volatile var acceptPrepareQueueBlend = true
     @Volatile var acceptBeginQueueBlend = true
@@ -4611,6 +4878,62 @@ private class MixTestPlayer : Player {
         }
         return true
     }
+
+    fun completeAutomaticMixHandoff() {
+        if (queueBlendActive) {
+            completeQueueBlendHandoff()
+            return
+        }
+        val target = index + 1
+        if (target !in items.indices) return
+        val oldIndex = index
+        val oldItem = currentMediaItem
+        val oldPosition = position
+        index = target
+        position = 0L
+        transitionActive = false
+        preparedMixPlan = null
+        val newItem = currentMediaItem
+        listeners.toList().forEach { it.onCrossfadeHandoff(newItem) }
+        publishUi(CrossfadePhase.IDLE, 0L, CrossfadeTransitionKind.CROSSFADE)
+        listeners.toList().forEach {
+            it.onPositionDiscontinuity(
+                Player.PositionInfo(oldIndex, oldItem, oldPosition),
+                Player.PositionInfo(index, newItem, 0L),
+                Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+            )
+        }
+        listeners.toList().forEach {
+            it.onMediaItemTransition(newItem, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        }
+        listeners.toList().forEach {
+            it.onEvents(
+                this,
+                Player.Events(
+                    Player.EVENT_POSITION_DISCONTINUITY,
+                    Player.EVENT_PLAYBACK_STATE_CHANGED,
+                ),
+            )
+        }
+        val nextId = items.getOrNull(index + 1)?.mediaId
+        if (nextId != null) {
+            val queue = attachedQueue
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (queue != null && System.currentTimeMillis() < deadline) {
+                val target = getQueueNextGain(queue)
+                if (target?.matches(nextId) == true) break
+                Thread.sleep(1)
+            }
+        }
+    }
+
+    private fun getQueueNextGain(queue: PlaybackQueue): NextGainTarget? =
+        runCatching {
+                val field = PlaybackQueue::class.java.getDeclaredField("nextGain")
+                field.isAccessible = true
+                field.get(queue) as? NextGainTarget
+            }
+            .getOrNull()
 
     override fun isNextCuePrepared(): Boolean = nextCuePrepared
     override fun nextCueDiagnostics(): NextCueDiagnostics = nextCueDiagnosticsValue

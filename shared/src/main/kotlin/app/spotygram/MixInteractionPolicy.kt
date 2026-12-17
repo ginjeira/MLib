@@ -3,7 +3,10 @@ package app.spotygram
 /** Owner decision D-061: upper bound for an explicit manual mix. */
 const val MANUAL_MIX_MAX_FADE_SECONDS = 12
 
-/** Owner decision D-062: bounds for the quick mix triggered by "Next". */
+/**
+ * Legacy bounds from the former 2-4 s "Next" quick mix. Explicit Next now shares the manual
+ * mix policy ([manualMixFadeMs]) and only keeps these constants for API compatibility.
+ */
 const val QUICK_MIX_MIN_FADE_SECONDS = 2
 const val QUICK_MIX_MAX_FADE_SECONDS = 4
 
@@ -39,26 +42,22 @@ fun manualMixFadeMs(
     )
 
 /**
- * Wall-clock quick mix fade for "Next". A non-positive effective fade means a hard skip (`0`);
- * otherwise the duration is clamped to [QUICK_MIX_MIN_FADE_SECONDS]..[QUICK_MIX_MAX_FADE_SECONDS]
- * and then clamped to the remaining track time/speed by [trueCrossfadeFadeMs].
+ * Wall-clock explicit "Next" mix fade. Explicit Next now follows the manual mix policy:
+ * `0`/negative uses the manual fallback (8 s default), configured values are normalized and
+ * capped at 12 s, then clamped to the remaining track time/speed by [trueCrossfadeFadeMs].
  */
 fun quickMixFadeMs(
     effectiveFadeSeconds: Int,
     durationMs: Long,
     positionMs: Long,
     speed: Float,
-): Long {
-    if (effectiveFadeSeconds <= 0) return 0L
-    val quickSeconds =
-        effectiveFadeSeconds.coerceIn(QUICK_MIX_MIN_FADE_SECONDS, QUICK_MIX_MAX_FADE_SECONDS)
-    return trueCrossfadeFadeMs(
+): Long =
+    manualMixFadeMs(
+        configuredSeconds = effectiveFadeSeconds,
         durationMs = durationMs,
         positionMs = positionMs,
-        configuredFadeMs = quickSeconds.toLong() * 1_000L,
         speed = speed,
     )
-}
 
 /** Manual mixes always use the DJ-style curve; normal playback keeps equal-power. */
 fun mixCurve(mixQueueActive: Boolean): CrossfadeCurve =
@@ -132,13 +131,16 @@ enum class NextTransportAction {
     QUICK_MIX,
 }
 
-/** True when an eligible "Next" should use the quick mix instead of a hard skip. */
-fun nextQuickMixEnabled(effectiveFadeSeconds: Int, eligible: Boolean): Boolean =
-    eligible && effectiveFadeSeconds > 0
+/**
+ * True when an eligible "Next" should use the mix action instead of a hard skip. Configured
+ * automatic crossfade 0 no longer disables explicit Next: the manual mix fallback applies.
+ */
+fun nextQuickMixEnabled(effectiveFadeSeconds: Int, eligible: Boolean): Boolean = eligible
 
 /**
- * Decides the "Next" behaviour from eligibility and the effective fade. Callers handle an
- * active transition (cancel + immediate hard skip) before consulting this helper.
+ * Decides the "Next" behaviour from eligibility. Explicit Next is mix-first whenever music and
+ * a next track are eligible, independent of the automatic crossfade preference; callers handle
+ * an active transition (finish/skip) before consulting this helper.
  */
 fun nextTransportAction(effectiveFadeSeconds: Int, eligible: Boolean): NextTransportAction =
     if (nextQuickMixEnabled(effectiveFadeSeconds, eligible)) {

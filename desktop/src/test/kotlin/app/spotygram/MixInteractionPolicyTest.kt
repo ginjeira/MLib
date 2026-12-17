@@ -61,15 +61,15 @@ class MixInteractionPolicyTest {
     }
 
     @Test
-    fun quickFadeMsIsZeroWhenDisabledOtherwiseBetweenTwoAndFourSeconds() {
-        assertEquals(0L, quickMixFadeMs(0, 180_000L, 0L, 1f))
-        assertEquals(0L, quickMixFadeMs(-5, 180_000L, 0L, 1f))
+    fun quickFadeMsUsesManualFallbackAndTwelveSecondCap() {
+        assertEquals(8_000L, quickMixFadeMs(0, 180_000L, 0L, 1f))
+        assertEquals(8_000L, quickMixFadeMs(-5, 180_000L, 0L, 1f))
         assertEquals(2_000L, quickMixFadeMs(1, 180_000L, 0L, 1f))
         assertEquals(2_000L, quickMixFadeMs(2, 180_000L, 0L, 1f))
-        assertEquals(3_000L, quickMixFadeMs(3, 180_000L, 0L, 1f))
+        assertEquals(2_000L, quickMixFadeMs(3, 180_000L, 0L, 1f))
         assertEquals(4_000L, quickMixFadeMs(4, 180_000L, 0L, 1f))
-        assertEquals(4_000L, quickMixFadeMs(8, 180_000L, 0L, 1f))
-        assertEquals(4_000L, quickMixFadeMs(30, 180_000L, 0L, 1f))
+        assertEquals(8_000L, quickMixFadeMs(8, 180_000L, 0L, 1f))
+        assertEquals(12_000L, quickMixFadeMs(30, 180_000L, 0L, 1f))
     }
 
     @Test
@@ -77,7 +77,7 @@ class MixInteractionPolicyTest {
         assertEquals(2_000L, quickMixFadeMs(4, 10_000L, 8_000L, 1f))
         assertEquals(3_000L, quickMixFadeMs(4, 6_000L, 0L, 2f))
         assertEquals(0L, quickMixFadeMs(4, 10_000L, 10_000L, 1f))
-        assertEquals(4_000L, quickMixFadeMs(8, 0L, 1_000L, 1f))
+        assertEquals(8_000L, quickMixFadeMs(8, 0L, 1_000L, 1f))
     }
 
     @Test
@@ -114,14 +114,14 @@ class MixInteractionPolicyTest {
 
     @Test
     fun nextTransportActionMatrix() {
-        assertEquals(NextTransportAction.NORMAL_SKIP, nextTransportAction(0, true))
-        assertEquals(NextTransportAction.NORMAL_SKIP, nextTransportAction(-2, true))
+        assertEquals(NextTransportAction.QUICK_MIX, nextTransportAction(0, true))
+        assertEquals(NextTransportAction.QUICK_MIX, nextTransportAction(-2, true))
         assertEquals(NextTransportAction.QUICK_MIX, nextTransportAction(8, true))
         assertEquals(NextTransportAction.QUICK_MIX, nextTransportAction(2, true))
         assertEquals(NextTransportAction.NORMAL_SKIP, nextTransportAction(8, false))
         assertEquals(NextTransportAction.NORMAL_SKIP, nextTransportAction(0, false))
         assertTrue(nextQuickMixEnabled(8, true))
-        assertFalse(nextQuickMixEnabled(0, true))
+        assertTrue(nextQuickMixEnabled(0, true))
         assertFalse(nextQuickMixEnabled(8, false))
     }
 

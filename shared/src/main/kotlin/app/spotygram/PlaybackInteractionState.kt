@@ -61,6 +61,13 @@ data class MixButtonUiState(
     val enabled: Boolean,
 )
 
+/** Shared enabled predicate for the cue card and transport Mix button. */
+fun mixActionEnabled(
+    canMixNext: Boolean,
+    mixActive: Boolean,
+    interaction: PlaybackInteractionState,
+): Boolean = canMixNext || mixActive || interaction.isPending || interaction.isFailed
+
 /**
  * Presentation policy for the transport Mix button shared by the player screen and tests.
  * Pending and failed interactions stay visible and actionable so a second tap can resolve them.

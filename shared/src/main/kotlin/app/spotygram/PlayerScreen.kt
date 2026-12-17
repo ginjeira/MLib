@@ -63,7 +63,7 @@ fun PlayerScreen(
     val mixActive = crossfade.visible && crossfade.kind == CrossfadeTransitionKind.MIX
     val mixPending = playbackInteraction.isPending
     val mixFailed = playbackInteraction.isFailed
-    val mixActionEnabled = canMixNext || mixActive || mixPending || mixFailed
+    val mixEnabled = mixActionEnabled(canMixNext, mixActive, playbackInteraction)
     val mixButton = mixButtonUiState(canMixNext, mixActive, playbackInteraction)
     val controls: @Composable () -> Unit = {
         PlayerDetails(track, onLike)
@@ -94,7 +94,7 @@ fun PlayerScreen(
             NextCueCard(
                 cueState,
                 onClick = onMixNext,
-                enabled = mixActionEnabled,
+                enabled = mixEnabled,
                 mixActive = mixActive,
                 mixPending = mixPending,
                 mixFailed = mixFailed,
@@ -573,13 +573,17 @@ fun QueueSheet(
             val mixActive = crossfade.visible && crossfade.kind == CrossfadeTransitionKind.MIX
             val mixPending = playbackInteraction.isPending
             val mixFailed = playbackInteraction.isFailed
-            val mixActionEnabled =
-                mixActive || app.playback?.canMixNow() == true || mixPending || mixFailed
+            val mixEnabled =
+                mixActionEnabled(
+                    app.playback?.canMixNow() == true,
+                    mixActive,
+                    playbackInteraction,
+                )
             NextCueCard(
                 cue,
                 Modifier.padding(bottom = 8.dp),
                 onClick = { app.playback?.mixNextNow() },
-                enabled = mixActionEnabled,
+                enabled = mixEnabled,
                 mixActive = mixActive,
                 mixPending = mixPending,
                 mixFailed = mixFailed,

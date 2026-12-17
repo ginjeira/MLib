@@ -455,11 +455,7 @@ class PlaybackQueue(
         preparedTrueMixNextId = null
         if (clearEngine && (hadQueuePrepared || enginePrepared)) {
             runCatching { exo.cancelCrossfade() }
-            if (
-                !pendingCrossfadeHandoff &&
-                    app.crossfadeState.value != CrossfadeUiState.IDLE &&
-                    !compositeTransitionActive()
-            ) {
+            if (!pendingCrossfadeHandoff && !compositeTransitionActive()) {
                 app.crossfadeState.value = CrossfadeUiState.IDLE
             }
         }
@@ -520,9 +516,7 @@ class PlaybackQueue(
         nextGain = NextGainTarget.NONE
         deferredGainRefresh = false
         gainResolver.invalidate()
-        if (app.crossfadeState.value != CrossfadeUiState.IDLE) {
-            app.crossfadeState.value = CrossfadeUiState.IDLE
-        }
+        app.crossfadeState.value = CrossfadeUiState.IDLE
         publishIdleInteraction("external")
         refreshCueState()
     }
@@ -693,11 +687,12 @@ class PlaybackQueue(
             }
         crossfadeStateJob =
             scope.launch {
-                var previous = app.crossfadeState.value
+                var wasVisible = app.crossfadeState.value.visible
                 app.crossfadeState.collect { state ->
-                    val was = previous
-                    previous = state
-                    if (was != CrossfadeUiState.IDLE && state == CrossfadeUiState.IDLE) {
+                    val visible = state.visible
+                    val was = wasVisible
+                    wasVisible = visible
+                    if (was && !visible) {
                         requestMoodCheck()
                         // The queue cursor is updated by the media transition; prefetching
                         // before that would warm the old window. The transition listener
@@ -1756,7 +1751,7 @@ class PlaybackQueue(
         if (!exo.supportsTrueCrossfade || app.platform.isDesktop) return "unsupported"
         if (!exo.isPlaying && !exo.playWhenReady) return "paused"
         if (preparedTrueMix) return "prepared_mix"
-        if (app.crossfadeState.value != CrossfadeUiState.IDLE || pendingCrossfadeHandoff) {
+        if (app.crossfadeState.value.visible || pendingCrossfadeHandoff) {
             return "transition_active"
         }
         return null
@@ -2135,6 +2130,7 @@ class PlaybackQueue(
      * can never authorize an overlap (CF-01).
      */
     /** Retries a next-gain preload that was skipped while a transition owned the engines. */
+    @Synchronized
     private fun preloadNextGainIfNeeded() {
         // A prepared true mix only parks the incoming engine at its start position; the
         // next track still needs its resolved target gain. Only a real overlap/handoff/queue
@@ -2163,6 +2159,7 @@ class PlaybackQueue(
         preloadNextGainIfNeeded()
     }
 
+    @Synchronized
     private fun preloadNextReplayGain(item: MediaItem?, allowPrepared: Boolean = false) {
         if (exo.isExternalMode()) return
         // A prepared true mix has not started the overlap yet: it only owns a parked incoming
@@ -2333,7 +2330,7 @@ class PlaybackQueue(
             queueBlendPending ||
             queueBlendActive ||
             pendingQueueBlendHandoff ||
-            app.crossfadeState.value != CrossfadeUiState.IDLE ||
+            app.crossfadeState.value.visible ||
             pendingCrossfadeHandoff
 
     /**
@@ -3612,7 +3609,7 @@ class PlaybackQueue(
             )
             setPreparedTrueMix(false)
             runCatching { exo.cancelCrossfade() }
-            if (!pendingCrossfadeHandoff && app.crossfadeState.value != CrossfadeUiState.IDLE) {
+            if (!pendingCrossfadeHandoff && !app.crossfadeState.value.visible) {
                 app.crossfadeState.value = CrossfadeUiState.IDLE
             }
         }
@@ -3716,7 +3713,7 @@ class PlaybackQueue(
         if (nextQueueItem()?.mediaId != nextId) return "next_changed"
         if (mode.repeat == Player.REPEAT_MODE_ONE) return "repeat_one"
         if (!exo.supportsTrueCrossfade || app.platform.isDesktop) return "unsupported"
-        if (app.crossfadeState.value != CrossfadeUiState.IDLE || pendingCrossfadeHandoff) {
+        if (app.crossfadeState.value.visible || pendingCrossfadeHandoff) {
             return "transition_active"
         }
         if (preparedTrueMix) return "prepared_mix"
@@ -3803,15 +3800,9 @@ class PlaybackQueue(
         // leave the engine and queue out of sync.
         if (hadPrepared && !pendingCrossfadeHandoff) {
             runCatching { exo.cancelCrossfade() }
-            if (app.crossfadeState.value != CrossfadeUiState.IDLE) {
-                app.crossfadeState.value = CrossfadeUiState.IDLE
-            }
+            app.crossfadeState.value = CrossfadeUiState.IDLE
         }
-        if (
-            resetUiState &&
-                !pendingCrossfadeHandoff &&
-                app.crossfadeState.value != CrossfadeUiState.IDLE
-        ) {
+        if (resetUiState && !pendingCrossfadeHandoff) {
             app.crossfadeState.value = CrossfadeUiState.IDLE
         }
         if (resetUiState) publishIdleInteraction("clear_bookkeeping")
@@ -3899,15 +3890,60 @@ class PlaybackQueue(
         return fadeMs > 0L
     }
 
+    private data class UserMixRequest(
+        val kind: PlaybackInteractionKind,
+        val label: String,
+        val beginLabel: String,
+        val gainFallbackReason: String,
+        val cueFallbackReason: String,
+        val beginFallbackReason: String,
+        val clearFailedReason: String,
+    )
+
+    private fun manualMixRequest() =
+        UserMixRequest(
+            kind = PlaybackInteractionKind.MANUAL_MIX,
+            label = "manual mix",
+            beginLabel = "manual mix",
+            gainFallbackReason = "manual_gain_not_ready",
+            cueFallbackReason = "manual_cue_not_ready",
+            beginFallbackReason = "manual_begin_rejected",
+            clearFailedReason = "new_manual_mix",
+        )
+
+    private fun quickMixRequest() =
+        UserMixRequest(
+            kind = PlaybackInteractionKind.QUICK_MIX_NEXT,
+            label = "quick mix",
+            beginLabel = "quick next mix",
+            gainFallbackReason = "quick_next_gain_not_ready",
+            cueFallbackReason = "quick_next_cue_not_ready",
+            beginFallbackReason = "quick_next_begin_rejected",
+            clearFailedReason = "new_quick_mix",
+        )
+
     /**
      * Starts the immediate manual MIX blend (MIX-01) or, while a transition is active, hard
      * finishes it to the incoming track. Timed [Player.beginMixCrossfade] is used instead of
      * explicit true-mix plan reuse so the action never waits for beat analysis or plan reuse;
      * that keeps the command deterministic and compliant with D-061.
      */
-    fun mixNextNow(): Boolean {
-        if (closed) return false
-        clearFailedInteraction("new_manual_mix")
+    fun mixNextNow(): Boolean = requestUserMix(manualMixRequest())
+
+    /**
+     * Engine next-command path (MIX-02). Explicit Next uses the same mix-first action and
+     * manual fade policy as "Mix Next Now" when music/next is eligible; it returns false only
+     * when the engine should perform its normal hard-skip fallback (closed, ineligible, paused
+     * or no mixable next track).
+     */
+    fun attemptQuickMixNext(): Boolean = requestUserMix(quickMixRequest())
+
+    private fun requestUserMix(request: UserMixRequest): Boolean {
+        if (closed) {
+            app.platform.logCrossfade("${request.label} reject reason=closed")
+            return false
+        }
+        clearFailedInteraction(request.clearFailedReason)
         if (pendingMixInteraction()) {
             // A second press while the first is still waiting for gain readiness must not be a
             // silent no-op: cancel the pending interaction/bookkeeping and perform a normal
@@ -3915,15 +3951,14 @@ class PlaybackQueue(
             val pendingCurrent = pendingInteractionCurrentId.orEmpty()
             val pendingNext = pendingInteractionNextId.orEmpty()
             app.platform.logCrossfade(
-                "manual mix pending cancelled; hard skipping outgoing=$pendingCurrent next=$pendingNext"
+                "${request.label} pending cancelled; hard skipping " +
+                    "outgoing=$pendingCurrent next=$pendingNext"
             )
             clearInteractionBookkeeping(resetUiState = true)
             pendingCrossfadeHandoff = false
             pendingHandoffGainId = null
             pendingHandoffGainDb = null
-            if (app.crossfadeState.value != CrossfadeUiState.IDLE) {
-                app.crossfadeState.value = CrossfadeUiState.IDLE
-            }
+            app.crossfadeState.value = CrossfadeUiState.IDLE
             exo.hardSkipToNext()
             refreshCueState()
             return true
@@ -3939,10 +3974,8 @@ class PlaybackQueue(
             val finished = runCatching { exo.finishTransitionNow() }.getOrDefault(false)
             if (finished) {
                 clearInteractionBookkeeping(resetUiState = true)
-                if (app.crossfadeState.value != CrossfadeUiState.IDLE) {
-                    app.crossfadeState.value = CrossfadeUiState.IDLE
-                }
-                app.platform.logCrossfade("manual mix finish now")
+                app.crossfadeState.value = CrossfadeUiState.IDLE
+                app.platform.logCrossfade("${request.label} finish now")
                 refreshCueState()
                 return true
             }
@@ -3965,7 +3998,7 @@ class PlaybackQueue(
                 pendingHandoffGainDb = null
                 app.crossfadeState.value = CrossfadeUiState.IDLE
                 app.platform.logCrossfade(
-                    "manual mix finish failed after handoff; completing without extra hard skip"
+                    "${request.label} finish failed after handoff; completing without extra hard skip"
                 )
                 refreshCueState()
                 return true
@@ -3981,16 +4014,16 @@ class PlaybackQueue(
                 pendingHandoffGainDb = null
                 app.crossfadeState.value = CrossfadeUiState.IDLE
                 app.platform.logCrossfade(
-                    "manual mix finish failed; cancelling transition and hard skipping"
+                    "${request.label} finish failed; cancelling transition and hard skipping"
                 )
                 exo.hardSkipToNext()
                 refreshCueState()
                 return true
             }
             // Only a prepared true-mix plan or a stale interaction marker was present: clean
-            // it up and allow this press to start a fresh manual mix.
+            // it up and allow this press to start a fresh mix.
             app.platform.logCrossfade(
-                "manual mix cleared prepared/stale state outgoing=${beforeId.orEmpty()} " +
+                "${request.label} cleared prepared/stale state outgoing=${beforeId.orEmpty()} " +
                     "next=${expectedIncomingId.orEmpty()}"
             )
             clearInteractionBookkeeping(resetUiState = true)
@@ -4016,7 +4049,7 @@ class PlaybackQueue(
                     else -> "not_ready"
                 }
             app.platform.logCrossfade(
-                "manual mix reject reason=$reason next=${next?.mediaId.orEmpty()} " +
+                "${request.label} reject reason=$reason next=${next?.mediaId.orEmpty()} " +
                     "eligibility=$eligibility fadeMs=$fadeMs " +
                     "crossfadeVisible=${app.crossfadeState.value.visible} " +
                     "crossfadeActive=${crossfadeActive()} prepared=$preparedTrueMix " +
@@ -4027,14 +4060,30 @@ class PlaybackQueue(
         val next =
             nextQueueItem()
                 ?: run {
-                    app.platform.logCrossfade("manual mix reject reason=no_next")
+                    app.platform.logCrossfade("${request.label} reject reason=no_next")
                     return false
                 }
+        val engineIndex = exo.currentMediaItemIndex
+        if (
+            exo.mediaItemCount > 0 &&
+                (engineIndex !in 0 until exo.mediaItemCount - 1 ||
+                    exo.currentMediaItem?.mediaId != ids.getOrNull(current))
+        ) {
+            // The wrapper window is at its logical end or stale (for example after a burst of
+            // Next commands before the slide ran). Reject safely instead of starting a pending
+            // interaction that cannot become ready; the pending slide rebuilds the lookahead.
+            app.platform.logCrossfade(
+                "${request.label} reject reason=window_end next=${next.mediaId} " +
+                    "index=$engineIndex count=${exo.mediaItemCount} " +
+                    "current=${exo.currentMediaItem?.mediaId.orEmpty()}"
+            )
+            return false
+        }
         val currentId =
             prepareInteractionMix()
                 ?: run {
                     app.platform.logCrossfade(
-                        "manual mix reject reason=prepare_interaction_failed " +
+                        "${request.label} reject reason=prepare_interaction_failed " +
                             "next=${next.mediaId} " +
                             "current=${exo.currentMediaItem?.mediaId.orEmpty()}"
                     )
@@ -4049,7 +4098,8 @@ class PlaybackQueue(
             )
         if (fadeMs <= 0L) {
             app.platform.logCrossfade(
-                "manual mix reject reason=fade_zero outgoing=$currentId next=${next.mediaId} " +
+                "${request.label} reject reason=fade_zero outgoing=$currentId " +
+                    "next=${next.mediaId} " +
                     "configuredSeconds=${app.crossfadeSeconds.value} durationMs=${exo.duration} " +
                     "positionMs=${exo.currentPosition} speed=${exo.playbackParameters.speed}"
             )
@@ -4067,22 +4117,22 @@ class PlaybackQueue(
         }
         if (crossfadeTargetResolved(next.mediaId, nextGain) && exo.isNextCuePrepared()) {
             app.platform.logCrossfade(
-                "manual mix start mode=immediate outgoing=$currentId next=${next.mediaId} " +
-                    "fadeMs=$fadeMs"
+                "${request.label} start mode=immediate outgoing=$currentId " +
+                    "next=${next.mediaId} fadeMs=$fadeMs curve=${CrossfadeCurve.MIX}"
             )
             when (
                 tryStartTimedMix(
                     currentId,
                     next,
                     fadeMs,
-                    curve = mixCurve(true),
-                    label = "manual mix",
+                    curve = CrossfadeCurve.MIX,
+                    label = request.beginLabel,
                 )
             ) {
                 MixStartResult.STARTED -> {
                     publishInteraction(
                         PlaybackInteractionState.Running(
-                            PlaybackInteractionKind.MANUAL_MIX,
+                            request.kind,
                             currentId,
                             next.mediaId,
                         )
@@ -4092,10 +4142,10 @@ class PlaybackQueue(
                 }
                 MixStartResult.REJECTED -> {
                     fallbackInteractionToHardSkip(
-                        "manual_begin_rejected",
+                        request.beginFallbackReason,
                         currentId,
                         next.mediaId,
-                        kind = PlaybackInteractionKind.MANUAL_MIX,
+                        kind = request.kind,
                     )
                     refreshCueState()
                     return true
@@ -4108,250 +4158,8 @@ class PlaybackQueue(
             }
         }
         app.platform.logCrossfade(
-            "manual mix start mode=async outgoing=$currentId next=${next.mediaId} " +
-                "fadeMs=$fadeMs gainReady=${crossfadeTargetResolved(next.mediaId, nextGain)} " +
-                "cueReady=${exo.isNextCuePrepared()}"
-        )
-        val waitMs = userMixWaitMs.coerceAtLeast(0L)
-        val deadlineMs = System.currentTimeMillis() + waitMs
-        val job =
-            scope.launch(start = CoroutineStart.LAZY) {
-                val self = currentCoroutineContext()[Job]
-                try {
-                    val deadlineNs = System.nanoTime() + waitMs * 1_000_000L
-                    val awaitReason = awaitNextReady(next, deadlineNs)
-                    if (closed || !isActive || mixInteractionJob !== self) return@launch
-                    val invalid =
-                        awaitReason ?: interactionInvalidReason(currentId, next.mediaId)
-                    if (invalid != null) {
-                        resolveInvalidInteraction(invalid, currentId, next.mediaId, "manual mix")
-                        return@launch
-                    }
-                    if (!crossfadeTargetResolved(next.mediaId, nextGain)) {
-                        fallbackInteractionToHardSkip("manual_gain_not_ready", currentId, next.mediaId)
-                        refreshCueState()
-                        return@launch
-                    }
-                    if (!exo.isNextCuePrepared()) {
-                        fallbackInteractionToHardSkip("manual_cue_not_ready", currentId, next.mediaId)
-                        refreshCueState()
-                        return@launch
-                    }
-                    when (
-                        tryStartTimedMix(
-                            currentId,
-                            next,
-                            fadeMs,
-                            curve = mixCurve(true),
-                            label = "manual mix",
-                        )
-                    ) {
-                        MixStartResult.STARTED -> {
-                            publishInteraction(
-                                PlaybackInteractionState.Running(
-                                    PlaybackInteractionKind.MANUAL_MIX,
-                                    currentId,
-                                    next.mediaId,
-                                )
-                            )
-                            refreshCueState()
-                        }
-                        MixStartResult.REJECTED -> {
-                            fallbackInteractionToHardSkip(
-                                "manual_begin_rejected",
-                                currentId,
-                                next.mediaId,
-                                kind = PlaybackInteractionKind.MANUAL_MIX,
-                            )
-                            refreshCueState()
-                        }
-                        MixStartResult.INVALID -> {
-                            val reason =
-                                interactionInvalidReason(currentId, next.mediaId) ?: "state_changed"
-                            resolveInvalidInteraction(reason, currentId, next.mediaId, "manual mix")
-                        }
-                    }
-                } finally {
-                    if (mixInteractionJob === self) {
-                        mixInteractionJob = null
-                        pendingInteractionCurrentId = null
-                        pendingInteractionNextId = null
-                        pendingInteractionKind = null
-                    }
-                }
-            }
-        pendingInteractionCurrentId = currentId
-        pendingInteractionNextId = next.mediaId
-        pendingInteractionKind = PlaybackInteractionKind.MANUAL_MIX
-        publishInteraction(
-            PlaybackInteractionState.Pending(
-                kind = PlaybackInteractionKind.MANUAL_MIX,
-                outgoingId = currentId,
-                incomingId = next.mediaId,
-                deadlineMs = deadlineMs,
-            )
-        )
-        mixInteractionJob = job
-        job.start()
-        return true
-    }
-
-    /**
-     * Engine next-command path (MIX-02). Returns true when the command was handled by a quick
-     * mix or by an async readiness attempt; returns false when the engine should perform its
-     * normal hard skip (fade 0, ineligible, transition active, or immediate refusal).
-     */
-    fun attemptQuickMixNext(): Boolean {
-        if (closed) {
-            app.platform.logCrossfade("quick mix reject reason=closed")
-            return false
-        }
-        clearFailedInteraction("new_quick_mix")
-        if (pendingMixInteraction()) {
-            // A pending interaction must not start twice; cancel it and let the engine execute
-            // this next command as a normal hard skip.
-            app.platform.logCrossfade(
-                "quick mix reject reason=pending_interaction " +
-                    "outgoing=${pendingInteractionCurrentId.orEmpty()} " +
-                    "next=${pendingInteractionNextId.orEmpty()}; cancelling pending and hard skipping"
-            )
-            cancelPendingMixInteraction()
-            clearInteractionBookkeeping()
-            refreshCueState()
-            return false
-        }
-        if (crossfadeActive() || app.crossfadeState.value.visible) {
-            app.platform.logCrossfade(
-                "quick mix reject reason=crossfade_active " +
-                    "composite=${compositeTransitionActive()} " +
-                    "pending=${pendingMixInteraction()} " +
-                    "crossfadeVisible=${app.crossfadeState.value.visible} " +
-                    "crossfade=${app.crossfadeState.value.phase}"
-            )
-            return false
-        }
-        val next =
-            nextQueueItem()
-                ?: run {
-                    app.platform.logCrossfade("quick mix reject reason=no_next")
-                    return false
-                }
-        val engineIndex = exo.currentMediaItemIndex
-        if (
-            exo.mediaItemCount > 0 &&
-                (engineIndex !in 0 until exo.mediaItemCount - 1 ||
-                    exo.currentMediaItem?.mediaId != ids.getOrNull(current))
-        ) {
-            // The wrapper window is at its logical end or stale (for example after a burst of
-            // Next commands before the slide ran). Reject safely instead of starting a pending
-            // interaction that cannot become ready; the pending slide rebuilds the lookahead.
-            app.platform.logCrossfade(
-                "quick mix reject reason=window_end next=${next.mediaId} " +
-                    "index=$engineIndex count=${exo.mediaItemCount} " +
-                    "current=${exo.currentMediaItem?.mediaId.orEmpty()}"
-            )
-            return false
-        }
-        val effectiveFadeSeconds = effectiveCrossfadeSeconds()
-        val eligibility = mixEligibility(next)
-        val eligible = isMixEligible(eligibility)
-        if (nextTransportAction(effectiveFadeSeconds, eligible) != NextTransportAction.QUICK_MIX) {
-            if (!eligible) {
-                app.platform.logCrossfade(
-                    "quick mix reject reason=ineligible next=${next.mediaId} " +
-                        "eligibility=$eligibility effectiveFadeSeconds=$effectiveFadeSeconds"
-                )
-            } else {
-                app.platform.logCrossfade(
-                    "quick mix reject reason=fade_zero next=${next.mediaId} " +
-                        "effectiveFadeSeconds=$effectiveFadeSeconds"
-                )
-            }
-            return false
-        }
-        val fadeMs =
-            quickMixFadeMs(
-                effectiveFadeSeconds = effectiveFadeSeconds,
-                durationMs = exo.duration,
-                positionMs = exo.currentPosition,
-                speed = exo.playbackParameters.speed,
-            )
-        if (fadeMs <= 0L) {
-            app.platform.logCrossfade(
-                "quick mix reject reason=fade_zero_fit next=${next.mediaId} " +
-                    "effectiveFadeSeconds=$effectiveFadeSeconds durationMs=${exo.duration} " +
-                    "positionMs=${exo.currentPosition} speed=${exo.playbackParameters.speed}"
-            )
-            return false
-        }
-        val currentId =
-            prepareInteractionMix()
-                ?: run {
-                    app.platform.logCrossfade(
-                        "quick mix reject reason=prepare_interaction_failed " +
-                            "next=${next.mediaId} " +
-                            "current=${exo.currentMediaItem?.mediaId.orEmpty()}"
-                    )
-                    return false
-                }
-        val curve = mixCurve(isMixQueueActive())
-        if (
-            shouldPreloadNextGain(
-                next.mediaId,
-                nextGain,
-                nextReplayGainJob?.isActive == true,
-            )
-        ) {
-            preloadNextReplayGain(next, allowPrepared = true)
-        }
-        if (crossfadeTargetResolved(next.mediaId, nextGain) && exo.isNextCuePrepared()) {
-            app.platform.logCrossfade(
-                "quick mix start mode=immediate outgoing=$currentId next=${next.mediaId} " +
-                    "fadeMs=$fadeMs curve=$curve"
-            )
-            when (
-                tryStartTimedMix(
-                    currentId,
-                    next,
-                    fadeMs,
-                    curve = curve,
-                    label = "quick next mix",
-                )
-            ) {
-                MixStartResult.STARTED -> {
-                    publishInteraction(
-                        PlaybackInteractionState.Running(
-                            PlaybackInteractionKind.QUICK_MIX_NEXT,
-                            currentId,
-                            next.mediaId,
-                        )
-                    )
-                    refreshCueState()
-                    return true
-                }
-                MixStartResult.REJECTED -> {
-                    clearInteractionBookkeeping()
-                    publishInteraction(
-                        PlaybackInteractionState.Failed(
-                            PlaybackInteractionKind.QUICK_MIX_NEXT,
-                            currentId,
-                            next.mediaId,
-                            "begin_rejected",
-                        )
-                    )
-                    refreshCueState()
-                    return false
-                }
-                MixStartResult.INVALID -> {
-                    clearInteractionBookkeeping()
-                    refreshCueState()
-                    return false
-                }
-            }
-        }
-        app.platform.logCrossfade(
-            "quick mix start mode=async outgoing=$currentId next=${next.mediaId} " +
-                "fadeMs=$fadeMs curve=$curve " +
+            "${request.label} start mode=async outgoing=$currentId next=${next.mediaId} " +
+                "fadeMs=$fadeMs curve=${CrossfadeCurve.MIX} " +
                 "gainReady=${crossfadeTargetResolved(next.mediaId, nextGain)} " +
                 "cueReady=${exo.isNextCuePrepared()}"
         )
@@ -4367,16 +4175,31 @@ class PlaybackQueue(
                     val invalid =
                         awaitReason ?: interactionInvalidReason(currentId, next.mediaId)
                     if (invalid != null) {
-                        resolveInvalidInteraction(invalid, currentId, next.mediaId, "quick mix")
+                        resolveInvalidInteraction(
+                            invalid,
+                            currentId,
+                            next.mediaId,
+                            request.label,
+                        )
                         return@launch
                     }
                     if (!crossfadeTargetResolved(next.mediaId, nextGain)) {
-                        fallbackInteractionToHardSkip("quick_next_gain_not_ready", currentId, next.mediaId)
+                        fallbackInteractionToHardSkip(
+                            request.gainFallbackReason,
+                            currentId,
+                            next.mediaId,
+                            kind = request.kind,
+                        )
                         refreshCueState()
                         return@launch
                     }
                     if (!exo.isNextCuePrepared()) {
-                        fallbackInteractionToHardSkip("quick_next_cue_not_ready", currentId, next.mediaId)
+                        fallbackInteractionToHardSkip(
+                            request.cueFallbackReason,
+                            currentId,
+                            next.mediaId,
+                            kind = request.kind,
+                        )
                         refreshCueState()
                         return@launch
                     }
@@ -4385,14 +4208,14 @@ class PlaybackQueue(
                             currentId,
                             next,
                             fadeMs,
-                            curve = curve,
-                            label = "quick next mix",
+                            curve = CrossfadeCurve.MIX,
+                            label = request.beginLabel,
                         )
                     ) {
                         MixStartResult.STARTED -> {
                             publishInteraction(
                                 PlaybackInteractionState.Running(
-                                    PlaybackInteractionKind.QUICK_MIX_NEXT,
+                                    request.kind,
                                     currentId,
                                     next.mediaId,
                                 )
@@ -4401,17 +4224,22 @@ class PlaybackQueue(
                         }
                         MixStartResult.REJECTED -> {
                             fallbackInteractionToHardSkip(
-                                "quick_next_begin_rejected",
+                                request.beginFallbackReason,
                                 currentId,
                                 next.mediaId,
-                                kind = PlaybackInteractionKind.QUICK_MIX_NEXT,
+                                kind = request.kind,
                             )
                             refreshCueState()
                         }
                         MixStartResult.INVALID -> {
                             val reason =
                                 interactionInvalidReason(currentId, next.mediaId) ?: "state_changed"
-                            resolveInvalidInteraction(reason, currentId, next.mediaId, "quick mix")
+                            resolveInvalidInteraction(
+                                reason,
+                                currentId,
+                                next.mediaId,
+                                request.label,
+                            )
                         }
                     }
                 } finally {
@@ -4425,10 +4253,10 @@ class PlaybackQueue(
             }
         pendingInteractionCurrentId = currentId
         pendingInteractionNextId = next.mediaId
-        pendingInteractionKind = PlaybackInteractionKind.QUICK_MIX_NEXT
+        pendingInteractionKind = request.kind
         publishInteraction(
             PlaybackInteractionState.Pending(
-                kind = PlaybackInteractionKind.QUICK_MIX_NEXT,
+                kind = request.kind,
                 outgoingId = currentId,
                 incomingId = next.mediaId,
                 deadlineMs = deadlineMs,

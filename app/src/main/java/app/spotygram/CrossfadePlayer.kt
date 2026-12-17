@@ -2101,12 +2101,16 @@ class CrossfadePlayer(
         fadeMs: Long = 0L,
     ) {
         val listener = uiStateListener ?: return
-        val outgoing = logicalItems.getOrNull(currentIndex)
-        val incoming = transitionIncomingItem()
         val active =
             phase == CrossfadePhase.PREROLL ||
                 phase == CrossfadePhase.CROSSFADING ||
                 phase == CrossfadePhase.HANDOFF
+        if (!active) {
+            listener(CrossfadeUiState.IDLE)
+            return
+        }
+        val outgoing = logicalItems.getOrNull(currentIndex)
+        val incoming = transitionIncomingItem()
         listener(
             CrossfadeUiState(
                 active = active,

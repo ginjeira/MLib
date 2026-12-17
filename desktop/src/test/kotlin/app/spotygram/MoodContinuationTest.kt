@@ -1717,7 +1717,8 @@ class MoodContinuationTest {
                 persistMode = false,
             )
             assertTrue(queue.moodContinuation.value.busy)
-            app.crossfadeState.value = CrossfadeUiState(active = true)
+            app.crossfadeState.value =
+                CrossfadeUiState(active = true, phase = CrossfadePhase.CROSSFADING)
             runBlocking {
                 awaitCondition {
                     !queue.moodContinuation.value.busy &&
