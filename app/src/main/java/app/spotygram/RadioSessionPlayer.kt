@@ -61,11 +61,17 @@ internal class RadioSessionPlayer(
             }
             Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> {
                 // Keep CrossfadePlayer's nextCommandHandler/quick-mix policy in the path and
-                // let the underlying player resolve/no-op at the real window end.
-                underlying.seekToNextMediaItem()
+                // bypass SimpleBasePlayer.seekTo: its post-seek state update emits a synthetic
+                // SEEK discontinuity even when the mix handler consumed the command, which
+                // would cancel the mix PlaybackQueue just started.
+                val composite = underlying as? CrossfadePlayer
+                if (composite != null) composite.requestNext()
+                else underlying.seekToNextMediaItem()
             }
             Player.COMMAND_SEEK_TO_NEXT -> {
-                underlying.seekToNext()
+                val composite = underlying as? CrossfadePlayer
+                if (composite != null) composite.requestNext()
+                else underlying.seekToNext()
             }
             Player.COMMAND_SEEK_TO_MEDIA_ITEM -> {
                 val target = mediaItemIndex

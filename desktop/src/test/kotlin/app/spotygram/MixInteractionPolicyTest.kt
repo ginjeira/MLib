@@ -126,6 +126,35 @@ class MixInteractionPolicyTest {
     }
 
     @Test
+    fun nextWithMixFallbackUsesMixWhenHandledAndNormalNextWhenIneligible() {
+        var mixCalls = 0
+        var nextCalls = 0
+        assertTrue(
+            nextWithMixFallback(
+                mixNext = {
+                    mixCalls++
+                    true
+                },
+                next = { nextCalls++ },
+            )
+        )
+        assertEquals(1, mixCalls)
+        assertEquals(0, nextCalls)
+
+        assertFalse(
+            nextWithMixFallback(
+                mixNext = {
+                    mixCalls++
+                    false
+                },
+                next = { nextCalls++ },
+            )
+        )
+        assertEquals(2, mixCalls)
+        assertEquals(1, nextCalls)
+    }
+
+    @Test
     fun cueDerivationReportsUnavailableWhenIneligibleAndDropsMetadata() {
         val state =
             PlaybackCueState.derive(

@@ -148,3 +148,13 @@ fun nextTransportAction(effectiveFadeSeconds: Int, eligible: Boolean): NextTrans
     } else {
         NextTransportAction.NORMAL_SKIP
     }
+
+/**
+ * Shared transport Next policy: use the in-app mix-first action when it handles the command,
+ * otherwise fall back to normal Next so radio/podcast/external/ineligible queues keep working.
+ */
+fun nextWithMixFallback(mixNext: () -> Boolean, next: () -> Unit): Boolean =
+    if (mixNext()) true else {
+        next()
+        false
+    }

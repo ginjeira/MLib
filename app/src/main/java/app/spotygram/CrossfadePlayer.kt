@@ -1737,6 +1737,28 @@ class CrossfadePlayer(
     }
 
     /**
+     * Executes a Next command directly through the composite's shared policy (queue mix handler
+     * first, normal music skip fallback) without entering [SimpleBasePlayer.seekTo].
+     *
+     * Media3's SimpleBasePlayer seek wrapper applies a post-seek state update that emits a
+     * synthetic SEEK position discontinuity even when [handleSeek] consumed the command without
+     * changing the logical item (the mix-first path). PlaybackQueue treats a SEEK discontinuity
+     * as a user seek and cancels any pending/active mix, so MediaSession/transport Next routed
+     * through the seek wrapper would only redraw the cue and silently drop the mix.
+     */
+    fun requestNext(): Boolean {
+        if (released || logicalItems.isEmpty()) return false
+        val target =
+            when {
+                externalMode -> currentIndex + 1
+                logicalRepeatMode == Player.REPEAT_MODE_ONE -> currentIndex
+                else -> currentIndex + 1
+            }
+        handleSeek(target, C.TIME_UNSET, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+        return true
+    }
+
+    /**
      * Normal hard skip that bypasses [nextCommandHandler] so queue-initiated fallbacks cannot
      * re-enter the next-command quick-mix policy.
      */

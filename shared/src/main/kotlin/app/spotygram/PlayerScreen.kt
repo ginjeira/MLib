@@ -51,6 +51,7 @@ fun PlayerScreen(
     canMixNext: Boolean = false,
     playbackInteraction: PlaybackInteractionState = PlaybackInteractionState.Idle,
     onMixNext: () -> Unit = {},
+    onNext: (() -> Unit)? = null,
     moodContinuation: MoodContinuationState = MoodContinuationState(),
     onConfirmMoodContinuation: () -> Unit = {},
     onDismissMoodPrompt: () -> Unit = {},
@@ -111,6 +112,7 @@ fun PlayerScreen(
             onRepeat,
             mixButton = mixButton,
             onMixNext = onMixNext,
+            onNext = onNext ?: { if (player != null) player.seekToNextMediaItem() },
         )
     }
     val latestControls by rememberUpdatedState(controls)
@@ -280,6 +282,7 @@ private fun PlayerTransport(
     onRepeat: (Int) -> Unit,
     mixButton: MixButtonUiState,
     onMixNext: () -> Unit,
+    onNext: () -> Unit,
 ) {
     var speedCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     Column(Modifier.fillMaxWidth()) {
@@ -324,7 +327,7 @@ private fun PlayerTransport(
                         Modifier.size(42.dp),
                     )
             }
-            IconButton(onClick = { player?.seekToNextMediaItem() }) {
+            IconButton(onClick = onNext) {
                 Icon(Icons.Rounded.SkipNext, tr(R.string.next_track), Modifier.size(36.dp))
             }
             IconButton(

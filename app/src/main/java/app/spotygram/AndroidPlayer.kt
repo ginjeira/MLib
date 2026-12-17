@@ -273,7 +273,11 @@ class AndroidPlayer(
     override fun seekTo(position: Long) = native.seekTo(position)
     override fun seekToDefaultPosition() = native.seekToDefaultPosition()
     override fun seekToPreviousMediaItem() = native.seekToPreviousMediaItem()
-    override fun seekToNextMediaItem() = native.seekToNextMediaItem()
+    override fun seekToNextMediaItem() {
+        val composite = crossfadePlayer
+        if (composite != null) composite.requestNext()
+        else native.seekToNextMediaItem()
+    }
     override fun setPlaybackSpeed(speed: Float) = native.setPlaybackSpeed(speed)
     override fun setEqualizerCurve(curve: EqualizerCurve) {
         crossfadePlayer?.setEqualizerCurve(curve) ?: effects?.setEqualizerCurve(curve)

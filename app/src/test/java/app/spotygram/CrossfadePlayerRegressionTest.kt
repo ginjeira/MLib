@@ -1158,6 +1158,135 @@ class CrossfadePlayerRegressionTest {
     }
 
     @Test
+    fun p0_2_radioSessionNextStartsMixAndSecondTapFinishesWithoutSeekCancellation() {
+        val fixture = fixture()
+        fixture.loadQueue("A", "B", "C")
+        val states = mutableListOf<CrossfadeUiState>()
+        fixture.player.setUiStateListener { states.add(it) }
+        val seekDiscontinuities = mutableListOf<Int>()
+        fixture.player.addListener(
+            object : Player.Listener {
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                        seekDiscontinuities += reason
+                        // PlaybackQueue cancels pending/active mixes on a user SEEK discontinuity.
+                        fixture.player.cancelCrossfade()
+                    }
+                }
+            }
+        )
+        var handlerCalls = 0
+        fixture.player.nextCommandHandler = {
+            handlerCalls++
+            if (handlerCalls == 1) {
+                fixture.player.beginMixCrossfade(2_000L)
+            } else {
+                fixture.player.finishTransitionNow()
+            }
+            true
+        }
+        val radio =
+            RadioSessionPlayer(
+                player = fixture.player,
+                nowPlaying = { RadioNowPlaying() },
+                station = { null },
+            )
+
+        radio.seekToNextMediaItem()
+        idle()
+        assertEquals(1, handlerCalls)
+        assertTrue(
+            "MediaSession/transport Next must consume the queue mix handler without emitting " +
+                "a synthetic SEEK discontinuity that cancels it: $seekDiscontinuities",
+            seekDiscontinuities.isEmpty(),
+        )
+        assertEquals(CrossfadePhase.CROSSFADING, states.last().phase)
+        assertTrue(fixture.engineB.playWhenReady)
+        assertEquals("A", fixture.player.currentMediaItem?.mediaId)
+
+        // Second tap while active finishes the transition through the same handler policy.
+        radio.seekToNextMediaItem()
+        idle()
+        assertEquals(2, handlerCalls)
+        assertTrue(seekDiscontinuities.isEmpty())
+        assertEquals("B", fixture.player.currentMediaItem?.mediaId)
+        assertEquals(1, fixture.player.currentMediaItemIndex)
+    }
+
+    @Test
+    fun p0_2_androidPlayerNextUsesCompositeMixPolicyWithoutSeekCancellation() {
+        val fixture = fixture()
+        fixture.loadQueue("A", "B", "C")
+        val seekDiscontinuities = mutableListOf<Int>()
+        fixture.player.addListener(
+            object : Player.Listener {
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                        seekDiscontinuities += reason
+                        fixture.player.cancelCrossfade()
+                    }
+                }
+            }
+        )
+        var handlerCalls = 0
+        fixture.player.nextCommandHandler = {
+            handlerCalls++
+            fixture.player.beginMixCrossfade(2_000L)
+            true
+        }
+        val androidPlayer = AndroidPlayer(fixture.player)
+
+        androidPlayer.seekToNextMediaItem()
+        idle()
+        assertEquals(1, handlerCalls)
+        assertTrue(seekDiscontinuities.isEmpty())
+        assertTrue(fixture.engineB.playWhenReady)
+        assertEquals("A", fixture.player.currentMediaItem?.mediaId)
+    }
+
+    @Test
+    fun p0_2_radioSessionNextOnExternalQueueSwitchesWithoutQueueMixHandler() {
+        val fixture = fixture()
+        val first =
+            MediaItem.Builder()
+                .setMediaId("R1")
+                .setUri("https://example.com/one.mp3")
+                .build()
+        val second =
+            MediaItem.Builder()
+                .setMediaId("R2")
+                .setUri("https://example.com/two.mp3")
+                .build()
+        fixture.player.setMediaItems(listOf(first, second), 0, C.TIME_UNSET)
+        idle()
+        assertTrue(fixture.player.isExternalMode())
+        var handlerCalls = 0
+        fixture.player.nextCommandHandler = {
+            handlerCalls++
+            true
+        }
+        val radio =
+            RadioSessionPlayer(
+                player = fixture.player,
+                nowPlaying = { RadioNowPlaying() },
+                station = { null },
+            )
+
+        radio.seekToNextMediaItem()
+        idle()
+        assertEquals("external radio Next must keep its normal queue switch", 0, handlerCalls)
+        assertEquals("R2", fixture.player.currentMediaItem?.mediaId)
+    }
+
+    @Test
     fun p0_3_rapidNextFiftyTracksBeyondOldSixteenItemWindowAfterHardSkipAndHandoff() {
         val ids = (0 until 80).map { "T$it" }
 

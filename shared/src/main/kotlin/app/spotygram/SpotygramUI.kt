@@ -1063,6 +1063,12 @@ fun SpotygramUI(
                             canMixNext = canMixNext,
                             playbackInteraction = playbackInteraction,
                             onMixNext = { app.playback?.mixNextNow() },
+                            onNext = {
+                                nextWithMixFallback(
+                                    mixNext = { app.playback?.mixNextNow() == true },
+                                    next = { player?.seekToNextMediaItem() },
+                                )
+                            },
                             moodContinuation = moodContinuation,
                             onConfirmMoodContinuation = {
                                 app.playback?.confirmMoodContinuation()
@@ -1128,7 +1134,16 @@ fun SpotygramUI(
                                                     },
                                                     onToggle = { togglePlayback(player) },
                                                     onPrevious = { player?.seekToPreviousMediaItem() },
-                                                    onNext = { player?.seekToNextMediaItem() },
+                                                    onNext = {
+                                                        nextWithMixFallback(
+                                                            mixNext = {
+                                                                app.playback?.mixNextNow() == true
+                                                            },
+                                                            next = {
+                                                                player?.seekToNextMediaItem()
+                                                            },
+                                                        )
+                                                    },
                                                 )
                                         }
                                         if (!wide)
