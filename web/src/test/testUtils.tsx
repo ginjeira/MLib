@@ -1,0 +1,100 @@
+import { render } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { vi } from 'vitest';
+import { App } from '../App';
+import { I18nProvider } from '../i18n/I18nProvider';
+import { ThemeProvider } from '../theme/ThemeProvider';
+import { PwaInstallProvider } from '../pwa/PwaInstallProvider';
+
+export function renderApp(initialPath = '/') {
+  return render(
+    <ThemeProvider>
+      <I18nProvider>
+        <PwaInstallProvider>
+          <MemoryRouter initialEntries={[initialPath]}>
+            <App />
+          </MemoryRouter>
+        </PwaInstallProvider>
+      </I18nProvider>
+    </ThemeProvider>,
+  );
+}
+
+export function jsonResponse(
+  payload: unknown,
+  options: { status?: number; ok?: boolean } = {},
+): Response {
+  const status = options.status ?? 200;
+  const ok = options.ok ?? (status >= 200 && status < 300);
+  return {
+    ok,
+    status,
+    text: vi.fn(async () => JSON.stringify(payload)),
+  } as unknown as Response;
+}
+
+export interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason: unknown) => void;
+}
+
+export function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+export interface MatchMediaController {
+  matchMedia: (query: string) => MediaQueryList;
+  setPrefersDark: (value: boolean) => void;
+}
+
+export function installMatchMedia(initialPrefersDark: boolean): MatchMediaController {
+  let prefersDark = initialPrefersDark;
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+
+  const matchMedia = (query: string): MediaQueryList => {
+    const list = {
+      get matches() {
+        return query === '(prefers-color-scheme: dark)' ? prefersDark : false;
+      },
+      media: query,
+      onchange: null,
+      addEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+        if (typeof listener === 'function') {
+          listeners.add(listener as (event: MediaQueryListEvent) => void);
+        }
+      },
+      removeEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+        if (typeof listener === 'function') {
+          listeners.delete(listener as (event: MediaQueryListEvent) => void);
+        }
+      },
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => true,
+    };
+    return list as unknown as MediaQueryList;
+  };
+
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    configurable: true,
+    value: vi.fn(matchMedia),
+  });
+
+  return {
+    matchMedia,
+    setPrefersDark(value: boolean) {
+      prefersDark = value;
+      listeners.forEach((listener) =>
+        listener({ matches: value, media: '(prefers-color-scheme: dark)' } as MediaQueryListEvent),
+      );
+    },
+  };
+}

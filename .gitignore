@@ -16,3 +16,9 @@ native/
 docs/mlib/LMGL.md
 tools/__pycache__/
 **/__pycache__/
+web/node_modules/
+web/dist/
+web/coverage/
+web/.vite/
+web/*.tsbuildinfo
+web/.env*.local

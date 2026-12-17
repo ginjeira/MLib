@@ -1,12 +1,14 @@
 # MLib Web — waves de execução
 
 **Data de abertura:** 16-12-2026  
-**Estado actual:** Wave 3 em curso  
-**Baseline MLib:** branch `main`, commit `c4dc42884cddc72cf0c47cf4d83f00c99a817efd` (16-12-2026 01:21:29Z, 1 commit depois da tag `v0.2.1`; versão `0.2.1`; working tree limpo)  
+**Estado actual:** Wave 5 em curso\
+**Baseline MLib:** branch `main`, commit `4a11b8636c7a8e7681030ca52471d27c98492756` (17-12-2026; versão `0.2.9` publicada em 17-12-2026)\
 **Baseline MCat-Player:** branch `main`, commit `3dab57b397fa08abbd587c087cc53f61a1db41ef` (16-12-2026 00:16:48Z; repositório privado auditado com acesso autenticado)  
 **Wave 1:** [web/wave-1-audit.md](web/wave-1-audit.md) — fechada em 16-12-2026  
 **Wave 2:** [web/wave-2-spec.md](web/wave-2-spec.md) — fechada em 16-12-2026 por validação do owner  
-**Wave 3:** [web/wave-3-impl.md](web/wave-3-impl.md) — implementação em curso
+**Wave 3:** [web/wave-3-impl.md](web/wave-3-impl.md) — fechada em 17-12-2026 por validação do owner\
+**Wave 4:** [web/wave-4-plan.md](web/wave-4-plan.md) — fechada em 17-12-2026 (plano aprovado no mandato de avanço do owner)\
+**Wave 5:** [web/wave-5-impl.md](web/wave-5-impl.md) — em curso (W5.0 Fundação Web concluída em 17-12-2026; W5.1–W5.5 pendentes)\
 
 ## Objectivo do programa
 
@@ -38,7 +40,7 @@ Estão registadas em [DECISIONS.md](DECISIONS.md), em especial D-057 a D-065; D-
 ## Arquitectura alvo
 
 ```text
-web/ (React/Vite/PWA, a criar em W4/W5)
+web/ (React/Vite/TS/PWA, fundação W5.0 concluída em 17-12-2026; W5.1+ pendentes)
   |  HTTPS + cookie de sessão; consome API; sem segredos Telegram
   v
 server/ (Kotlin: API, sessões MLib, TDLib, cache/média, jobs)
@@ -59,7 +61,7 @@ MCat-Player (congelado, só referência) não entra em nenhum build/runtime.
 | App Android | `app/` — existente | Aplicação Android local-first, TDLib directo, Media3, Android Auto nativo, UI Compose. | `shared/`; nunca `server/` ou `web/` em runtime. |
 | Desktop | `desktop/` — existente até W7 | Alvo herdado mantido compilável; não tem motor de true crossfade/Mix (D-045). Descontinuação condicionada. | `shared/`; nunca `server/` ou `web/` em runtime. |
 | Server | `server/` — existente (superfície mínima actual) | API Kotlin, autenticação MLib, sessões, TDLib por perfil, cache de média, streaming autorizado, jobs e API para o Web. Evolui conforme [SERVER-WAVES.md](SERVER-WAVES.md). | `shared/`; não depende de `app/`, `desktop/` nem `web/`. |
-| Web | `web/` — **a criar em W4/W5** | Cliente React/Vite/TypeScript/PWA; UI/UX, PWA, Web Audio, Media Session, offline IndexedDB, Modo Carro Web opcional. | API de `server/`; sem duplicar domínio Kotlin; nunca acesso directo a Telegram/TDLib. |
+| Web | `web/` — **fundação W5.0 concluída em 17-12-2026; W5.1+ pendentes** | Cliente React/Vite/TypeScript/PWA; UI/UX, PWA, Web Audio, Media Session, offline IndexedDB, Modo Carro Web opcional. | API de `server/`; sem duplicar domínio Kotlin; nunca acesso directo a Telegram/TDLib. |
 | MCat-Player congelado | repositório privado auditado com acesso autenticado; baseline `3dab57b397fa08abbd587c087cc53f61a1db41ef` | Doador/referência visual e funcional durante o port; congelado depois. | Nenhuma dependência de build/runtime. |
 
 Notas de fronteira:
@@ -75,9 +77,9 @@ Notas de fronteira:
 | --- | --- | --- | --- |
 | 1 — Inventário e avaliação MCat-Player vs MLib | Inventariar e avaliar implementações inovadoras/diferenciadoras/melhores do MCat-Player face ao MLib; classificar e levantar perguntas para a Wave 2. | **fechada** (16-12-2026; validação do owner registada) | [web/wave-1-audit.md](web/wave-1-audit.md) |
 | 2 — Decidir/especificar melhorias | Decidir o que adoptar/adaptar e especificar contratos, semântica de mistura manual, cue state, limites, exclusões e âmbito Web. | **fechada** (16-12-2026; validação do owner registada) | [web/wave-2-spec.md](web/wave-2-spec.md) |
-| 3 — Consolidar no núcleo MLib | Implementar no Kotlin `shared/`/`server/` as melhorias decididas, com testes golden/contrato e sem duplicação TS. | **em curso** (incluída na 0.2.2, hotfix na 0.2.3, hotfix na 0.2.4, hotfix na 0.2.5, hotfix na 0.2.6, remediação mix/crossfade `f83d1cd` na 0.2.7, fix de handoff/Next e botões explícitos unificados `5e90508` na 0.2.8 e fix do Seguinte/Media Session Next `d3fff2f` na 0.2.9 publicadas em 17-12-2026; app 46 testes, 121 suites / 1674 testes desktop e servidor 7 suites / 52 testes, 0 falhas; compilação/build/lint Android e release APK verificados localmente e em CI (run 50084873029 na 0.2.9; anteriormente 50076578445 na 0.2.8, 50063279220 na 0.2.7, 49901183711, 49893169941 e 49839575756); validação física em dispositivo/Android Auto/Media Session/teclas e fecho pendentes) | [web/wave-3-impl.md](web/wave-3-impl.md) |
-| 4 — Planear MLib Web | Especificar arquitectura, ecrãs, API, autenticação/perfis, PWA, offline, Media Session, segurança e critérios de aceitação do Web. | não iniciada | — |
-| 5 — Construir/consolidar MLib Web | Criar `web/` e integrar com a API; UI/UX inspirada no MCat-Player; PWA/offline/Web Audio/Media Session; validação manual. | não iniciada | — |
+| 3 — Consolidar no núcleo MLib | Implementar no Kotlin `shared/`/`server/` as melhorias decididas, com testes golden/contrato e sem duplicação TS. | **fechada** (17-12-2026; validação do owner com ressalva Robolectric/Media3 aceite; incluída na 0.2.2, hotfix na 0.2.3, hotfix na 0.2.4, hotfix na 0.2.5, hotfix na 0.2.6, remediação mix/crossfade `f83d1cd` na 0.2.7, fix de handoff/Next e botões explícitos unificados `5e90508` na 0.2.8 e fix do Seguinte/Media Session Next `d3fff2f` na 0.2.9 publicadas em 17-12-2026; app 46 testes, 121 suites / 1674 testes desktop e servidor 7 suites / 52 testes, 0 falhas; compilação/build/lint Android e release APK verificados localmente e em CI (run 50084873029 na 0.2.9; anteriormente 50076578445 na 0.2.8, 50063279220 na 0.2.7, 49901183711, 49893169941 e 49839575756); validação física em dispositivo/Android Auto/Media Session/teclas não realizada, com ressalva Robolectric/Media3 aceite pelo owner em 17-12-2026) | [web/wave-3-impl.md](web/wave-3-impl.md) |
+| 4 — Planear MLib Web | Especificar arquitectura, ecrãs, API, autenticação/perfis, PWA, offline, Media Session, segurança e critérios de aceitação do Web. | **fechada** (17-12-2026; plano aprovado no mandato de avanço do owner) | [web/wave-4-plan.md](web/wave-4-plan.md) |
+| 5 — Construir/consolidar MLib Web | Criar `web/` e integrar com a API; UI/UX inspirada no MCat-Player; PWA/offline/Web Audio/Media Session; validação manual. | **em curso** (W5.0 Fundação Web concluída em 17-12-2026; W5.1–W5.5 pendentes) | [web/wave-5-impl.md](web/wave-5-impl.md) |
 | 6 — Governação de paridade/evolução contínua | Fixar checklist de paridade, contratos, testes e processo para alterações futuras em Android/Web/Server/Shared; MCat-Player congelado. | não iniciada | — |
 | 7 — Avaliação/eventual descontinuação do Desktop | Avaliar critérios de paridade Web, implantação, cópias de segurança, migração e retirada do Desktop. | não iniciada | — |
 
@@ -98,6 +100,10 @@ Notas de fronteira:
 | 17-12-2026 | Wave 3 em curso — 0.2.7 publicada em 17-12-2026 (versionCode 2007; tag `v0.2.7` anotada com objeto `0c819d24f3211296915172c578cf31265c18a3c1` a apontar para o commit de release `6b207bba20c76ba6916caa54a2c42828c1e36697`, release run `50063279220`, https://github.com/ginjeira/MLib/releases/tag/v0.2.7, published 2026-12-17T13:31:42Z; remediação `f83d1cd`), incluindo a remediação dos achados P0/P1 da revisão independente de mix/crossfade e testes Android Robolectric/Media3. **Evidência atual:** **app 40 testes**, **121 suites / 1670 testes desktop** e servidor **7 suites / 52 testes**, 0 falhas; compile/assemble/lint Android locais passaram e o build/publish CI (APK release) foi verificado no run `50063279220`; assets arm64 29,849,935 B, x86_64 32,082,249 B, attestation 10,992 B, spdx 6,045 B, SHA256SUMS 175 B, TOOLCHAIN 567 B. A validação física em dispositivo Android, Android Auto, Media Session e teclas/foco, a validação final do owner e o registo de fecho continuam pendentes; a Wave 3 permanece **em curso** e não está fechada. |
 | 17-12-2026 | Wave 3 em curso — 0.2.8 publicada em 17-12-2026 (versionCode 2008; commit de código `5e90508`; tag `v0.2.8` anotada com objeto `3ffbbff9601721f8a1fbbb58cc4edb5b07318467` a apontar para o commit de release `3afee52dd8ee53284ebee219b98d022b33aecef3`, release run `50076578445`, https://github.com/ginjeira/MLib/releases/tag/v0.2.8, published 2026-12-17T14:37:59Z), incluindo o fix da causa raiz da falha alternada de handoff/Next (IDLE canónico, verificações semânticas de transição, limpeza/retoma de ganho/cue/pré-carregamento) e a unificação dos botões explícitos de mistura (cartão Próxima e Seguinte do transporte/Media Session/Android Auto no mesmo caminho mix-first). **Evidência atual:** **app 42 testes**, **121 suites / 1673 testes desktop** e servidor **7 suites / 52 testes**, 0 falhas; compile/assemble/lint Android locais passaram e o build/publish CI (APK release) foi verificado no run `50076578445`; assets arm64 29,849,935 B, x86_64 32,082,249 B, attestation 11,180 B, spdx 6,045 B, SHA256SUMS 175 B, TOOLCHAIN 567 B. A validação física em dispositivo Android, Android Auto, Media Session e teclas/foco, a validação final do owner e o registo de fecho continuam pendentes; a Wave 3 permanece **em curso** e não está fechada. |
 | 17-12-2026 | Wave 3 em curso — 0.2.9 publicada em 17-12-2026 (versionCode 2009; commit de código `d3fff2f0b5a93f4b0f177fe0086548bd287e4f23`; tag `v0.2.9` a apontar para o commit de release `7b1b1fa750b13aeb427efd7893a2ba3b53dfbd24`, release run `50084873029`, https://github.com/ginjeira/MLib/releases/tag/v0.2.9, published 2026-12-17T15:19:12Z), incluindo o fix do Seguinte/Media Session Next (o SEEK sintético do `SimpleBasePlayer` cancelava a mistura; `CrossfadePlayer.requestNext()` executa o caminho mix-first/fallback via `handleSeek`, com `RadioSessionPlayer`/`AndroidPlayer` e Seguinte do `PlayerScreen`/Next do `MiniPlayer` no mesmo caminho). **Evidência atual:** **app 46 testes**, **121 suites / 1674 testes desktop** e servidor **7 suites / 52 testes**, 0 falhas; compile/lint Android locais passaram e o build/publish CI (APK release) foi verificado no run `50084873029`; assets arm64 29,849,935 B, x86_64 32,082,249 B, attestation 11,145 B, spdx 6,045 B, SHA256SUMS 175 B, TOOLCHAIN 567 B. A validação física em dispositivo Android, Android Auto, Media Session e teclas/foco, a validação final do owner e o registo de fecho continuam pendentes; a Wave 3 permanece **em curso** e não está fechada. |
+| 17-12-2026 | Wave 3 **fechada** por validação do owner em 17-12-2026: o owner confirmou que todos os problemas de mix/crossfade/UI ficaram resolvidos na 0.2.9 («Finalmente acho que ficou tudo correcto») e aceitou a ressalva Robolectric/Media3 em vez de validação física; evidência app 46 testes, desktop 121 suites / 1674 testes, servidor 7 suites / 52 testes, compilação/lint Android e CI release run `50084873029`; registo em [web/wave-3-impl.md](web/wave-3-impl.md). |
+| 17-12-2026 | Wave 4 **iniciada e fechada** com o plano [web/wave-4-plan.md](web/wave-4-plan.md), aprovado no mandato de avanço do owner; baseline 0.2.9 / `main` `4a11b86`. |
+| 17-12-2026 | Wave 5 **iniciada** — scaffold `web/` (React/Vite/TypeScript/PWA) em curso em [web/wave-5-impl.md](web/wave-5-impl.md); baseline 0.2.9 / `main` `4a11b86`. |
+| 17-12-2026 | Wave 5 em curso — **W5.0 Fundação Web concluída (17-12-2026)**: `web/` React 19 / Vite 8 / TypeScript strict / `react-router-dom` / `lucide-react` / `vite-plugin-pwa`; lockfile npm com Node 24 e `npm ci` de **416 packages**; `npm run typecheck` passou; `npm test -- --run` passou **6 ficheiros / 30 testes**; `npm run build` passou (manifest, service worker, Workbox e ícones MLib); proxy dev `/healthz` e `/api/version` verificado contra backend local; SW shell-only com denylist `/api` e `/healthz` e sem precache/cache de API; job CI `web` com Node 24 e actions fixadas por SHA; `.gitignore`, `docs/build.md`, `web/README.md` e `web/NOTICE`; ícones/marca MLib originais sem referências MCat/AI Studio; sem alterações Gradle. Próxima slice **W5.1 auth/onboarding** (depende do servidor W2/W3); W5.1–W5.5 pendentes, Wave 5 em curso com fecho pendente. |
 
 ## Regras de gestão das waves
 
@@ -146,4 +152,6 @@ A regra “alterações futuras devem ser reproduzidas nos dois projectos” sig
 - [SOURCE-FEATURE-MATRIX.md](SOURCE-FEATURE-MATRIX.md) — papel dos projectos de origem e regras de portabilidade.
 - [web/wave-1-audit.md](web/wave-1-audit.md) — avaliação da Wave 1 (fechada em 16-12-2026).
 - [web/wave-2-spec.md](web/wave-2-spec.md) — especificação/decisões da Wave 2 (MIX-01..04 e âmbito Web), fechada em 16-12-2026.
-- [web/wave-3-impl.md](web/wave-3-impl.md) — registo de arranque/implementação da Wave 3 (núcleo Kotlin + Android).
+- [web/wave-3-impl.md](web/wave-3-impl.md) — registo de arranque/implementação da Wave 3 (núcleo Kotlin + Android), fechada em 17-12-2026 por validação do owner.
+- [web/wave-4-plan.md](web/wave-4-plan.md) — plano da Wave 4 (MLib Web: arquitectura, API/contrato, playback/mix, auth/perfis, PWA/offline, fases MVP e slices W5), fechado em 17-12-2026.
+- [web/wave-5-impl.md](web/wave-5-impl.md) — registo de kickoff da Wave 5 (scaffold `web/` React/Vite/TypeScript/PWA em curso).

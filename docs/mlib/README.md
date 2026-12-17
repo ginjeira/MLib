@@ -44,7 +44,9 @@ This directory contains the product specification, architecture, source-project 
 | [Web programme waves](WEB-WAVES.md) | MLib Web reference/tracking document: programme decisions, wave states, boundaries and parity governance |
 | [Web wave 1 audit](web/wave-1-audit.md) | Static evaluation of MCat-Player capabilities vs MLib, classifications and questions for Wave 2 |
 | [Web wave 2 spec](web/wave-2-spec.md) | Proposed Wave 2 specifications/decisions for manual mix, next quick mix, cue state, mix-queue blend and Web scope |
-| [Web wave 3 impl](web/wave-3-impl.md) | Wave 3 kickoff/implementation record: Kotlin shared and Android wiring for MIX-01..04 (0.2.9 published 17-12-2026; Wave 3 em curso) |
+| [Web wave 3 impl](web/wave-3-impl.md) | Wave 3 kickoff/implementation record: Kotlin shared and Android wiring for MIX-01..04 (0.2.9 published 17-12-2026; Wave 3 fechada em 17-12-2026 por validação do owner, com ressalva Robolectric/Media3 aceite) |
+| [Web wave 4 plan](web/wave-4-plan.md) | Plano da Wave 4 (MLib Web: arquitectura, contrato API, playback/mix, auth/perfis, PWA/offline, fases MVP e slices W5); fechado em 17-12-2026 por mandato de avanço do owner |
+| [Web wave 5 impl](web/wave-5-impl.md) | Wave 5 kickoff/implementation record: fundação/scaffold `web/` React/Vite/TypeScript/PWA concluída (W5.0, 17-12-2026), W5.1–W5.5 pendentes; baseline 0.2.9/main 4a11b86 |
 | [Product and UX proposal](PRODUCT-UX-PROPOSAL.md) | What to keep/change/reject, new features and Spotify-inspired UI direction |
 | [Playlist tree plan](PLAYLIST-TREE-PLAN.md) | Proposed nested playlist folders, recursive playback and Android Auto semantics |
 | [Metadata bulk update](METADATA-BULK-UPDATE.md) | Metadata provenance, locks, M1 local fill and M2 online lookup |

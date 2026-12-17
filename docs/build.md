@@ -75,6 +75,31 @@ Scopes: `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` are compile-time application c
 
 Automatic version preparation is disabled by default. With the repository variable `MLIB_AUTO_RELEASE=true`, a successful baseline run may commit the next patch version on `main`; it never creates a tag, dispatches a release or publishes. A maintainer reviews the bump, creates the tag and dispatches the gated release workflow. New releases require owner agreement. Debug builds always use Android's debug signer; the production key is used only by the release publish job.
 
+## Web (MLib Web PWA)
+
+`web/` contains the MLib Web PWA as an independent React 19 + Vite + TypeScript project outside Gradle. It requires Node 24 and npm; no JDK or Android SDK is needed.
+
+```sh
+cd web
+npm ci
+npm run dev
+```
+
+The Vite development server proxies `/api` and `/healthz` to `http://127.0.0.1:8080`, so run the MLib server separately and use same-origin requests without CORS. The API base defaults to same-origin; set `VITE_API_BASE` only when the API is mounted under a different same-origin base. Preferences (PT-PT/EN language and light/dark/system theme) persist in browser local storage. The browser never stores Telegram credentials, session strings or stream tokens.
+
+Typecheck, test and build:
+
+```sh
+cd web
+npm run typecheck
+npm test -- --run
+npm run build
+```
+
+`npm run build` writes the production bundle to `web/dist/` and generates the web manifest and service worker with `vite-plugin-pwa` (`autoUpdate`). The service worker is shell-only: it precaches the app shell and never caches `/api/*`, `/healthz` or audio streams. The manifest and icons are original MLib assets; PWA installation uses `beforeinstallprompt` where available and shows iOS Share → Add to Home Screen guidance otherwise. The web app makes no native in-car integration claims. See `web/README.md` and `web/NOTICE` for scripts, structure and third-party notices.
+
+The `mlib-baseline.yml` workflow includes a Node 24 npm CI job for `web/` that runs `npm ci`, `npm run typecheck`, `npm test -- --run` and `npm run build`.
+
 ## Supply chain, reproducibility and licenses
 
 - Dependency locking is enabled for every configuration, and `app/gradle.lockfile`, `desktop/gradle.lockfile` and `server/gradle.lockfile` are committed. Regenerate all three with `./gradlew :app:dependencies :server:dependencies :desktop:dependencies --write-locks`. `gradle/verification-metadata.xml` is committed; regenerate it with `./gradlew --write-verification-metadata sha256 help`. Gradle 9.3.1 has no `--locked` flag and does not fail when a lockfile is missing, so the baseline regenerates all three with `--write-locks` and fails if the committed lockfiles are missing or changed, while `:server:test` and `:desktop:test` run with `--dependency-verification=strict`. Android build and packaging steps use lenient verification because the AAPT2/R8 tooling graph cannot be fully resolved without the Android SDK in the RC2 environment; set `MLIB_GRADLE_DEPENDENCY_VERIFICATION=strict` or remove the override once that graph has been generated and verified with the SDK.
