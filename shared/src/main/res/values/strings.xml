@@ -728,9 +728,15 @@
     <string name="mix_next_now_description">Mix the next track into the current track now</string>
     <string name="mix_preparing_description">Preparing the next mix. Tap again to skip now</string>
     <string name="mix_finish_description">Finish the current mix and move to the next track now</string>
+    <string name="mix_failed">Mix failed</string>
+    <string name="mix_failed_description">The last mix did not start. Tap to try again</string>
     <string name="cue_deck_label">Next (Deck B)</string>
     <string name="cue_ready">Next ready (Cue ✓)</string>
     <string name="cue_preparing">Preparing next...</string>
+    <string name="cue_failed">Next cue failed — retry</string>
+    <string name="cue_stalled">Next cue stalled — retry</string>
+    <string name="cue_retry">Retry</string>
+    <string name="cue_unavailable">Next unavailable</string>
     <string name="cue_accessibility">Next on Deck B: %1$s. %2$s</string>
     <string name="cue_action_accessibility">Next on Deck B: %1$s. %2$s. Action: %3$s</string>
     <string name="radio_buffer">Radio buffer</string>

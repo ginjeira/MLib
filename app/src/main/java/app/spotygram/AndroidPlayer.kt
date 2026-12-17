@@ -216,6 +216,10 @@ class AndroidPlayer(
         runCatching { crossfadePlayer?.prepareTrueMix(plan) ?: false }
             .onFailure { Log.e(TAG, "prepareTrueMix failed", it) }
             .getOrDefault(false)
+    override fun hasPreparedMix(plan: MixTransitionPlan?): Boolean =
+        runCatching { crossfadePlayer?.hasPreparedMix(plan) ?: false }
+            .onFailure { Log.e(TAG, "hasPreparedMix failed", it) }
+            .getOrDefault(false)
     override fun beginTrueMix(plan: MixTransitionPlan): Boolean =
         runCatching { crossfadePlayer?.beginTrueMix(plan) ?: false }
             .onFailure { Log.e(TAG, "beginTrueMix failed", it) }
@@ -226,6 +230,10 @@ class AndroidPlayer(
             .getOrDefault(false)
     override fun isNextCuePrepared(): Boolean =
         crossfadePlayer?.isNextCuePrepared() ?: false
+    override fun nextCueDiagnostics(): NextCueDiagnostics =
+        runCatching { crossfadePlayer?.nextCueDiagnostics() ?: NextCueDiagnostics() }
+            .onFailure { Log.w(TAG, "nextCueDiagnostics failed", it) }
+            .getOrDefault(NextCueDiagnostics())
     override fun retryNextCue(): Boolean =
         runCatching { crossfadePlayer?.retryNextCue() ?: false }
             .onFailure { Log.e(TAG, "retryNextCue failed", it) }
@@ -325,6 +333,21 @@ class AndroidPlayer(
     override fun setMediaItems(items: List<MediaItem>, index: Int, position: Long) {
         if (crossfadePlayer == null) effects?.setNormalizationBypass(false)
         native.setMediaItems(items.map { it.native() }, index, position)
+    }
+    override fun syncWindow(items: List<MediaItem>, index: Int, position: Long?): Boolean {
+        val composite = crossfadePlayer
+        if (composite != null) {
+            val handled =
+                runCatching { composite.syncWindow(items.map { it.native() }, index, position) }
+                    .onFailure { Log.w(TAG, "syncWindow failed", it) }
+                    .getOrDefault(false)
+            if (handled) return true
+        }
+        if (items.isEmpty() || index !in items.indices) return false
+        val targetPosition =
+            position ?: if (currentMediaItem?.mediaId == items[index].mediaId) currentPosition else 0L
+        setMediaItems(items, index, targetPosition)
+        return true
     }
     override fun clearMediaItems() = native.clearMediaItems()
     override fun removeMediaItems(from: Int, to: Int) = native.removeMediaItems(from, to)

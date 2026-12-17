@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.CircularProgressIndicator
@@ -171,10 +172,27 @@ fun NextCueCard(
     enabled: Boolean = true,
     mixActive: Boolean = false,
     mixPending: Boolean = false,
+    mixFailed: Boolean = false,
 ) {
     if (!state.isAvailable) return
     val ready = state.isReady
-    val statusLabel = tr(if (ready) R.string.cue_ready else R.string.cue_preparing)
+    val cueFailed = state.isFailed
+    val cueStalled = state.isStalled
+    val failed = cueFailed || cueStalled
+    val showsError = !mixPending && (failed || mixFailed)
+    val showsSpinner = mixPending || state.status == CueStatus.PREPARING
+    val showsCheck = !mixPending && !mixFailed && !failed && ready
+    val statusLabel =
+        tr(
+            when {
+                mixPending -> R.string.mix_preparing
+                mixFailed -> R.string.mix_failed
+                cueFailed -> R.string.cue_failed
+                cueStalled -> R.string.cue_stalled
+                ready -> R.string.cue_ready
+                else -> R.string.cue_preparing
+            }
+        )
     val deckLabel = tr(R.string.cue_deck_label)
     val title = state.title?.trim().orEmpty()
     val artist = state.artist?.trim().orEmpty()
@@ -187,6 +205,8 @@ fun NextCueCard(
             when {
                 mixActive -> R.string.mix_finish
                 mixPending -> R.string.mix_preparing
+                mixFailed -> R.string.mix_failed
+                failed -> R.string.cue_retry
                 else -> R.string.mix_next_now
             }
         )
@@ -195,7 +215,9 @@ fun NextCueCard(
             tr(R.string.cue_action_accessibility, trackSummary, statusLabel, actionLabel)
         else tr(R.string.cue_accessibility, trackSummary, statusLabel)
     val accent =
-        if (ready) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+        if (ready && !failed && !mixFailed)
+            MaterialTheme.colorScheme.tertiary
+        else MaterialTheme.colorScheme.primary
     val artwork = sanitizeCueArtwork(state.artwork)
     val actionable =
         if (onClick != null)
@@ -266,24 +288,41 @@ fun NextCueCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (ready)
-                    Icon(
-                        Icons.Rounded.CheckCircle,
-                        null,
-                        Modifier.size(14.dp),
-                        tint = accent,
-                    )
-                else
-                    CircularProgressIndicator(
-                        Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = accent,
-                    )
+                when {
+                    showsCheck ->
+                        Icon(
+                            Icons.Rounded.CheckCircle,
+                            null,
+                            Modifier.size(14.dp),
+                            tint = accent,
+                        )
+                    showsError ->
+                        Icon(
+                            Icons.Rounded.ErrorOutline,
+                            null,
+                            Modifier.size(14.dp),
+                            tint = accent,
+                        )
+                    showsSpinner ->
+                        CircularProgressIndicator(
+                            Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = accent,
+                        )
+                    else ->
+                        Icon(
+                            Icons.Rounded.ErrorOutline,
+                            null,
+                            Modifier.size(14.dp),
+                            tint = accent,
+                        )
+                }
                 Text(
                     statusLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color =
-                        if (ready) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        if (ready || showsError) accent
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

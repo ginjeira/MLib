@@ -219,6 +219,120 @@ class MixInteractionPolicyTest {
     }
 
     @Test
+    fun cueDerivationExposesFailedAndStalledDiagnostics() {
+        val failed =
+            PlaybackCueState.derive(
+                eligibility = eligible(),
+                nextPrepared = false,
+                gainReady = true,
+                nextTrackId = "next-1",
+                nextCueDiagnostics =
+                    NextCueDiagnostics(
+                        issue = NextCueIssue.RETRY_LIMIT,
+                        reason = "retry_limit",
+                        retryable = true,
+                        attempt = 2,
+                    ),
+            )
+        assertEquals(CueStatus.FAILED, failed.status)
+        assertTrue(failed.isAvailable)
+        assertTrue(failed.isFailed)
+        assertTrue(failed.needsRetry)
+        assertEquals("retry_limit", failed.reason)
+        assertTrue(failed.retryable)
+        assertEquals(2, failed.attempt)
+
+        val stalled =
+            PlaybackCueState.derive(
+                eligibility = eligible(),
+                nextPrepared = false,
+                gainReady = false,
+                nextTrackId = "next-1",
+                stalled = true,
+                stalledReason = "timeout",
+            )
+        assertEquals(CueStatus.STALLED, stalled.status)
+        assertTrue(stalled.isStalled)
+        assertTrue(stalled.needsRetry)
+        assertEquals("timeout", stalled.reason)
+        assertTrue(stalled.retryable)
+
+        val ready =
+            PlaybackCueState.derive(
+                eligibility = eligible(),
+                nextPrepared = true,
+                gainReady = true,
+                nextTrackId = "next-1",
+                nextCueDiagnostics =
+                    NextCueDiagnostics(NextCueIssue.ERROR, "error", true, 1),
+            )
+        assertEquals(CueStatus.READY, ready.status)
+        assertNull(ready.reason)
+        assertFalse(ready.retryable)
+        assertFalse(ready.needsRetry)
+    }
+
+    @Test
+    fun mixButtonPolicyShowsPendingFailedAndHiddenStates() {
+        val hidden = mixButtonUiState(false, false, PlaybackInteractionState.Idle)
+        assertEquals(MixButtonVisual.HIDDEN, hidden.visual)
+        assertFalse(hidden.enabled)
+
+        val mix = mixButtonUiState(true, false, PlaybackInteractionState.Idle)
+        assertEquals(MixButtonVisual.MIX, mix.visual)
+        assertEquals(R.string.mix_next_now, mix.labelRes)
+        assertFalse(mix.showSpinner)
+        assertTrue(mix.enabled)
+
+        val pending =
+            mixButtonUiState(
+                true,
+                false,
+                PlaybackInteractionState.Pending(
+                    PlaybackInteractionKind.MANUAL_MIX,
+                    "a",
+                    "b",
+                    10_000L,
+                ),
+            )
+        assertEquals(MixButtonVisual.PREPARING, pending.visual)
+        assertEquals(R.string.mix_preparing, pending.labelRes)
+        assertTrue(pending.showSpinner)
+        assertTrue(pending.enabled)
+
+        val failed =
+            mixButtonUiState(
+                false,
+                false,
+                PlaybackInteractionState.Failed(
+                    PlaybackInteractionKind.QUICK_MIX_NEXT,
+                    "a",
+                    "b",
+                    "error",
+                ),
+            )
+        assertEquals(MixButtonVisual.FAILED, failed.visual)
+        assertEquals(R.string.mix_failed, failed.labelRes)
+        assertEquals(R.string.mix_failed_description, failed.descriptionRes)
+        assertFalse(failed.showSpinner)
+        assertTrue(failed.enabled)
+
+        val finish =
+            mixButtonUiState(
+                true,
+                true,
+                PlaybackInteractionState.Running(
+                    PlaybackInteractionKind.MANUAL_MIX,
+                    "a",
+                    "b",
+                ),
+            )
+        assertEquals(MixButtonVisual.FINISH, finish.visual)
+        assertEquals(R.string.mix_finish, finish.labelRes)
+        assertTrue(finish.enabled)
+    }
+
+    @Test
     fun cueDerivationIsReadyWhenPreparedAndGainReady() {
         val state =
             PlaybackCueState.derive(

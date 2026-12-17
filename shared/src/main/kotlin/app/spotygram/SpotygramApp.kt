@@ -290,6 +290,21 @@ class SpotygramApp(val platform: Platform) {
     val crossfadeState = MutableStateFlow(CrossfadeUiState.IDLE)
     /** Read-only next-track cue state (MIX-03 / D-063); updated by [PlaybackQueue]. */
     val cueState = MutableStateFlow(PlaybackCueState())
+    private val playbackInteractionState =
+        MutableStateFlow<PlaybackInteractionState>(PlaybackInteractionState.Idle)
+    /** Observable pending/running/failed state of the user's Mix/quick-Next interaction. */
+    val playbackInteraction: StateFlow<PlaybackInteractionState> =
+        playbackInteractionState.asStateFlow()
+
+    internal fun publishPlaybackInteractionState(state: PlaybackInteractionState) {
+        if (playbackInteractionState.value == state) return
+        playbackInteractionState.value = state
+        queueRevision.value++
+    }
+
+    internal fun resetPlaybackInteractionState() {
+        publishPlaybackInteractionState(PlaybackInteractionState.Idle)
+    }
 
     private val scanning = Mutex()
     private val updating = Mutex()
@@ -445,6 +460,7 @@ class SpotygramApp(val platform: Platform) {
             )
         crossfadeState.value = CrossfadeUiState.IDLE
         cueState.value = PlaybackCueState()
+        playbackInteractionState.value = PlaybackInteractionState.Idle
         libraryLoadedState.value = false
         libraryReady = scope.async {
             try {
@@ -838,6 +854,7 @@ class SpotygramApp(val platform: Platform) {
         mediaId: String? = null,
     ): Boolean {
         if (!isExternalStreamUri(uri)) return false
+        playback?.onExternalPlaybackEntered()
         playback?.savePosition()
         return player?.playExternal(uri, title, artist, artworkUri, mimeType, isLive, mediaId)
             ?: false

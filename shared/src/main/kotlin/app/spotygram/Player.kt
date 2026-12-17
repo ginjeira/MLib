@@ -112,12 +112,16 @@ interface Player {
     ): Boolean = false
     /** Prepares a beat-matched true-mix transition on the incoming engine, when supported. */
     fun prepareTrueMix(plan: MixTransitionPlan): Boolean = false
+    /** True when the engine still holds a prepared true-mix plan (optionally matching [plan]). */
+    fun hasPreparedMix(plan: MixTransitionPlan? = null): Boolean = false
     /** Starts a previously prepared beat-matched true-mix transition, when supported. */
     fun beginTrueMix(plan: MixTransitionPlan): Boolean = false
     /** Immediately finishes an active overlap/mix transition without a fade. */
     fun finishTransitionNow(): Boolean = false
     /** True when the inactive engine holds the logical next track ready for cue. */
     fun isNextCuePrepared(): Boolean = false
+    /** Inactive preload error/ENDED/retry-limit diagnostics for the next logical cue. */
+    fun nextCueDiagnostics(): NextCueDiagnostics = NextCueDiagnostics()
     /**
      * User-action recovery for a stalled next cue: asks the engine to reload/prepare the
      * logical next item on the inactive deck when no prepared mix/queue blend owns it.
@@ -155,6 +159,19 @@ interface Player {
     fun setNextTrackReplayGain(gainDb: Float?, peak: Float?) {}
     fun isCommandAvailable(command: Int): Boolean
     fun setMediaItems(items: List<MediaItem>, index: Int, position: Long)
+    /**
+     * Atomically reconciles the bounded logical window while preserving the active item when
+     * possible. Returns true when the engine applied the window without a full reload; false
+     * lets the caller fall back to [setMediaItems].
+     */
+    fun syncWindow(items: List<MediaItem>, index: Int, position: Long? = null): Boolean {
+        if (items.isEmpty() || index !in items.indices) return false
+        val old = currentMediaItem
+        val targetPosition =
+            position ?: if (old?.mediaId == items[index].mediaId) currentPosition else 0L
+        setMediaItems(items, index, targetPosition)
+        return true
+    }
     fun clearMediaItems()
     fun removeMediaItems(from: Int, to: Int)
     fun addMediaItem(index: Int, item: MediaItem)

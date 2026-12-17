@@ -561,6 +561,18 @@ class MixTransitionTest {
     }
 
     @Test
+    fun trueMixPositionAndTailToleranceShareOneSafeBoundary() {
+        assertEquals(90L, MIX_TRANSITION_POSITION_TOLERANCE_MS)
+        assertTrue(mixTransitionPositionWithinTolerance(90L))
+        assertTrue(mixTransitionPositionWithinTolerance(-90L))
+        assertFalse(mixTransitionPositionWithinTolerance(91L))
+        assertFalse(mixTransitionPositionWithinTolerance(-91L))
+        assertTrue(mixTransitionTailFits(remainingMs = 3_910L, fadeMs = 4_000L))
+        assertFalse(mixTransitionTailFits(remainingMs = 3_909L, fadeMs = 4_000L))
+        assertFalse(mixTransitionTailFits(remainingMs = 0L, fadeMs = 4_000L))
+    }
+
+    @Test
     fun plannerOutputNeverContainsNaNOrInfinity() {
         for (bpm in listOf(80.0, 120.0, 124.0, 140.0)) {
             for (fadeMs in listOf(2_000L, 4_000L, 8_000L, 12_000L, 20_000L, 30_000L)) {

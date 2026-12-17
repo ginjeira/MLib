@@ -45,6 +45,9 @@ class CrossfadePlayer(
 
     private var logicalItems: List<MediaItem> = emptyList()
     private var currentIndex = 0
+    /** Logical occurrence mapped to the active engine's current physical media-item index. */
+    private var activeLogicalAnchorIndex = 0
+    private var activePhysicalAnchorIndex = 0
     private var logicalRepeatMode = Player.REPEAT_MODE_OFF
     private var logicalShuffle = false
     private var logicalPlayWhenReady = false
@@ -57,12 +60,19 @@ class CrossfadePlayer(
     private var currentGains = CrossfadeGains.IDLE
     private var nextTargetGainDb: Float? = null
     private var nextTargetPeak: Float? = null
+    private var nextTargetItemId: String? = null
+    private var nextTargetReplayGain = false
     private var currentTargetGainDb: Float? = null
     private var currentTargetPeak: Float? = null
+    /** Suppresses intermediate state/cue publications while a deck switch is being committed. */
+    private var statePublicationSuppressed = 0
     private var lastTickLogProgress = -1
     private var pendingDiscontinuity: Pair<Int, Long>? = null
     private var normalAdvanceArmed = false
     private var userPlaybackParameters: PlaybackParameters = PlaybackParameters.DEFAULT
+    private var sessionTrackSelectionParameters: TrackSelectionParameters =
+        engineA.trackSelectionParameters
+    private var transitionAborting = false
     private var preparedMixPlan: MixTransitionPlan? = null
     private var activeMixPlan: MixTransitionPlan? = null
     private var blendPreparedItem: MediaItem? = null
@@ -94,6 +104,11 @@ class CrossfadePlayer(
     private var preloadRetryItemId: String? = null
     private var preloadRetryUsed = false
     private var preloadRetryPending = false
+    private var nextCueIssue: NextCueIssue? = null
+    private var nextCueIssueReason: String? = null
+    private var nextCueIssueRetryable: Boolean = true
+    private var nextCueAttempt: Int = 0
+    private var nextCueIssueItemId: String? = null
     /** Intercepts the music Next command; return true when the command was handled. */
     var nextCommandHandler: (() -> Boolean)? = null
     private var bypassNextCommandHandler = false
@@ -123,6 +138,7 @@ class CrossfadePlayer(
     init {
         engineA.addListener(engineAPlayWhenReadyListener)
         engineB.addListener(engineBPlayWhenReadyListener)
+        applySessionParametersToBoth()
         applyEngineRepeat()
         applyVolumes()
     }
@@ -164,6 +180,50 @@ class CrossfadePlayer(
         return incoming.playbackState == Player.STATE_READY
     }
 
+    /** Diagnostics for the inactive next cue preload (error/ENDED/retry-limit). */
+    fun nextCueDiagnostics(): NextCueDiagnostics {
+        if (released || externalMode) return NextCueDiagnostics()
+        val nextId = logicalItems.getOrNull(currentIndex + 1)?.mediaId ?: return NextCueDiagnostics()
+        if (nextCueIssueItemId != nextId) return NextCueDiagnostics()
+        val issue = nextCueIssue ?: return NextCueDiagnostics()
+        return NextCueDiagnostics(
+            issue = issue,
+            reason = nextCueIssueReason,
+            retryable = nextCueIssueRetryable,
+            attempt = nextCueAttempt,
+        )
+    }
+
+    private fun clearNextCueIssue(nextId: String?): Boolean {
+        val had = nextCueIssue != null || nextCueIssueReason != null
+        nextCueIssueItemId = nextId
+        nextCueIssue = null
+        nextCueIssueReason = null
+        nextCueIssueRetryable = true
+        nextCueAttempt = 0
+        return had
+    }
+
+    private fun markNextCueIssue(
+        issue: NextCueIssue,
+        reason: String,
+        itemId: String?,
+    ) {
+        val nextId = logicalItems.getOrNull(currentIndex + 1)?.mediaId ?: return
+        val targetId = itemId ?: nextId
+        if (targetId != nextId) return
+        nextCueIssueItemId = nextId
+        nextCueIssue = issue
+        nextCueIssueReason = reason
+        nextCueIssueRetryable = true
+        nextCueAttempt =
+            when (issue) {
+                NextCueIssue.ERROR, NextCueIssue.ENDED -> maxOf(nextCueAttempt, 1)
+                NextCueIssue.RETRY_LIMIT -> maxOf(nextCueAttempt, 2)
+            }
+        notifyNextCueChanged(force = true, reason = "cue_$reason")
+    }
+
     /**
      * User-action recovery for a stalled next cue (MCat-style re-cue near the end): force a
      * fresh load/prepare of the logical next item on the inactive engine when it is not ready
@@ -175,7 +235,7 @@ class CrossfadePlayer(
         if (logicalRepeatMode == Player.REPEAT_MODE_ONE) return false
         if (activeMixPlan != null || preparedMixPlan != null) return false
         if (queueBlendActive || blendPreparedItem != null) return false
-        if (handoffInProgress) return false
+        if (handoffInProgress || outgoingEngine != null || incomingEngine != null) return false
         if (machine.phase == CrossfadePhase.CROSSFADING || machine.phase == CrossfadePhase.HANDOFF) {
             return false
         }
@@ -188,6 +248,7 @@ class CrossfadePlayer(
         preloadRetryPending = false
         preloadRetryItemId = next.mediaId
         preloadRetryUsed = false
+        clearNextCueIssue(next.mediaId)
         val hadSameItem =
             previousId == next.mediaId && target.mediaItemCount == 1
         if (hadSameItem) {
@@ -227,7 +288,7 @@ class CrossfadePlayer(
     }
 
     private fun notifyNextCueChanged(force: Boolean = false, reason: String = "") {
-        if (released) return
+        if (released || statePublicationSuppressed > 0) return
         val prepared = isNextCuePrepared()
         val changed = lastNotifiedNextCuePrepared != prepared
         lastNotifiedNextCuePrepared = prepared
@@ -250,40 +311,102 @@ class CrossfadePlayer(
 
     private fun onEngineCueRelevantChange(engine: ExoPlayer, kind: String, detail: String) {
         if (released || exitingExternal) return
+        // Capture the triggering engine state/media before handleTransitionDeckInstability may
+        // abort an incoming overlap, which pauses and seeks that incoming deck back to 0. Real
+        // ExoPlayer can report BUFFERING/READY for that seek, so re-reading playbackState after
+        // the abort would erase the original ENDED/error cue diagnostic.
+        val triggerState = engine.playbackState
+        val triggerCurrentId = engine.currentMediaItem?.mediaId
+        val triggerPlayWhenReady = engine.playWhenReady
+        val aborted = handleTransitionDeckInstability(engine, kind, detail)
         val inactive = engine !== active
+        // An aborted incoming deck is now the inactive preload target again: fall through to
+        // the inactive branch so its error/ENDED still publishes cue diagnostics and retry.
+        // Any aborted outgoing/active deck change keeps the original early return.
+        if (aborted && !inactive) return
         val prepared = isNextCuePrepared()
         val label = labelOf(engine)
-        val state = engine.playbackState
-        val currentId = engine.currentMediaItem?.mediaId
+        val state = triggerState
+        val currentId = triggerCurrentId
         val expectedNext = logicalItems.getOrNull(currentIndex + 1)?.mediaId
         if (inactive) {
             val changed = lastNotifiedNextCuePrepared != prepared
             Log.d(
                 TAG,
                 "inactive engine=$label $kind=$detail state=$state currentMediaId=$currentId " +
-                    "nextId=$expectedNext playWhenReady=${engine.playWhenReady} " +
+                    "nextId=$expectedNext playWhenReady=$triggerPlayWhenReady " +
                     "nextCuePrepared=$prepared changed=$changed",
             )
-            if (kind == "error") {
-                scheduleInactivePreloadRetry(
-                    engine,
-                    if (currentId != null && currentId == expectedNext) currentId else expectedNext,
-                    "error",
-                )
+            val targetId =
+                if (currentId != null && currentId == expectedNext) currentId else expectedNext
+            when {
+                kind == "error" ->
+                    scheduleInactivePreloadRetry(
+                        engine,
+                        targetId,
+                        "error",
+                        NextCueIssue.ERROR,
+                        triggerState,
+                    )
+                state == Player.STATE_ENDED &&
+                    expectedNext != null &&
+                    currentId == expectedNext ->
+                    scheduleInactivePreloadRetry(
+                        engine,
+                        expectedNext,
+                        "ended",
+                        NextCueIssue.ENDED,
+                        triggerState,
+                    )
+                state == Player.STATE_READY &&
+                    expectedNext != null &&
+                    currentId == expectedNext -> {
+                    val had = clearNextCueIssue(expectedNext)
+                    preloadRetryUsed = false
+                    if (had) {
+                        Log.d(
+                            TAG,
+                            "next cue issue cleared engine=$label nextId=$expectedNext reason=ready",
+                        )
+                    }
+                }
             }
-            invalidateState()
+            invalidate()
             notifyNextCueChanged(force = true, reason = "inactive_$kind")
         } else if (kind == "error") {
             Log.e(
                 TAG,
                 "active engine=$label error=$detail state=$state currentMediaId=$currentId " +
-                    "nextId=$expectedNext playWhenReady=${engine.playWhenReady} " +
+                    "nextId=$expectedNext playWhenReady=$triggerPlayWhenReady " +
                     "nextCuePrepared=$prepared",
             )
-            invalidateState()
+            invalidate()
             notifyNextCueChanged(force = true, reason = "active_error")
+        } else if (kind == "media" && !externalMode && statePublicationSuppressed == 0) {
+            val before = currentIndex
+            val advanced = syncNormalAdvanceIndex()
+            if (
+                !decksOwnedByTransition() &&
+                    logicalItems.getOrNull(currentIndex + 1) != null
+            ) {
+                preloadNext()
+                rebaseActiveForNext()
+            } else {
+                invalidate()
+            }
+            if (advanced) {
+                notifyNextCueChanged(force = true, reason = "active_media_advance")
+            }
+            if (currentIndex != before) {
+                Log.d(
+                    TAG,
+                    "active engine=$label advanced logical=${currentIndex} " +
+                        "from=${before} mediaId=$currentId reason=$detail",
+                )
+            }
         }
     }
+
 
     /**
      * Ends an active overlap/mix immediately on the incoming engine without applying a fade.
@@ -300,6 +423,18 @@ class CrossfadePlayer(
             val tick = machine.tick(machine.startedAtMs + machine.fadeMs.coerceAtLeast(1L))
             if (tick.phase != CrossfadePhase.HANDOFF) return false
         }
+        val failure = transitionDeckFailureReason()
+        if (!logicalPlayWhenReady || failure != null) {
+            Log.w(
+                TAG,
+                "finishTransitionNow rejected reason=${failure ?: "playback_not_ready"} " +
+                    "logicalPlayWhenReady=$logicalPlayWhenReady " +
+                    "outgoingState=${outgoing.playbackState} " +
+                    "incomingState=${incoming.playbackState}",
+            )
+            abortTransitionToOutgoing(failure ?: "playback_not_ready")
+            return false
+        }
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(phaseLockTicker)
         val indexBefore = currentIndex
@@ -308,9 +443,9 @@ class CrossfadePlayer(
             currentGains = CrossfadeGains(0f, 1f)
             applyVolumes()
             publishUiState(CrossfadePhase.HANDOFF, 1f, machine.fadeMs)
-            finishHandoff()
+            val committed = finishHandoff()
             handoffCommitted = false
-            true
+            committed
         } catch (t: Exception) {
             if (handoffCommitted || currentIndex != indexBefore) {
                 // The handoff already committed the logical item/window switch before a later
@@ -335,15 +470,15 @@ class CrossfadePlayer(
                     active = incoming
                     currentTargetGainDb = nextTargetGainDb
                     currentTargetPeak = nextTargetPeak
-                    nextTargetGainDb = null
-                    nextTargetPeak = null
+                    clearNextTargetBookkeeping()
                     applyEngineRepeat()
                     setPlayer(incoming)
+                    bindActiveAnchor(currentIndex)
                     active.playWhenReady = logicalPlayWhenReady
                     applyVolumes()
                     transitionKind = CrossfadeTransitionKind.CROSSFADE
                     publishUiState(CrossfadePhase.IDLE)
-                    invalidateState()
+                    invalidate()
                 }
                 handoffCommitted = false
                 true
@@ -394,7 +529,7 @@ class CrossfadePlayer(
             active.prepare()
             active.playWhenReady = logicalPlayWhenReady
             if (logicalPlayWhenReady) active.play()
-            invalidateState()
+            invalidate()
             true
         } catch (error: Exception) {
             Log.e(TAG, "replace external stream failed uri=$uri", error)
@@ -439,16 +574,24 @@ class CrossfadePlayer(
     fun setNextTrackReplayGain(gainDb: Float?, peak: Float?) {
         if (released || externalMode) return
         val engine = if (active === engineA) "B" else "A"
-        if (gainDb == null && peak == null && transitionInProgress() && nextTargetGainDb != null) {
+        if (
+            gainDb == null &&
+                peak == null &&
+                activeOverlapOrHandoffInProgress() &&
+                (nextTargetGainDb != null || nextTargetPeak != null)
+        ) {
             Log.d(
                 TAG,
-                "next replay gain clear ignored during transition engine=$engine " +
+                "next replay gain clear ignored during active overlap/handoff engine=$engine " +
                     "preserved=${nextTargetGainDb}",
             )
             return
         }
         nextTargetGainDb = gainDb
         nextTargetPeak = peak
+        nextTargetItemId =
+            if (gainDb == null && peak == null) null else logicalItems.getOrNull(currentIndex + 1)?.mediaId
+        nextTargetReplayGain = gainDb != null || peak != null
         if (active === engineA) effectsB.setTrackReplayGain(gainDb, peak)
         else effectsA.setTrackReplayGain(gainDb, peak)
         Log.d(TAG, "next target engine=$engine gain=$gainDb peak=$peak")
@@ -465,10 +608,10 @@ class CrossfadePlayer(
     /** Applies the resolved final gain to the audible engine and refreshes its volume factor. */
     fun setTrackGain(gainDb: Float?) {
         val engine = if (active === engineA) "A" else "B"
-        if (gainDb == null && transitionInProgress() && currentTargetGainDb != null) {
+        if (gainDb == null && activeOverlapOrHandoffInProgress() && currentTargetGainDb != null) {
             Log.d(
                 TAG,
-                "measured track clear ignored during transition engine=$engine " +
+                "measured track clear ignored during active overlap/handoff engine=$engine " +
                     "preserved=$currentTargetGainDb",
             )
             return
@@ -502,18 +645,32 @@ class CrossfadePlayer(
         }
         nextTargetGainDb = gainDb
         nextTargetPeak = null
+        nextTargetItemId = logicalItems.getOrNull(currentIndex + 1)?.mediaId
+        nextTargetReplayGain = false
         if (active === engineA) effectsB.setTrackGain(gainDb)
         else effectsA.setTrackGain(gainDb)
         applyVolumes()
         Log.d(TAG, "measured next target engine=$engine gain=$gainDb")
     }
 
-    /** True while an overlap is active or a true-mix transition is prepared on the other engine. */
-    private fun transitionInProgress(): Boolean =
+    /** True when the inactive engine still holds a prepared true-mix plan. */
+    fun hasPreparedMix(plan: MixTransitionPlan? = null): Boolean {
+        val prepared = preparedMixPlan ?: return false
+        return plan == null || sameMixPlan(prepared, plan)
+    }
+
+    /**
+     * True only while an actual overlap/handoff/queue blend owns the engines. A prepared mix is
+     * parked before the fade and must not freeze a stale preloaded gain target when the queue
+     * clears it for a new lookup or NotReady result.
+     */
+    private fun activeOverlapOrHandoffInProgress(): Boolean =
         machine.phase == CrossfadePhase.CROSSFADING ||
             machine.phase == CrossfadePhase.HANDOFF ||
             activeMixPlan != null ||
-            preparedMixPlan != null
+            outgoingEngine != null ||
+            incomingEngine != null ||
+            queueBlendActive
 
     fun prepareTrueMix(plan: MixTransitionPlan): Boolean {
         if (released || externalMode) return false
@@ -618,9 +775,8 @@ class CrossfadePlayer(
             }
         val positionOk =
             incomingPosition >= 0L &&
-                abs(incomingErrorMs) <= MIX_INCOMING_POSITION_TOLERANCE_MS
-        val outgoingPositionOk =
-            abs(outgoingErrorMs) <= MIX_OUTGOING_POSITION_TOLERANCE_MS
+                mixTransitionPositionWithinTolerance(incomingErrorMs)
+        val outgoingPositionOk = mixTransitionPositionWithinTolerance(outgoingErrorMs)
         val outgoingRemaining =
             if (outgoingDuration > 0L) {
                 (outgoingDuration - outgoingPosition).coerceAtLeast(0L)
@@ -629,16 +785,17 @@ class CrossfadePlayer(
             }
         val enoughOutgoing =
             outgoingDuration > 0L &&
-                outgoingRemaining > 0L &&
-                outgoingRemaining + MIX_START_TOLERANCE_MS >= plan.fadeDurationMs
+                mixTransitionTailFits(outgoingRemaining, plan.fadeDurationMs)
         val incomingDuration = runCatching { incoming.duration }.getOrDefault(0L)
         val incomingFadeMs =
             mixTransitionIncomingFadeMs(plan.fadeDurationMs, plan.incomingTempoRatio)
         val enoughIncoming =
             incomingDuration <= 0L ||
                 (incomingFadeMs > 0L &&
-                    incomingDuration - plan.incomingStartMs >=
-                        incomingFadeMs - MIX_START_TOLERANCE_MS)
+                    mixTransitionTailFits(
+                        incomingDuration - plan.incomingStartMs,
+                        incomingFadeMs,
+                    ))
         val rejectReason =
             when {
                 !incomingMediaOk -> "incoming_media"
@@ -659,8 +816,8 @@ class CrossfadePlayer(
                     "outgoingErrorMs=$outgoingErrorMs outgoingErrorBeats=${fmt(outgoingErrorBeats)} " +
                     "incomingStartMs=${plan.incomingStartMs} actualIncomingMs=$incomingPosition " +
                     "incomingErrorMs=$incomingErrorMs incomingErrorBeats=${fmt(incomingErrorBeats)} " +
-                    "incomingToleranceMs=$MIX_INCOMING_POSITION_TOLERANCE_MS " +
-                    "outgoingToleranceMs=$MIX_OUTGOING_POSITION_TOLERANCE_MS " +
+                    "incomingToleranceMs=$MIX_TRANSITION_POSITION_TOLERANCE_MS " +
+                    "outgoingToleranceMs=$MIX_TRANSITION_POSITION_TOLERANCE_MS " +
                     "outgoingMs=$outgoingRemaining incomingDurationMs=$incomingDuration " +
                     "fadeMs=${plan.fadeDurationMs} incomingFadeMs=$incomingFadeMs",
             )
@@ -788,11 +945,14 @@ class CrossfadePlayer(
             clearNextTarget("queue blend")
             incoming.pause()
             incoming.playWhenReady = false
+            applySessionParameters(incoming)
             incoming.setMediaItems(listOf(item), 0, 0)
             incoming.prepare()
             if (gainDb != null || peak != null) {
                 nextTargetGainDb = gainDb
                 nextTargetPeak = peak
+                nextTargetItemId = item.mediaId
+                nextTargetReplayGain = peak != null
                 if (peak != null) effectsOf(incoming).setTrackReplayGain(gainDb, peak)
                 else effectsOf(incoming).setTrackGain(gainDb)
             }
@@ -898,6 +1058,8 @@ class CrossfadePlayer(
             if (gainDb != null || peak != null) {
                 nextTargetGainDb = gainDb
                 nextTargetPeak = peak
+                nextTargetItemId = incomingItem.mediaId
+                nextTargetReplayGain = peak != null
                 if (peak != null) effectsOf(incoming).setTrackReplayGain(gainDb, peak)
                 else if (gainDb != null) effectsOf(incoming).setTrackGain(gainDb)
             }
@@ -946,8 +1108,7 @@ class CrossfadePlayer(
         if ((!hadPrepared && !force) || released || externalMode) return
         val incoming = other(active)
         if (incoming === active) return
-        nextTargetGainDb = null
-        nextTargetPeak = null
+        clearNextTargetBookkeeping()
         runCatching { incoming.pause() }
         runCatching { incoming.playWhenReady = false }
         if (rewind) {
@@ -961,7 +1122,7 @@ class CrossfadePlayer(
         runCatching { effectsOf(incoming).setTrackGain(null) }
             .onFailure { Log.w(TAG, "abort queue blend gain reset failed", it) }
         applyVolumes()
-        invalidateState()
+        invalidate()
         notifyNextCueChanged(force = true, reason = "queue_blend_abort")
     }
 
@@ -1019,14 +1180,14 @@ class CrossfadePlayer(
                 )
                 armNormalAdvance(next)
             }
-            invalidateState()
+            invalidate()
             return false
         }
         if (!machine.begin(nowMs(), fade, logicalRepeatMode, true, ready, curve = curve)) {
             Log.d(TAG, "skip overlap; normal transition")
             transitionKind = CrossfadeTransitionKind.CROSSFADE
             armNormalAdvance(next)
-            invalidateState()
+            invalidate()
             return false
         }
         // The overlap takes over the transition, so the active engine no longer needs the
@@ -1068,6 +1229,15 @@ class CrossfadePlayer(
             crossfadeMachineOverdue(nowMs(), machine.startedAtMs, machine.fadeMs)
 
     fun cancelCrossfade() {
+        cancelCrossfadeInternal(publish = true, armAdvance = true)
+    }
+
+    /**
+     * Cancels an overlap/mix/queue-blend. The internal switch path disables publication and
+     * normal-advance arming so the caller can commit the new logical deck/window atomically
+     * before publishing a single coherent state update.
+     */
+    private fun cancelCrossfadeInternal(publish: Boolean, armAdvance: Boolean): Boolean {
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(phaseLockTicker)
         val incoming = incomingEngine
@@ -1079,6 +1249,7 @@ class CrossfadePlayer(
         val hadMix = hadPreparedMix || activeMixPlan != null
         val hadQueueBlend =
             queueBlendActive || blendPreparedItem != null || queueBlendWindow != null
+        val hadTransition = wasFading || hadMetadata || hadMix || hadQueueBlend
         val blendIncoming = queueBlendIncomingItem ?: blendPreparedItem
         val summary = if (activeMixPlan != null) mixDiagnosticsSummary("cancel") else ""
         val mixIncoming =
@@ -1096,8 +1267,7 @@ class CrossfadePlayer(
         queueBlendIndex = 0
         queueBlendIncomingItem = null
         if (hadQueueBlend) {
-            nextTargetGainDb = null
-            nextTargetPeak = null
+            clearNextTargetBookkeeping()
         }
         resetPhaseLockTracking()
         if (hadMix && mixIncoming != null && mixIncoming !== active) {
@@ -1115,7 +1285,7 @@ class CrossfadePlayer(
                 }
                 .onFailure { Log.w(TAG, "cancel incoming reset failed", it) }
         }
-        if (wasFading || hadMetadata || hadMix || hadQueueBlend) {
+        if (hadTransition) {
             Log.d(
                 TAG,
                 "cancel phase=$phaseBefore incoming=${mixIncoming?.let(::labelOf)} " +
@@ -1127,15 +1297,18 @@ class CrossfadePlayer(
         clearMetadata(invalidate = false)
         transitionKind = CrossfadeTransitionKind.CROSSFADE
         applyVolumes()
-        publishUiState(CrossfadePhase.IDLE)
-        // Keep normal playback safe after cancelling (seek, pause, edits): the active engine
-        // must still be able to auto-advance to the next item without any fade. A cancelled
-        // queue blend is replaced by the queue's new window, so the old next must not be armed.
-        if (!externalMode && !hadQueueBlend) {
-            logicalItems.getOrNull(currentIndex + 1)?.let(::armNormalAdvance)
+        if (publish) {
+            publishUiState(CrossfadePhase.IDLE)
+            // Keep normal playback safe after cancelling (seek, pause, edits): the active engine
+            // must still be able to auto-advance to the next item without any fade. A cancelled
+            // queue blend is replaced by the queue's new window, so the old next must not be armed.
+            if (armAdvance && !externalMode && !hadQueueBlend) {
+                logicalItems.getOrNull(currentIndex + 1)?.let(::armNormalAdvance)
+            }
+            invalidate()
+            notifyNextCueChanged(force = true, reason = "cancel")
         }
-        invalidateState()
-        notifyNextCueChanged(force = true, reason = "cancel")
+        return hadTransition
     }
 
     override fun getState(): SimpleBasePlayer.State {
@@ -1202,6 +1375,72 @@ class CrossfadePlayer(
         return builder.build()
     }
 
+    /**
+     * Atomically reconciles the bounded logical window with the queue while the current item
+     * stays active. The active deck is not reloaded and an active overlap/prepared mix is not
+     * reset when current/next are unchanged. The inactive deck is only touched when the next
+     * occurrence actually changes.
+     */
+    fun syncWindow(
+        items: List<MediaItem>,
+        index: Int,
+        positionMs: Long? = null,
+    ): Boolean {
+        if (released || externalMode) return false
+        if (items.isEmpty() || index !in items.indices) return false
+        val oldCurrent = logicalItems.getOrNull(currentIndex) ?: return false
+        val newCurrent = items[index]
+        val activeItem = active.currentMediaItem ?: return false
+        if (
+            oldCurrent.mediaId != newCurrent.mediaId ||
+                activeItem.mediaId != newCurrent.mediaId
+        ) {
+            return false
+        }
+        val oldNext = logicalItems.getOrNull(currentIndex + 1)
+        val newNext = items.getOrNull(index + 1)
+        val sameNext = oldNext?.mediaId == newNext?.mediaId
+        val changed = logicalItems != items || currentIndex != index
+        statePublicationSuppressed++
+        try {
+            logicalItems = items
+            currentIndex = index
+            bindActiveAnchor(index)
+            if (!sameNext) {
+                val transitionOwnsDecks =
+                    machine.phase == CrossfadePhase.CROSSFADING ||
+                        machine.phase == CrossfadePhase.HANDOFF ||
+                        activeMixPlan != null ||
+                        outgoingEngine != null ||
+                        incomingEngine != null ||
+                        queueBlendActive ||
+                        blendPreparedItem != null
+                if (!transitionOwnsDecks) {
+                    if (preparedMixPlan != null) {
+                        clearPreparedMixState(rewindIncoming = true, incoming = other(active))
+                    }
+                    if (normalAdvanceArmed) disarmNormalAdvance()
+                    preloadNext(publish = false)
+                }
+            }
+            if (positionMs != null && positionMs != C.TIME_UNSET) {
+                val start = positionMs.coerceAtLeast(0L)
+                if (abs(active.currentPosition - start) > 250) {
+                    active.seekTo(start)
+                    pendingDiscontinuity =
+                        Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
+                }
+            }
+        } finally {
+            statePublicationSuppressed--
+        }
+        if (changed || positionMs != null) {
+            invalidate()
+            notifyNextCueChanged(force = true, reason = "sync_window")
+        }
+        return true
+    }
+
     override fun handleSetMediaItems(
         mediaItems: List<MediaItem>,
         startIndex: Int,
@@ -1220,13 +1459,16 @@ class CrossfadePlayer(
         }
         if (externalMode) exitExternal()
         val previousCurrent = logicalItems.getOrNull(currentIndex)
+        val previousIndex = currentIndex
         logicalItems = mediaItems
         currentIndex = index
         if (
             previousCurrent?.mediaId == nextCurrent.mediaId &&
+                previousIndex == index &&
                 active.currentMediaItem?.mediaId == nextCurrent.mediaId
         ) {
             rebuildActive()
+            bindActiveAnchor(index)
             if (
                 startPositionMs != C.TIME_UNSET &&
                     abs(active.currentPosition - startPositionMs) > 250
@@ -1235,7 +1477,7 @@ class CrossfadePlayer(
                 pendingDiscontinuity = Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
             }
             preloadNext()
-            invalidateState()
+            invalidate()
         } else {
             loadCurrent(startPositionMs)
         }
@@ -1293,16 +1535,16 @@ class CrossfadePlayer(
         val to = toIndex.coerceIn(from, logicalItems.size)
         val target = newIndex.coerceIn(0, logicalItems.size - (to - from))
         if (from == to) return Futures.immediateVoidFuture()
-        val currentItem = logicalItems.getOrNull(currentIndex)
+        val positions = MutableList(logicalItems.size) { it }
+        val moved = positions.subList(from, to).toList()
+        positions.subList(from, to).clear()
+        positions.addAll(target, moved)
         val mutable = logicalItems.toMutableList()
-        val moved = mutable.subList(from, to).toList()
+        val movedItems = mutable.subList(from, to).toList()
         mutable.subList(from, to).clear()
-        mutable.addAll(target, moved)
+        mutable.addAll(target, movedItems)
         logicalItems = mutable
-        currentIndex =
-            currentItem?.let { item ->
-                logicalItems.indexOfFirst { it.mediaId == item.mediaId }.coerceAtLeast(0)
-            } ?: 0
+        currentIndex = positions.indexOf(currentIndex).coerceAtLeast(0)
         normalAdvanceArmed = false
         cancelCrossfade()
         refreshAfterPlaylistEdit()
@@ -1317,7 +1559,8 @@ class CrossfadePlayer(
         if (released || externalMode) return Futures.immediateVoidFuture()
         val from = fromIndex.coerceIn(0, logicalItems.size)
         val to = toIndex.coerceIn(from, logicalItems.size)
-        val currentItem = logicalItems.getOrNull(currentIndex)
+        val oldCurrentIndex = currentIndex
+        val delta = mediaItems.size - (to - from)
         val mutable = logicalItems.toMutableList()
         mutable.subList(from, to).clear()
         mutable.addAll(from, mediaItems)
@@ -1328,13 +1571,16 @@ class CrossfadePlayer(
             clearEverything()
             return Futures.immediateVoidFuture()
         }
-        val retained =
-            currentItem?.let { item ->
-                logicalItems.indexOfFirst { it.mediaId == item.mediaId }
-            } ?: -1
         currentIndex =
-            if (retained >= 0) retained else from.coerceAtMost(logicalItems.lastIndex)
-        if (active.currentMediaItem?.mediaId == logicalItems[currentIndex].mediaId) {
+            when {
+                oldCurrentIndex < from -> oldCurrentIndex
+                oldCurrentIndex >= to -> oldCurrentIndex + delta
+                else -> {
+                    val offset = oldCurrentIndex - from
+                    (from + offset).coerceAtMost(logicalItems.lastIndex)
+                }
+            }.coerceIn(0, logicalItems.lastIndex)
+        if (active.currentMediaItem == logicalItems[currentIndex]) {
             refreshAfterPlaylistEdit()
         } else {
             loadCurrent(C.TIME_UNSET)
@@ -1352,7 +1598,7 @@ class CrossfadePlayer(
             } else {
                 active.pause()
             }
-            invalidateState()
+            invalidate()
             return Futures.immediateVoidFuture()
         }
         if (!playWhenReady) {
@@ -1361,7 +1607,7 @@ class CrossfadePlayer(
         } else {
             active.play()
         }
-        invalidateState()
+        invalidate()
         return Futures.immediateVoidFuture()
     }
 
@@ -1369,12 +1615,12 @@ class CrossfadePlayer(
         if (released) return Futures.immediateVoidFuture()
         if (externalMode) {
             active.prepare()
-            invalidateState()
+            invalidate()
             return Futures.immediateVoidFuture()
         }
         active.prepare()
         preloadNext()
-        invalidateState()
+        invalidate()
         return Futures.immediateVoidFuture()
     }
 
@@ -1417,7 +1663,7 @@ class CrossfadePlayer(
             }
         }
         applyVolumes()
-        invalidateState()
+        invalidate()
         return Futures.immediateVoidFuture()
     }
 
@@ -1437,7 +1683,7 @@ class CrossfadePlayer(
                 else active.seekTo(positionMs)
                 pendingDiscontinuity =
                     Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
-                invalidateState()
+                invalidate()
                 return Futures.immediateVoidFuture()
             }
             val item = logicalItems[target]
@@ -1453,13 +1699,39 @@ class CrossfadePlayer(
             }
             pendingDiscontinuity = Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
             externalItemListener?.invoke(item)
-            invalidateState()
+            invalidate()
             return Futures.immediateVoidFuture()
         }
         if (logicalItems.isEmpty()) return Futures.immediateVoidFuture()
-        if (!bypassNextCommandHandler && isMusicNextCommand(seekCommand, mediaItemIndex)) {
-            val handler = nextCommandHandler
-            if (handler != null && handler()) return Futures.immediateVoidFuture()
+        if (isNextSeekCommand(seekCommand) && logicalRepeatMode != Player.REPEAT_MODE_ONE) {
+            val nextIndex = currentIndex + 1
+            if (nextIndex !in logicalItems.indices) {
+                // At the logical end of the window, Next must not restart the current item.
+                // Repeat-all wrapping is usually materialized in the queue window; if the
+                // engine still reports another valid index (for example direct repeat-all),
+                // honour that explicit target instead.
+                if (mediaItemIndex in logicalItems.indices && mediaItemIndex != currentIndex) {
+                    return performMusicSeek(mediaItemIndex, positionMs)
+                }
+                // Music logical-end Next still goes through the queue's next policy (quick-mix
+                // handler) so the queue can decide/reject; if it declines, degrade to a safe
+                // no-op until the asynchronous window slide extends the lookahead.
+                if (!bypassNextCommandHandler) {
+                    val handler = nextCommandHandler
+                    if (handler != null && handler()) return Futures.immediateVoidFuture()
+                }
+                Log.d(
+                    TAG,
+                    "ignore next at logical end currentIndex=$currentIndex " +
+                        "mediaItemIndex=$mediaItemIndex items=${logicalItems.size}",
+                )
+                return Futures.immediateVoidFuture()
+            }
+            if (!bypassNextCommandHandler) {
+                val handler = nextCommandHandler
+                if (handler != null && handler()) return Futures.immediateVoidFuture()
+            }
+            return performMusicSeek(nextIndex, positionMs)
         }
         return performMusicSeek(mediaItemIndex, positionMs)
     }
@@ -1507,33 +1779,24 @@ class CrossfadePlayer(
         }
     }
 
-    private fun isMusicNextCommand(seekCommand: Int, mediaItemIndex: Int): Boolean {
-        if (released || externalMode) return false
-        if (logicalRepeatMode == Player.REPEAT_MODE_ONE) return false
-        if (
-            seekCommand != Player.COMMAND_SEEK_TO_NEXT &&
-                seekCommand != Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
-        ) {
-            return false
-        }
-        if (logicalItems.getOrNull(currentIndex + 1) == null) return false
-        return mediaItemIndex == currentIndex + 1
-    }
+    private fun isNextSeekCommand(seekCommand: Int): Boolean =
+        seekCommand == Player.COMMAND_SEEK_TO_NEXT ||
+            seekCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
 
     private fun performMusicSeek(
         mediaItemIndex: Int,
         positionMs: Long,
     ): ListenableFuture<*> {
-        cancelCrossfade()
         val target =
             if (mediaItemIndex in logicalItems.indices) mediaItemIndex else currentIndex
         if (target == currentIndex && active.currentMediaItem?.mediaId ==
             logicalItems[target].mediaId
         ) {
+            cancelCrossfade()
             if (positionMs == C.TIME_UNSET) active.seekToDefaultPosition()
             else active.seekTo(positionMs)
             pendingDiscontinuity = Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
-            invalidateState()
+            invalidate()
         } else {
             currentIndex = target
             loadCurrent(positionMs, Player.DISCONTINUITY_REASON_SEEK)
@@ -1545,7 +1808,7 @@ class CrossfadePlayer(
         if (released) return Futures.immediateVoidFuture()
         userVolume = volume.coerceIn(0f, 1f)
         applyVolumes()
-        invalidateState()
+        invalidate()
         return Futures.immediateVoidFuture()
     }
 
@@ -1566,11 +1829,11 @@ class CrossfadePlayer(
             machine.reset()
             transitionKind = CrossfadeTransitionKind.CROSSFADE
             if (!externalMode) logicalItems.getOrNull(currentIndex + 1)?.let(::armNormalAdvance)
-            invalidateState()
+            invalidate()
             notifyNextCueChanged(force = true, reason = "repeat_mode")
         }
         applyEngineRepeat()
-        invalidateState()
+        invalidate()
         return Futures.immediateVoidFuture()
     }
 
@@ -1584,7 +1847,7 @@ class CrossfadePlayer(
             return Futures.immediateVoidFuture()
         }
         logicalShuffle = shuffleModeEnabled
-        invalidateState()
+        invalidate()
         return Futures.immediateVoidFuture()
     }
 
@@ -1597,9 +1860,9 @@ class CrossfadePlayer(
             runCatching { cancelCrossfade() }
         }
         userPlaybackParameters = playbackParameters
-        engineA.playbackParameters = playbackParameters
-        engineB.playbackParameters = playbackParameters
-        invalidateState()
+        runCatching { engineA.playbackParameters = playbackParameters }
+        runCatching { engineB.playbackParameters = playbackParameters }
+        invalidate()
         return Futures.immediateVoidFuture()
     }
 
@@ -1609,9 +1872,9 @@ class CrossfadePlayer(
     ): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
         this.audioAttributes = audioAttributes
-        active.setAudioAttributes(audioAttributes, handleAudioFocus)
-        other(active).setAudioAttributes(audioAttributes, false)
-        invalidateState()
+        runCatching { active.setAudioAttributes(audioAttributes, handleAudioFocus) }
+        runCatching { other(active).setAudioAttributes(audioAttributes, false) }
+        invalidate()
         return Futures.immediateVoidFuture()
     }
 
@@ -1619,8 +1882,10 @@ class CrossfadePlayer(
         trackSelectionParameters: TrackSelectionParameters,
     ): ListenableFuture<*> {
         if (released) return Futures.immediateVoidFuture()
-        active.trackSelectionParameters = trackSelectionParameters
-        invalidateState()
+        sessionTrackSelectionParameters = trackSelectionParameters
+        applySessionTrackSelection(engineA)
+        applySessionTrackSelection(engineB)
+        invalidate()
         return Futures.immediateVoidFuture()
     }
 
@@ -1666,6 +1931,13 @@ class CrossfadePlayer(
     }
 
     private fun tickOnce() {
+        if (machine.phase == CrossfadePhase.CROSSFADING || machine.phase == CrossfadePhase.HANDOFF) {
+            val failure = transitionDeckFailureReason()
+            if (failure != null) {
+                abortTransitionToOutgoing(failure)
+                return
+            }
+        }
         val now = nowMs()
         val result = machine.tick(now)
         currentGains = result.gains
@@ -1704,23 +1976,46 @@ class CrossfadePlayer(
         }
     }
 
-    private fun finishHandoff() {
-        if (handoffInProgress) return
+    private fun finishHandoff(): Boolean {
+        if (handoffInProgress) return false
         handoffInProgress = true
         try {
-            finishHandoffInternal()
+            return finishHandoffInternal()
         } finally {
             handoffInProgress = false
         }
     }
 
-    private fun finishHandoffInternal() {
+    private fun finishHandoffInternal(): Boolean {
         handler.removeCallbacks(phaseLockTicker)
         val outgoing = outgoingEngine ?: active
         val incoming = incomingEngine ?: other(active)
         if (incoming.currentMediaItem == null) {
             cancelCrossfade()
-            return
+            return false
+        }
+        if (!logicalPlayWhenReady) {
+            Log.w(
+                TAG,
+                "handoff aborted: playback is not active logicalPlayWhenReady=false " +
+                    "outgoing=${labelOf(outgoing)} incoming=${labelOf(incoming)} " +
+                    "phase=${machine.phase}",
+            )
+            abortTransitionToOutgoing("handoff_playback_paused")
+            return false
+        }
+        val failure = transitionDeckFailureReason()
+        if (failure != null) {
+            Log.w(
+                TAG,
+                "handoff aborted: deck not ready reason=$failure " +
+                    "outgoing=${labelOf(outgoing)} state=${outgoing.playbackState} " +
+                    "item=${outgoing.currentMediaItem?.mediaId} " +
+                    "incoming=${labelOf(incoming)} state=${incoming.playbackState} " +
+                    "item=${incoming.currentMediaItem?.mediaId}",
+            )
+            abortTransitionToOutgoing("handoff_$failure")
+            return false
         }
         val summary = if (activeMixPlan != null) mixDiagnosticsSummary("handoff") else ""
         runCatching {
@@ -1776,13 +2071,15 @@ class CrossfadePlayer(
         machine.completeHandoff()
         normalAdvanceArmed = false
         active = incoming
+        bindActiveAnchor(currentIndex)
         currentTargetGainDb = nextTargetGainDb
         currentTargetPeak = nextTargetPeak
-        nextTargetGainDb = null
-        nextTargetPeak = null
+        clearNextTargetBookkeeping()
         applyEngineRepeat()
         runCatching { setPlayer(incoming) }
             .onFailure { Log.w(TAG, "handoff setPlayer failed", it) }
+        runCatching { applySessionParametersToBoth() }
+            .onFailure { Log.w(TAG, "handoff session parameters failed", it) }
         runCatching { active.playWhenReady = logicalPlayWhenReady }
             .onFailure { Log.w(TAG, "handoff playWhenReady failed", it) }
         applyVolumes()
@@ -1791,9 +2088,10 @@ class CrossfadePlayer(
         transitionKind = CrossfadeTransitionKind.CROSSFADE
         runCatching { publishUiState(CrossfadePhase.IDLE) }
             .onFailure { Log.w(TAG, "handoff ui publish failed", it) }
-        runCatching { invalidateState() }
+        runCatching { invalidate() }
             .onFailure { Log.w(TAG, "handoff state invalidation failed", it) }
         notifyNextCueChanged(force = true, reason = "handoff")
+        return true
     }
 
     /** Publishes the current ramp to the shared in-process UI state at the existing tick. */
@@ -1844,78 +2142,136 @@ class CrossfadePlayer(
     private fun artworkOf(item: MediaItem?): String =
         item?.mediaMetadata?.artworkUri?.toString().orEmpty()
 
+    /** True while a composite transition owns one or both decks. */
+    private fun decksOwnedByTransition(): Boolean =
+        machine.phase == CrossfadePhase.CROSSFADING ||
+            machine.phase == CrossfadePhase.HANDOFF ||
+            activeMixPlan != null ||
+            preparedMixPlan != null ||
+            outgoingEngine != null ||
+            incomingEngine != null ||
+            queueBlendActive ||
+            blendPreparedItem != null
+
     /** Appends next to the active engine only when overlap is impossible. */
     private fun armNormalAdvance(next: MediaItem) {
+        if (released || externalMode) return
+        if (decksOwnedByTransition()) return
         if (normalAdvanceArmed) return
-        if (active.currentMediaItem?.mediaId != logicalItems.getOrNull(currentIndex)?.mediaId) return
         if (active.mediaItemCount == 0) return
-        if (active.mediaItemCount > 1 &&
-            active.currentMediaItemIndex < active.mediaItemCount - 1
-        ) return
+        // The active deck holds previous+current while the inactive deck owns the preloaded
+        // next item, so the active current item is the last physical item. Reject only when
+        // another item already follows the active current occurrence.
+        val physical = active.currentMediaItemIndex
+        if (physical < 0 || physical >= active.mediaItemCount) return
+        if (physical != active.mediaItemCount - 1) return
+        val logicalCurrent = logicalItems.getOrNull(currentIndex) ?: return
+        val activeCurrent = active.currentMediaItem ?: return
+        // Use the active physical index and occurrence anchors, not a bare mediaId match, so
+        // adjacent duplicate ids advance the exact active occurrence.
+        if (activeCurrent.mediaId != logicalCurrent.mediaId) return
+        if (activeLogicalAnchorIndex != currentIndex) return
+        if (activePhysicalAnchorIndex != physical) return
         active.addMediaItem(next)
         normalAdvanceArmed = true
     }
 
     /** Removes the queued next item when a true overlap takes over the transition. */
-    private fun disarmNormalAdvance() {
+    private fun disarmNormalAdvance(engine: ExoPlayer = active) {
         if (!normalAdvanceArmed) return
         normalAdvanceArmed = false
-        val currentAt = active.currentMediaItemIndex
-        if (currentAt < 0 || active.mediaItemCount <= currentAt + 1) return
-        runCatching { active.removeMediaItems(currentAt + 1, active.mediaItemCount) }
+        val currentAt = engine.currentMediaItemIndex
+        if (currentAt < 0 || engine.mediaItemCount <= currentAt + 1) return
+        runCatching { engine.removeMediaItems(currentAt + 1, engine.mediaItemCount) }
     }
 
     private fun loadCurrent(positionMs: Long, discontinuityReason: Int? = null) {
         val item = logicalItems.getOrNull(currentIndex) ?: return
-        cancelCrossfade()
-        disarmNormalAdvance()
-        val target =
-            when {
-                // The very first item must stay on engine A, the engine that owns focus.
-                active.currentMediaItem == null && active.mediaItemCount == 0 -> active
-                active.currentMediaItem?.mediaId == item.mediaId -> active
-                else -> other(active)
-            }
-        val previous = logicalItems.getOrNull(currentIndex - 1)
-        val playlist = listOfNotNull(previous, item)
-        val targetIndex = if (previous == null) 0 else 1
-        val start = if (positionMs == C.TIME_UNSET) 0L else positionMs.coerceAtLeast(0L)
-        if (target.currentMediaItem?.mediaId != item.mediaId) {
-            if (target === active) {
-                clearActiveTarget("load")
-            } else {
-                clearNextTarget("load")
-                // The engine being loaded becomes active with a safe fallback target until
-                // the queue resolves and applies this item's real gain.
-                currentTargetGainDb = null
-                currentTargetPeak = null
-            }
-        }
-        runCatching {
-                target.setMediaItems(playlist, targetIndex, start)
-                target.prepare()
-                target.playWhenReady = logicalPlayWhenReady
-            }
-            .onFailure { Log.e(TAG, "load current failed engine=${labelOf(target)} item=${item.mediaId}", it) }
-        if (target !== active) {
-            val previousEngine = active
-            transferFocus(target)
-            runCatching {
-                    previousEngine.pause()
-                    previousEngine.playWhenReady = false
+        val previousActive = active
+        statePublicationSuppressed++
+        var hadTransition = false
+        try {
+            hadTransition = cancelCrossfadeInternal(publish = false, armAdvance = false)
+            val target =
+                when {
+                    // The very first item must stay on engine A, the engine that owns focus.
+                    previousActive.currentMediaItem == null && previousActive.mediaItemCount == 0 ->
+                        previousActive
+                    previousActive.currentMediaItem?.mediaId == item.mediaId -> previousActive
+                    else -> other(previousActive)
                 }
-                .onFailure { Log.w(TAG, "load previous pause failed", it) }
+            applySessionParameters(target)
+            applySessionParameters(previousActive)
+            val previous = logicalItems.getOrNull(currentIndex - 1)
+            val playlist = listOfNotNull(previous, item)
+            val targetIndex = if (previous == null) 0 else 1
+            val start = if (positionMs == C.TIME_UNSET) 0L else positionMs.coerceAtLeast(0L)
+            if (target === previousActive) {
+                disarmNormalAdvance(previousActive)
+                if (target.currentMediaItem?.mediaId != item.mediaId) {
+                    clearActiveTarget("load")
+                }
+                if (discontinuityReason != null) {
+                    pendingDiscontinuity = discontinuityReason to target.currentPosition
+                }
+            } else {
+                val targetHoldsItem = target.currentMediaItem?.mediaId == item.mediaId
+                if (!targetHoldsItem) {
+                    clearNextTarget("load")
+                    // The engine being loaded becomes active with a safe fallback target until
+                    // the queue resolves and applies this item's real gain.
+                    currentTargetGainDb = null
+                    currentTargetPeak = null
+                } else if (nextTargetItemId == item.mediaId) {
+                    // Promote the preloaded next target to the newly current item without
+                    // wiping the effect already holding it.
+                    currentTargetGainDb = nextTargetGainDb
+                    currentTargetPeak = nextTargetPeak
+                    clearNextTargetBookkeeping()
+                } else {
+                    currentTargetGainDb = null
+                    currentTargetPeak = null
+                }
+                // Acquire focus on the target before it becomes the forwarded player; the
+                // old engine is released after setPlayer() has detached its listener.
+                acquireFocus(target)
+            }
+            runCatching {
+                    target.setMediaItems(playlist, targetIndex, start)
+                    target.prepare()
+                    target.playWhenReady = logicalPlayWhenReady
+                }
+                .onFailure {
+                    Log.e(
+                        TAG,
+                        "load current failed engine=${labelOf(target)} item=${item.mediaId}",
+                        it,
+                    )
+                }
+            active = target
+            bindActiveAnchor(currentIndex)
+            if (target !== previousActive) {
+                if (discontinuityReason != null) {
+                    pendingDiscontinuity = discontinuityReason to target.currentPosition
+                }
+                releaseFocus(previousActive)
+                runCatching {
+                        previousActive.pause()
+                        previousActive.playWhenReady = false
+                    }
+                    .onFailure { Log.w(TAG, "load previous pause failed", it) }
+                setPlayer(target)
+                disarmNormalAdvance(previousActive)
+            }
+            normalAdvanceArmed = false
+            applyEngineRepeat()
+            applyVolumes()
+            preloadNext()
+        } finally {
+            statePublicationSuppressed--
         }
-        active = target
-        normalAdvanceArmed = false
-        if (discontinuityReason != null) {
-            pendingDiscontinuity = discontinuityReason to target.currentPosition
-        }
-        setPlayer(target)
-        applyEngineRepeat()
-        applyVolumes()
-        preloadNext()
-        invalidateState()
+        if (hadTransition) publishUiState(CrossfadePhase.IDLE)
+        invalidate()
         notifyNextCueChanged(force = true, reason = "load")
     }
 
@@ -1929,7 +2285,7 @@ class CrossfadePlayer(
         rebuildActive()
         preloadNext()
         applyVolumes()
-        invalidateState()
+        invalidate()
     }
 
     private fun rebuildActive() {
@@ -1948,10 +2304,12 @@ class CrossfadePlayer(
         if (previous != null) active.addMediaItem(0, previous)
         if (active.currentMediaItem?.mediaId != current.mediaId) {
             loadCurrent(C.TIME_UNSET)
+        } else {
+            bindActiveAnchor(currentIndex)
         }
     }
 
-    private fun preloadNext() {
+    private fun preloadNext(publish: Boolean = true) {
         if (released || externalMode) {
             Log.d(
                 TAG,
@@ -1970,8 +2328,21 @@ class CrossfadePlayer(
             )
             return
         }
+        if (decksOwnedByTransition()) {
+            Log.d(
+                TAG,
+                "preload skip engine=${labelOf(other(active))} reason=transition " +
+                    "phase=${machine.phase} state=${other(active).playbackState} " +
+                    "nextId=${logicalItems.getOrNull(currentIndex + 1)?.mediaId}",
+            )
+            return
+        }
         val next = logicalItems.getOrNull(currentIndex + 1)
         val target = other(active)
+        applySessionParameters(target)
+        if (next?.mediaId != nextCueIssueItemId) {
+            clearNextCueIssue(next?.mediaId)
+        }
         if (next?.mediaId != preloadRetryItemId) {
             handler.removeCallbacks(preloadRetryRunnable)
             preloadRetryPending = false
@@ -1993,6 +2364,7 @@ class CrossfadePlayer(
             if (target !== active) restoreMixPlaybackParameters(target)
         }
         if (next == null) {
+            clearNextCueIssue(null)
             disarmNormalAdvance()
             Log.d(
                 TAG,
@@ -2007,20 +2379,30 @@ class CrossfadePlayer(
             machine.reset()
             transitionKind = CrossfadeTransitionKind.CROSSFADE
             applyVolumes()
-            invalidateState()
-            notifyNextCueChanged(force = true, reason = "preload_none")
+            if (publish) {
+                invalidate()
+                notifyNextCueChanged(force = true, reason = "preload_none")
+            }
             return
         }
         if (!already) {
-            // Route the preloaded engine's old target through the guarded next-clear path so
-            // transition/mix targets are preserved and a fresh preload gets the safe fallback
-            // instead of a raw 0 dB engine. The queue can still overwrite it when resolved.
-            clearNextTarget("preload")
+            val preserveNextTarget =
+                nextTargetItemId == next.mediaId &&
+                    (nextTargetGainDb != null || nextTargetPeak != null)
+            val preservedGainDb = nextTargetGainDb
+            val preservedPeak = nextTargetPeak
+            val preservedReplayGain = nextTargetReplayGain
+            if (!preserveNextTarget) {
+                // Route the preloaded engine's old target through the guarded next-clear path
+                // so transition/mix targets are preserved and a fresh preload gets the safe
+                // fallback instead of a raw 0 dB engine.
+                clearNextTarget("preload")
+            }
             Log.d(
                 TAG,
                 "preload set engine=${labelOf(target)} nextId=${next.mediaId} " +
                     "state=${target.playbackState} currentMediaId=${target.currentMediaItem?.mediaId} " +
-                    "playWhenReady=${target.playWhenReady}",
+                    "playWhenReady=${target.playWhenReady} preserveGain=$preserveNextTarget",
             )
             runCatching {
                     target.setMediaItems(listOf(next), 0, 0)
@@ -2037,7 +2419,25 @@ class CrossfadePlayer(
                     )
                     scheduleInactivePreloadRetry(target, next.mediaId, "prepare_failed")
                 }
-        } else if (target.playbackState == Player.STATE_IDLE) {
+            if (preserveNextTarget) {
+                // Reloading the same logical next item (for example retryNextCue) must keep
+                // the resolved gain applied to its deck.
+                applyNextTarget(
+                    target,
+                    preservedGainDb,
+                    preservedPeak,
+                    preservedReplayGain,
+                )
+                Log.d(
+                    TAG,
+                    "preload preserved next target engine=${labelOf(target)} " +
+                        "nextId=${next.mediaId} gain=$preservedGainDb peak=$preservedPeak",
+                )
+            }
+        } else if (
+            target.playbackState == Player.STATE_IDLE ||
+                target.playbackState == Player.STATE_ENDED
+        ) {
             Log.d(
                 TAG,
                 "preload prepare engine=${labelOf(target)} nextId=${next.mediaId} " +
@@ -2046,6 +2446,7 @@ class CrossfadePlayer(
             )
             runCatching {
                     target.playWhenReady = false
+                    if (target.playbackState == Player.STATE_ENDED) target.seekTo(0)
                     target.prepare()
                 }
                 .onFailure {
@@ -2072,8 +2473,14 @@ class CrossfadePlayer(
         // second engine never becomes ready. A real overlap disarms this again.
         armNormalAdvance(next)
         applyVolumes()
-        invalidateState()
-        notifyNextCueChanged(force = true, reason = "preload")
+        if (isNextCuePrepared()) {
+            clearNextCueIssue(next.mediaId)
+            preloadRetryUsed = false
+        }
+        if (publish) {
+            invalidate()
+            notifyNextCueChanged(force = true, reason = "preload")
+        }
     }
 
     /**
@@ -2084,6 +2491,8 @@ class CrossfadePlayer(
         engine: ExoPlayer,
         itemId: String?,
         reason: String,
+        issue: NextCueIssue = NextCueIssue.ERROR,
+        triggerState: Int = engine.playbackState,
     ) {
         if (released || externalMode) return
         val next = logicalItems.getOrNull(currentIndex + 1) ?: return
@@ -2095,20 +2504,22 @@ class CrossfadePlayer(
             preloadRetryUsed = false
         }
         if (preloadRetryUsed) {
+            markNextCueIssue(NextCueIssue.RETRY_LIMIT, "retry_limit", next.mediaId)
             Log.d(
                 TAG,
                 "preload retry limit reached engine=${labelOf(engine)} nextId=${next.mediaId} " +
-                    "reason=$reason state=${engine.playbackState}",
+                    "reason=$reason state=$triggerState",
             )
             return
         }
+        markNextCueIssue(issue, reason, next.mediaId)
         if (preloadRetryPending) return
         preloadRetryPending = true
         handler.postDelayed(preloadRetryRunnable, PRELOAD_RETRY_DELAY_MS)
         Log.d(
             TAG,
             "preload retry scheduled engine=${labelOf(engine)} nextId=${next.mediaId} " +
-                "reason=$reason delayMs=$PRELOAD_RETRY_DELAY_MS state=${engine.playbackState} " +
+                "reason=$reason delayMs=$PRELOAD_RETRY_DELAY_MS state=$triggerState " +
                 "currentMediaId=${engine.currentMediaItem?.mediaId}",
         )
     }
@@ -2124,16 +2535,31 @@ class CrossfadePlayer(
             target.currentMediaItem?.mediaId == next.mediaId &&
                 target.playbackState == Player.STATE_READY
         if (ready) {
+            clearNextCueIssue(next.mediaId)
+            preloadRetryUsed = false
+            notifyNextCueChanged(force = true, reason = "preload_retry_ready")
             Log.d(TAG, "preload retry skipped nextId=${next.mediaId} reason=already_ready")
             return
         }
         preloadRetryUsed = true
+        val retryAttempt = maxOf(nextCueAttempt + 1, 2)
+        clearNextCueIssue(next.mediaId)
+        nextCueAttempt = retryAttempt
+        notifyNextCueChanged(force = true, reason = "preload_retry_start")
         Log.d(
             TAG,
             "preload retry attempt engine=${labelOf(target)} nextId=${next.mediaId} " +
                 "state=${target.playbackState} currentMediaId=${target.currentMediaItem?.mediaId} " +
                 "playWhenReady=${target.playWhenReady}",
         )
+        if (target.currentMediaItem?.mediaId == next.mediaId && target.mediaItemCount == 1) {
+            runCatching {
+                    target.playWhenReady = false
+                    target.seekTo(0)
+                    target.clearMediaItems()
+                }
+                .onFailure { Log.w(TAG, "preload retry clear failed engine=${labelOf(target)}", it) }
+        }
         preloadNext()
     }
 
@@ -2163,7 +2589,7 @@ class CrossfadePlayer(
                 pendingDiscontinuity =
                     Player.DISCONTINUITY_REASON_SEEK to active.currentPosition
             }
-            invalidateState()
+            invalidate()
             return
         }
         // Already-external transitions must not run cancelCrossfade(), because it would arm the
@@ -2182,11 +2608,15 @@ class CrossfadePlayer(
         transitionKind = CrossfadeTransitionKind.CROSSFADE
         clearMetadata(invalidate = false)
         neutralizeEngineGain(active, bypass = true)
+        val inactive = other(active)
+        runCatching { effectsOf(inactive).setNormalizationBypass(true) }
+            .onFailure { Log.w(TAG, "external inactive bypass failed", it) }
+        applySessionParameters(active)
+        applySessionParameters(inactive)
         currentTargetGainDb = null
         currentTargetPeak = null
-        nextTargetGainDb = null
-        nextTargetPeak = null
-        val inactive = other(active)
+        clearNextTargetBookkeeping()
+        clearNextCueIssue(null)
         handler.removeCallbacks(preloadRetryRunnable)
         preloadRetryPending = false
         preloadRetryItemId = null
@@ -2211,7 +2641,7 @@ class CrossfadePlayer(
             "external mode uri=${item.localConfiguration?.uri} " +
                 "mime=${item.localConfiguration?.mimeType} playWhenReady=$logicalPlayWhenReady",
         )
-        invalidateState()
+        invalidate()
         notifyNextCueChanged(force = true, reason = "external_enter")
     }
 
@@ -2224,6 +2654,7 @@ class CrossfadePlayer(
             handler.removeCallbacks(preloadRetryRunnable)
             preloadRetryPending = false
             preloadRetryItemId = null
+            clearNextCueIssue(null)
             normalAdvanceArmed = false
             currentGains = CrossfadeGains.IDLE
             lastTickLogProgress = -1
@@ -2231,10 +2662,10 @@ class CrossfadePlayer(
             clearMetadata(invalidate = false)
             neutralizeEngineGain(active, bypass = false)
             effectsOf(other(active)).setNormalizationBypass(false)
+            applySessionParametersToBoth()
             currentTargetGainDb = null
             currentTargetPeak = null
-            nextTargetGainDb = null
-            nextTargetPeak = null
+            clearNextTargetBookkeeping()
             runCatching {
                     active.pause()
                     active.playWhenReady = false
@@ -2248,25 +2679,55 @@ class CrossfadePlayer(
         } finally {
             exitingExternal = false
         }
-        invalidateState()
+        invalidate()
         notifyNextCueChanged(force = true, reason = "external_exit")
     }
 
     private fun enginePlayWhenReadyListener(engine: ExoPlayer): Player.Listener =
         object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (released || exitingExternal || !externalMode || engine !== active) return
-                if (
-                    reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS &&
-                        reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY &&
-                        reason !=
+                if (released || exitingExternal) return
+                val interruption =
+                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
+                        reason ==
                             Player.PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED_TOO_LONG
+                if (!interruption) return
+                if (externalMode) {
+                    if (engine !== active) return
+                    if (logicalPlayWhenReady != playWhenReady) {
+                        logicalPlayWhenReady = playWhenReady
+                        invalidate()
+                    }
+                    return
+                }
+                if (!playWhenReady) {
+                    onSystemPlaybackInterruption(engine, "reason_$reason", pauseLogical = true)
+                }
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(
+                playbackSuppressionReason: Int,
+            ) {
+                if (released || exitingExternal || externalMode) return
+                if (
+                    playbackSuppressionReason !=
+                        Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
                 ) {
                     return
                 }
-                if (logicalPlayWhenReady != playWhenReady) {
-                    logicalPlayWhenReady = playWhenReady
-                    invalidateState()
+                val related =
+                    engine === active ||
+                        engine === outgoingEngine ||
+                        engine === incomingEngine
+                if (!related) return
+                val phase = machine.phase
+                if (phase == CrossfadePhase.CROSSFADING || phase == CrossfadePhase.HANDOFF) {
+                    onSystemPlaybackInterruption(
+                        engine,
+                        "transient_focus_suppressed",
+                        pauseLogical = false,
+                    )
                 }
             }
 
@@ -2294,15 +2755,233 @@ class CrossfadePlayer(
             }
         }
 
+    /**
+     * Focus loss or becoming-noisy must be symmetric across both decks. A system interruption
+     * while an overlap is active aborts back to the outgoing deck at full gain instead of
+     * letting only the outgoing deck pause while the incoming deck continues or hands off.
+     */
+    private fun onSystemPlaybackInterruption(
+        engine: ExoPlayer,
+        reasonLabel: String,
+        pauseLogical: Boolean,
+    ) {
+        if (released || exitingExternal) return
+        if (externalMode) {
+            if (engine === active && logicalPlayWhenReady) {
+                logicalPlayWhenReady = false
+                invalidate()
+            }
+            return
+        }
+        val related =
+            engine === active ||
+                engine === outgoingEngine ||
+                engine === incomingEngine ||
+                machine.phase == CrossfadePhase.CROSSFADING ||
+                machine.phase == CrossfadePhase.HANDOFF
+        if (!related) return
+        Log.w(
+            TAG,
+            "system playback interruption reason=$reasonLabel engine=${labelOf(engine)} " +
+                "phase=${machine.phase} logicalPlayWhenReady=$logicalPlayWhenReady " +
+                "pauseLogical=$pauseLogical active=${labelOf(active)} " +
+                "outgoing=${outgoingEngine?.let(::labelOf)} " +
+                "incoming=${incomingEngine?.let(::labelOf)}",
+        )
+        if (pauseLogical) logicalPlayWhenReady = false
+        val phase = machine.phase
+        if (phase == CrossfadePhase.CROSSFADING || phase == CrossfadePhase.HANDOFF) {
+            if (!abortTransitionToOutgoing("interruption_$reasonLabel")) {
+                runCatching {
+                        active.pause()
+                        other(active).pause()
+                        if (pauseLogical) {
+                            active.playWhenReady = false
+                            other(active).playWhenReady = false
+                        }
+                    }
+                    .onFailure { Log.w(TAG, "interruption fallback pause failed", it) }
+                applyVolumes()
+                invalidate()
+            }
+            return
+        }
+        if (
+            preparedMixPlan != null ||
+                activeMixPlan != null ||
+                queueBlendActive ||
+                blendPreparedItem != null
+        ) {
+            runCatching { cancelCrossfade() }
+                .onFailure { Log.w(TAG, "interruption cancel failed", it) }
+        }
+        if (pauseLogical) {
+            runCatching {
+                    active.pause()
+                    other(active).pause()
+                    active.playWhenReady = false
+                    other(active).playWhenReady = false
+                }
+                .onFailure { Log.w(TAG, "interruption pause both failed", it) }
+            applyVolumes()
+            invalidate()
+        }
+    }
+
+    private fun handleTransitionDeckInstability(
+        engine: ExoPlayer,
+        kind: String,
+        detail: String,
+    ): Boolean {
+        if (released || externalMode) return false
+        val phase = machine.phase
+        if (phase != CrossfadePhase.CROSSFADING && phase != CrossfadePhase.HANDOFF) return false
+        val outgoing = outgoingEngine ?: active
+        val incoming = incomingEngine ?: other(active)
+        val isOutgoing = engine === outgoing
+        val isIncoming = engine === incoming
+        if (!isOutgoing && !isIncoming) return false
+        val unstable =
+            when (kind) {
+                "error" -> true
+                "playback" -> {
+                    val state = engine.playbackState
+                    if (isIncoming) {
+                        state != Player.STATE_READY
+                    } else {
+                        state == Player.STATE_BUFFERING || state == Player.STATE_IDLE
+                    }
+                }
+                else -> false
+            }
+        if (!unstable) return false
+        val reason =
+            "deck_${if (isIncoming) "incoming" else "outgoing"}_${labelOf(engine)}_" +
+                "${kind}_$detail"
+        Log.w(
+            TAG,
+            "transition deck became unstable reason=$reason phase=$phase " +
+                "outgoing=${labelOf(outgoing)}/${outgoing.playbackState}/" +
+                "${outgoing.currentMediaItem?.mediaId} " +
+                "incoming=${labelOf(incoming)}/${incoming.playbackState}/" +
+                "${incoming.currentMediaItem?.mediaId}",
+        )
+        abortTransitionToOutgoing(reason)
+        return true
+    }
+
+    private fun transitionDeckFailureReason(): String? {
+        val outgoing = outgoingEngine ?: active
+        val incoming = incomingEngine ?: other(active)
+        if (outgoing === incoming) return "same_deck"
+        val outgoingState = outgoing.playbackState
+        if (outgoingState == Player.STATE_BUFFERING || outgoingState == Player.STATE_IDLE) {
+            return "outgoing_state_$outgoingState"
+        }
+        val incomingState = incoming.playbackState
+        if (incomingState != Player.STATE_READY) return "incoming_state_$incomingState"
+        val expectedIncoming = transitionIncomingItem()?.mediaId
+        val incomingId = incoming.currentMediaItem?.mediaId
+        if (expectedIncoming != null && incomingId != expectedIncoming) {
+            return "incoming_item_$incomingId"
+        }
+        if (outgoing.currentMediaItem == null) return "outgoing_item_none"
+        return null
+    }
+
+    /**
+     * Deterministic failure policy for an active overlap: abort the fade, reset the machine and
+     * envelopes, restore the outgoing deck to full gain/playing state, pause and rewind the
+     * incoming deck, restore mix playback parameters and publish IDLE/cue. Returns true when an
+     * active transition was aborted.
+     */
+    private fun abortTransitionToOutgoing(reason: String): Boolean {
+        if (released || externalMode || transitionAborting || handoffCommitted) return false
+        val phase = machine.phase
+        if (phase != CrossfadePhase.CROSSFADING && phase != CrossfadePhase.HANDOFF) return false
+        val outgoing = outgoingEngine ?: active
+        val incoming = incomingEngine ?: other(active)
+        if (outgoing === incoming) return false
+        transitionAborting = true
+        try {
+            Log.w(
+                TAG,
+                "abort overlap reason=$reason phase=$phase active=${labelOf(active)} " +
+                    "outgoing=${labelOf(outgoing)} incoming=${labelOf(incoming)} " +
+                    "outgoingState=${outgoing.playbackState} " +
+                    "outgoingItem=${outgoing.currentMediaItem?.mediaId} " +
+                    "incomingState=${incoming.playbackState} " +
+                    "incomingItem=${incoming.currentMediaItem?.mediaId} " +
+                    "current=${logicalItems.getOrNull(currentIndex)?.mediaId} " +
+                    "next=${transitionIncomingItem()?.mediaId} " +
+                    "logicalPlayWhenReady=$logicalPlayWhenReady " +
+                    "${engineVolumes()} ${engineSessions()}",
+            )
+            cancelCrossfadeInternal(publish = true, armAdvance = true)
+            machine.reset()
+            runCatching {
+                    if (incoming !== active) {
+                        incoming.playWhenReady = false
+                        incoming.pause()
+                        incoming.seekTo(0)
+                    }
+                }
+                .onFailure { Log.w(TAG, "abort incoming reset failed", it) }
+            if (logicalPlayWhenReady) {
+                runCatching {
+                        if (!active.playWhenReady) active.playWhenReady = true
+                    }
+                    .onFailure { Log.w(TAG, "abort restore outgoing play failed", it) }
+            } else {
+                runCatching {
+                        active.playWhenReady = false
+                        active.pause()
+                    }
+                    .onFailure { Log.w(TAG, "abort pause outgoing failed", it) }
+            }
+            applyVolumes()
+            invalidate()
+            return true
+        } catch (t: Exception) {
+            Log.e(TAG, "abort overlap failed reason=$reason", t)
+            return false
+        } finally {
+            transitionAborting = false
+        }
+    }
+
+    private fun applySessionTrackSelection(engine: ExoPlayer) {
+        runCatching { engine.trackSelectionParameters = sessionTrackSelectionParameters }
+            .onFailure {
+                Log.w(TAG, "session track selection failed engine=${labelOf(engine)}", it)
+            }
+    }
+
+    private fun applySessionParameters(engine: ExoPlayer) {
+        runCatching { engine.playbackParameters = userPlaybackParameters }
+            .onFailure {
+                Log.w(TAG, "session playback parameters failed engine=${labelOf(engine)}", it)
+            }
+        applySessionTrackSelection(engine)
+    }
+
+    private fun applySessionParametersToBoth() {
+        applySessionParameters(engineA)
+        applySessionParameters(engineB)
+    }
+
     private fun clearEverything() {
         cancelCrossfade()
         handler.removeCallbacks(preloadRetryRunnable)
         preloadRetryPending = false
         preloadRetryItemId = null
         preloadRetryUsed = false
+        clearNextCueIssue(null)
         machine.reset()
         logicalItems = emptyList()
         currentIndex = 0
+        activeLogicalAnchorIndex = 0
+        activePhysicalAnchorIndex = 0
         normalAdvanceArmed = false
         runCatching {
                 engineA.clearMediaItems()
@@ -2317,7 +2996,7 @@ class CrossfadePlayer(
         externalMode = false
         effectsA.setNormalizationBypass(false)
         effectsB.setNormalizationBypass(false)
-        invalidateState()
+        invalidate()
         notifyNextCueChanged(force = true, reason = "clear")
     }
 
@@ -2377,7 +3056,7 @@ class CrossfadePlayer(
             "start metadata mode=$mode outgoing=${outgoing.mediaId} " +
                 "incoming=${incoming.mediaId} fadeMs=$fadeMs",
         )
-        invalidateState()
+        invalidate()
     }
 
     private fun clearMetadata(invalidate: Boolean) {
@@ -2385,7 +3064,7 @@ class CrossfadePlayer(
         metadataMode = CrossfadeMetadataMode.NONE
         metadataLabel = ""
         metadataArtwork = null
-        if (invalidate) invalidateState()
+        if (invalidate) invalidate()
     }
 
     private fun uid(item: MediaItem, index: Int): String = "${item.mediaId}:$index"
@@ -2705,7 +3384,7 @@ class CrossfadePlayer(
         clearPreparedMixState(rewindIncoming = true)
         machine.reset()
         if (!externalMode) logicalItems.getOrNull(currentIndex + 1)?.let(::armNormalAdvance)
-        invalidateState()
+        invalidate()
     }
 
     private fun applyVolumes() {
@@ -2731,20 +3410,73 @@ class CrossfadePlayer(
     }
 
     /**
-     * Keeps the logical timeline in sync when the engine auto-advances. This also repairs a
-     * missed [armNormalAdvance] (for example an engine-driven transition that was not armed),
-     * so the logical index still follows the engine instead of drifting behind it.
+     * After an engine-driven advance, keeps the active deck bounded around the new
+     * current + next occurrence (rather than leaving the consumed previous item at the end),
+     * so adjacent duplicate occurrences and single-track repeat-all can keep advancing.
      */
-    private fun syncNormalAdvanceIndex() {
-        val playing = active.currentMediaItem?.mediaId ?: return
-        if (machine.phase == CrossfadePhase.CROSSFADING || machine.phase == CrossfadePhase.HANDOFF) return
-        val index = logicalItems.indexOfFirst { it.mediaId == playing }
-        if (index > currentIndex) {
-            currentIndex = index
+    private fun rebaseActiveForNext(): Boolean {
+        val next = logicalItems.getOrNull(currentIndex + 1) ?: return false
+        val current = active.currentMediaItem ?: return false
+        val physical = active.currentMediaItemIndex
+        if (physical < 0) return false
+        statePublicationSuppressed++
+        try {
             normalAdvanceArmed = false
-            pendingDiscontinuity =
-                Player.DISCONTINUITY_REASON_AUTO_TRANSITION to active.currentPosition
+            if (physical > 0) active.removeMediaItems(0, physical)
+            if (active.mediaItemCount > 1) active.removeMediaItems(1, active.mediaItemCount)
+            if (active.currentMediaItem?.mediaId != current.mediaId) return false
+            active.addMediaItem(next)
+            normalAdvanceArmed = true
+            bindActiveAnchor(currentIndex)
+            return true
+        } finally {
+            statePublicationSuppressed--
         }
+    }
+
+    private fun bindActiveAnchor(logicalIndex: Int = currentIndex, physicalIndex: Int = active.currentMediaItemIndex) {
+        activeLogicalAnchorIndex = logicalIndex.coerceAtLeast(0)
+        activePhysicalAnchorIndex = if (physicalIndex >= 0) physicalIndex else 0
+    }
+
+    /**
+     * Keeps the logical timeline in sync when the engine auto-advances. The active deck's
+     * physical index delta is mapped onto its anchored logical occurrence, so adjacent duplicate
+     * media ids and single-track repeat-all advance by occurrence instead of resolving the first
+     * matching media id. This also repairs a missed [armNormalAdvance].
+     */
+    private fun syncNormalAdvanceIndex(): Boolean {
+        if (logicalItems.isEmpty()) return false
+        if (machine.phase == CrossfadePhase.CROSSFADING || machine.phase == CrossfadePhase.HANDOFF) {
+            return false
+        }
+        val engineIndex = active.currentMediaItemIndex
+        if (engineIndex < 0) return false
+        val playing = active.currentMediaItem ?: return false
+        val delta = engineIndex - activePhysicalAnchorIndex
+        if (delta == 0) return false
+        val expected = activeLogicalAnchorIndex + delta
+        val index =
+            when {
+                expected in logicalItems.indices &&
+                    logicalItems[expected].mediaId == playing.mediaId -> expected
+                delta > 0 ->
+                    (currentIndex + 1 until logicalItems.size).firstOrNull {
+                        logicalItems[it].mediaId == playing.mediaId
+                    } ?: return false
+                else ->
+                    (currentIndex - 1 downTo 0).firstOrNull {
+                        logicalItems[it].mediaId == playing.mediaId
+                    } ?: return false
+            }
+        if (index <= currentIndex) return false
+        currentIndex = index
+        activeLogicalAnchorIndex = index
+        activePhysicalAnchorIndex = engineIndex
+        normalAdvanceArmed = false
+        pendingDiscontinuity =
+            Player.DISCONTINUITY_REASON_AUTO_TRANSITION to active.currentPosition
+        return true
     }
 
     /** Audio focus and becoming-noisy belong to the audible engine only, including after handoff. */
@@ -2770,6 +3502,33 @@ class CrossfadePlayer(
     private fun effectsOf(engine: ExoPlayer): AudioEffects =
         if (engine === engineA) effectsA else effectsB
 
+    private fun applyNextTarget(
+        engine: ExoPlayer,
+        gainDb: Float?,
+        peak: Float?,
+        replayGain: Boolean,
+    ) {
+        if (replayGain) effectsOf(engine).setTrackReplayGain(gainDb, peak)
+        else effectsOf(engine).setTrackGain(gainDb)
+        applyVolumes()
+    }
+
+    private fun acquireFocus(engine: ExoPlayer) {
+        runCatching {
+            engine.setAudioAttributes(audioAttributes, true)
+            engine.setHandleAudioBecomingNoisy(true)
+        }
+            .onFailure { Log.w(TAG, "focus acquire failed ${labelOf(engine)}", it) }
+    }
+
+    private fun releaseFocus(engine: ExoPlayer) {
+        runCatching {
+            engine.setAudioAttributes(audioAttributes, false)
+            engine.setHandleAudioBecomingNoisy(false)
+        }
+            .onFailure { Log.w(TAG, "focus release failed ${labelOf(engine)}", it) }
+    }
+
     /**
      * Clears the inactive/preloaded engine's target to the conservative fallback through the
      * same transition guard as next-target updates. During a crossfade/handoff/prepared mix the
@@ -2779,16 +3538,18 @@ class CrossfadePlayer(
     private fun clearNextTarget(reason: String): Boolean {
         if (released || externalMode) return false
         val engine = other(active)
-        if (transitionInProgress() && nextTargetGainDb != null) {
+        if (
+            activeOverlapOrHandoffInProgress() &&
+                (nextTargetGainDb != null || nextTargetPeak != null)
+        ) {
             Log.d(
                 TAG,
-                "$reason next clear ignored during transition engine=${labelOf(engine)} " +
+                "$reason next clear ignored during active overlap/handoff engine=${labelOf(engine)} " +
                     "preserved=$nextTargetGainDb",
             )
             return false
         }
-        nextTargetGainDb = null
-        nextTargetPeak = null
+        clearNextTargetBookkeeping()
         effectsOf(engine).setTrackGain(null)
         Log.d(TAG, "$reason next target cleared to fallback engine=${labelOf(engine)}")
         applyVolumes()
@@ -2797,10 +3558,10 @@ class CrossfadePlayer(
 
     private fun clearActiveTarget(reason: String): Boolean {
         if (released || externalMode) return false
-        if (transitionInProgress() && currentTargetGainDb != null) {
+        if (activeOverlapOrHandoffInProgress() && currentTargetGainDb != null) {
             Log.d(
                 TAG,
-                "$reason current clear ignored during transition engine=${labelOf(active)} " +
+                "$reason current clear ignored during active overlap/handoff engine=${labelOf(active)} " +
                     "preserved=$currentTargetGainDb",
             )
             return false
@@ -2826,10 +3587,20 @@ class CrossfadePlayer(
             currentTargetGainDb = null
             currentTargetPeak = null
         } else {
-            nextTargetGainDb = null
-            nextTargetPeak = null
+            clearNextTargetBookkeeping()
         }
         Log.d(TAG, "engine=${labelOf(engine)} gain neutralized bypass=$bypass")
+    }
+
+    private fun clearNextTargetBookkeeping() {
+        nextTargetGainDb = null
+        nextTargetPeak = null
+        nextTargetItemId = null
+        nextTargetReplayGain = false
+    }
+
+    private fun invalidate() {
+        if (statePublicationSuppressed == 0) invalidateState()
     }
 
     private fun other(engine: ExoPlayer): ExoPlayer = if (engine === engineA) engineB else engineA
@@ -2853,9 +3624,6 @@ class CrossfadePlayer(
     private companion object {
         private const val TAG = "MLibCrossfade"
         private const val MIX_SEEK_TOLERANCE_MS = 20L
-        private const val MIX_INCOMING_POSITION_TOLERANCE_MS = 40L
-        private const val MIX_OUTGOING_POSITION_TOLERANCE_MS = 90L
-        private const val MIX_START_TOLERANCE_MS = 40L
         private const val MIX_PHASE_LOCK_INTERVAL_MS = 20L
         private const val MIX_PHASE_LOCK_LOG_INTERVAL_MS = 500L
         private const val MIX_PHASE_LOCK_INITIAL_COMPENSATION_MS = 10L

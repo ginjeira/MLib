@@ -43,8 +43,15 @@ class Wave3UiStringsTest {
                     "Preparing the next mix. Tap again to skip now",
                 "mix_finish_description" to
                     "Finish the current mix and move to the next track now",
+                "mix_failed" to "Mix failed",
+                "mix_failed_description" to
+                    "The last mix did not start. Tap to try again",
                 "cue_ready" to "Next ready (Cue ✓)",
                 "cue_preparing" to "Preparing next...",
+                "cue_failed" to "Next cue failed — retry",
+                "cue_stalled" to "Next cue stalled — retry",
+                "cue_retry" to "Retry",
+                "cue_unavailable" to "Next unavailable",
                 "cue_deck_label" to "Next (Deck B)",
                 "cue_accessibility" to "Next on Deck B: %1\$s. %2\$s",
                 "cue_action_accessibility" to
@@ -61,8 +68,15 @@ class Wave3UiStringsTest {
                     "A preparar a próxima mistura. Toque novamente para saltar agora",
                 "mix_finish_description" to
                     "Terminar a mistura atual e avançar agora para a faixa seguinte",
+                "mix_failed" to "Mistura falhou",
+                "mix_failed_description" to
+                    "A última mistura não iniciou. Toque para tentar novamente",
                 "cue_ready" to "Próxima pronta (Cue ✓)",
                 "cue_preparing" to "A preparar próxima...",
+                "cue_failed" to "Cue da próxima falhou — tentar novamente",
+                "cue_stalled" to "Cue da próxima bloqueado — tentar novamente",
+                "cue_retry" to "Tentar novamente",
+                "cue_unavailable" to "Próxima indisponível",
                 "cue_deck_label" to "Próxima (Deck B)",
                 "cue_accessibility" to "Próxima no Deck B: %1\$s. %2\$s",
                 "cue_action_accessibility" to

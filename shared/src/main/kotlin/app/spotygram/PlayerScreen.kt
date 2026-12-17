@@ -49,7 +49,7 @@ fun PlayerScreen(
     onCrossfadeSettings: (() -> Unit)? = null,
     cueState: PlaybackCueState = PlaybackCueState(),
     canMixNext: Boolean = false,
-    mixPending: Boolean = false,
+    playbackInteraction: PlaybackInteractionState = PlaybackInteractionState.Idle,
     onMixNext: () -> Unit = {},
     moodContinuation: MoodContinuationState = MoodContinuationState(),
     onConfirmMoodContinuation: () -> Unit = {},
@@ -61,7 +61,10 @@ fun PlayerScreen(
     var menuCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var shareCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val mixActive = crossfade.visible && crossfade.kind == CrossfadeTransitionKind.MIX
-    val mixActionEnabled = canMixNext || mixActive || mixPending
+    val mixPending = playbackInteraction.isPending
+    val mixFailed = playbackInteraction.isFailed
+    val mixActionEnabled = canMixNext || mixActive || mixPending || mixFailed
+    val mixButton = mixButtonUiState(canMixNext, mixActive, playbackInteraction)
     val controls: @Composable () -> Unit = {
         PlayerDetails(track, onLike)
         if (moodContinuation.promptVisible) {
@@ -94,6 +97,7 @@ fun PlayerScreen(
                 enabled = mixActionEnabled,
                 mixActive = mixActive,
                 mixPending = mixPending,
+                mixFailed = mixFailed,
             )
         }
         PlayerTransport(
@@ -105,9 +109,7 @@ fun PlayerScreen(
             onSpeed,
             onOrder,
             onRepeat,
-            mixActionEnabled = mixActionEnabled,
-            mixActive = mixActive,
-            mixPending = mixPending,
+            mixButton = mixButton,
             onMixNext = onMixNext,
         )
     }
@@ -276,9 +278,7 @@ private fun PlayerTransport(
     onSpeed: (IntRect) -> Unit,
     onOrder: (PlaybackOrder) -> Unit,
     onRepeat: (Int) -> Unit,
-    mixActionEnabled: Boolean,
-    mixActive: Boolean,
-    mixPending: Boolean,
+    mixButton: MixButtonUiState,
     onMixNext: () -> Unit,
 ) {
     var speedCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -350,34 +350,20 @@ private fun PlayerTransport(
                 )
             }
         }
-        if (mixActionEnabled) {
-            val pending = mixPending && !mixActive
-            val mixLabel =
-                tr(
-                    when {
-                        mixActive -> R.string.mix_finish
-                        pending -> R.string.mix_preparing
-                        else -> R.string.mix_next_now
-                    }
-                )
-            val mixDescription =
-                tr(
-                    when {
-                        mixActive -> R.string.mix_finish_description
-                        pending -> R.string.mix_preparing_description
-                        else -> R.string.mix_next_now_description
-                    }
-                )
+        if (mixButton.visual != MixButtonVisual.HIDDEN) {
+            val mixLabel = tr(mixButton.labelRes)
+            val mixDescription = tr(mixButton.descriptionRes)
             Spacer(Modifier.height(8.dp))
             GlassButton(
                 onClick = onMixNext,
+                enabled = mixButton.enabled,
                 modifier =
                     Modifier.fillMaxWidth().semantics {
                         contentDescription = mixDescription
                     },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             ) {
-                if (pending)
+                if (mixButton.showSpinner)
                     CircularProgressIndicator(
                         Modifier.size(20.dp),
                         color = MaterialTheme.colorScheme.onSurface,
@@ -385,7 +371,11 @@ private fun PlayerTransport(
                     )
                 else
                     Icon(
-                        if (mixActive) Icons.Rounded.SkipNext else Icons.Rounded.SwapVert,
+                        when (mixButton.visual) {
+                            MixButtonVisual.FINISH -> Icons.Rounded.SkipNext
+                            MixButtonVisual.FAILED -> Icons.Rounded.Refresh
+                            else -> Icons.Rounded.SwapVert
+                        },
                         null,
                         Modifier.size(20.dp),
                     )
@@ -549,6 +539,7 @@ fun QueueSheet(
     val revision by app.queueRevision.collectAsStateWithLifecycle()
     val crossfade by app.crossfadeState.collectAsStateWithLifecycle()
     val cue by app.cueState.collectAsStateWithLifecycle()
+    val playbackInteraction by app.playbackInteraction.collectAsStateWithLifecycle()
     val queue =
         remember(revision) {
             app.playback?.snapshot() ?: QueueSnapshot(emptyList(), emptyList(), -1)
@@ -580,9 +571,10 @@ fun QueueSheet(
             }
         if (!external) {
             val mixActive = crossfade.visible && crossfade.kind == CrossfadeTransitionKind.MIX
-            val mixPending = app.playback?.isMixInteractionPending() == true
+            val mixPending = playbackInteraction.isPending
+            val mixFailed = playbackInteraction.isFailed
             val mixActionEnabled =
-                mixActive || app.playback?.canMixNow() == true || mixPending
+                mixActive || app.playback?.canMixNow() == true || mixPending || mixFailed
             NextCueCard(
                 cue,
                 Modifier.padding(bottom = 8.dp),
@@ -590,6 +582,7 @@ fun QueueSheet(
                 enabled = mixActionEnabled,
                 mixActive = mixActive,
                 mixPending = mixPending,
+                mixFailed = mixFailed,
             )
             if (moodContinuation.promptVisible) {
                 MoodPromptCard(

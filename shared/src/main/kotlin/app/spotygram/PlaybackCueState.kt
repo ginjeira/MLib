@@ -7,7 +7,29 @@ enum class CueStatus {
     UNAVAILABLE,
     PREPARING,
     READY,
+    FAILED,
+    STALLED,
 }
+
+/** Engine-reported reason the inactive next-cue preload is not usable. */
+enum class NextCueIssue {
+    ERROR,
+    ENDED,
+    RETRY_LIMIT,
+}
+
+/**
+ * Shared, read-only diagnostics for the next logical track's cue preload. Engines report
+ * inactive preload errors, ENDED decks and retry exhaustion through this seam; the queue turns
+ * them into [CueStatus.FAILED] (or [CueStatus.STALLED] on timeout) without exposing internal
+ * engine details to the UI.
+ */
+data class NextCueDiagnostics(
+    val issue: NextCueIssue? = null,
+    val reason: String? = null,
+    val retryable: Boolean = true,
+    val attempt: Int = 0,
+)
 
 private const val MAX_CUE_ARTWORK_URL_CHARS = 4_096
 
@@ -46,9 +68,15 @@ data class PlaybackCueState(
     val album: String? = null,
     val artwork: String? = null,
     val trueMixPlanAvailable: Boolean = false,
+    val reason: String? = null,
+    val retryable: Boolean = false,
+    val attempt: Int = 0,
 ) {
     val isReady: Boolean get() = status == CueStatus.READY
     val isAvailable: Boolean get() = status != CueStatus.UNAVAILABLE
+    val isFailed: Boolean get() = status == CueStatus.FAILED
+    val isStalled: Boolean get() = status == CueStatus.STALLED
+    val needsRetry: Boolean get() = status == CueStatus.FAILED || status == CueStatus.STALLED
 
     companion object {
         /**
@@ -66,10 +94,19 @@ data class PlaybackCueState(
             artist: String? = null,
             album: String? = null,
             artwork: String? = null,
+            nextCueDiagnostics: NextCueDiagnostics = NextCueDiagnostics(),
+            stalled: Boolean = false,
+            stalledReason: String = "timeout",
         ): PlaybackCueState {
             if (!isCueEligible(eligibility)) return PlaybackCueState()
+            val issue = nextCueDiagnostics.issue
             val status =
-                if (nextPrepared && gainReady) CueStatus.READY else CueStatus.PREPARING
+                when {
+                    nextPrepared && gainReady -> CueStatus.READY
+                    stalled -> CueStatus.STALLED
+                    issue != null -> CueStatus.FAILED
+                    else -> CueStatus.PREPARING
+                }
             return PlaybackCueState(
                 status = status,
                 nextTrackId = nextTrackId,
@@ -78,6 +115,20 @@ data class PlaybackCueState(
                 album = album,
                 artwork = sanitizeCueArtwork(artwork),
                 trueMixPlanAvailable = trueMixPlanAvailable,
+                reason =
+                    when (status) {
+                        CueStatus.STALLED -> stalledReason
+                        CueStatus.FAILED ->
+                            nextCueDiagnostics.reason ?: issue?.name?.lowercase() ?: "failed"
+                        else -> null
+                    },
+                retryable =
+                    if (status == CueStatus.FAILED || status == CueStatus.STALLED) {
+                        nextCueDiagnostics.retryable
+                    } else {
+                        false
+                    },
+                attempt = nextCueDiagnostics.attempt,
             )
         }
 
@@ -97,6 +148,9 @@ data class PlaybackCueState(
             artist: String? = null,
             album: String? = null,
             artwork: String? = null,
+            nextCueDiagnostics: NextCueDiagnostics = NextCueDiagnostics(),
+            stalled: Boolean = false,
+            stalledReason: String = "timeout",
         ): PlaybackCueState =
             derive(
                 eligibility =
@@ -118,6 +172,9 @@ data class PlaybackCueState(
                 artist = artist,
                 album = album,
                 artwork = artwork,
+                nextCueDiagnostics = nextCueDiagnostics,
+                stalled = stalled,
+                stalledReason = stalledReason,
             )
     }
 }

@@ -392,6 +392,14 @@ class PlaybackQueueHandoffGainTest {
                 player.trackGainCalls.isEmpty(),
             )
             assertEquals(newTarget, player.nextTrackGainCalls.last()!!, eps)
+            val clearIndex = player.nextTrackGainCalls.indexOf(null)
+            val resolvedIndex =
+                player.nextTrackGainCalls.indexOfFirst { it != null && abs(it - newTarget) <= eps }
+            assertTrue(
+                "prepared true mix must clear the stale next target before the new resolution: " +
+                    player.nextTrackGainCalls,
+                clearIndex >= 0 && clearIndex < resolvedIndex,
+            )
             assertTrue(platform.logs.any { it.contains("next gain preload start id=b") })
             assertTrue(platform.logs.any { it.contains("next gain ready id=b") })
             assertTrue(
@@ -495,9 +503,21 @@ private class HandoffGainPlayer : Player, ImmediateGainPlayer {
         nextTrackGainCalls.add(gainDb)
     }
 
+    @Volatile private var preparedMixPlan: MixTransitionPlan? = null
+
     override fun prepareTrueMix(plan: MixTransitionPlan): Boolean {
         prepareTrueMixCalls.incrementAndGet()
+        preparedMixPlan = plan
         return true
+    }
+
+    override fun hasPreparedMix(plan: MixTransitionPlan?): Boolean {
+        val prepared = preparedMixPlan ?: return false
+        return plan == null || prepared == plan
+    }
+
+    override fun cancelCrossfade() {
+        preparedMixPlan = null
     }
 
     override fun setMediaItems(items: List<MediaItem>, index: Int, position: Long) {

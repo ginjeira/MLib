@@ -733,9 +733,15 @@
     <string name="mix_next_now_description">Misturar agora a faixa seguinte na faixa atual</string>
     <string name="mix_preparing_description">A preparar a próxima mistura. Toque novamente para saltar agora</string>
     <string name="mix_finish_description">Terminar a mistura atual e avançar agora para a faixa seguinte</string>
+    <string name="mix_failed">Mistura falhou</string>
+    <string name="mix_failed_description">A última mistura não iniciou. Toque para tentar novamente</string>
     <string name="cue_deck_label">Próxima (Deck B)</string>
     <string name="cue_ready">Próxima pronta (Cue ✓)</string>
     <string name="cue_preparing">A preparar próxima...</string>
+    <string name="cue_failed">Cue da próxima falhou — tentar novamente</string>
+    <string name="cue_stalled">Cue da próxima bloqueado — tentar novamente</string>
+    <string name="cue_retry">Tentar novamente</string>
+    <string name="cue_unavailable">Próxima indisponível</string>
     <string name="cue_accessibility">Próxima no Deck B: %1$s. %2$s</string>
     <string name="cue_action_accessibility">Próxima no Deck B: %1$s. %2$s. Ação: %3$s</string>
     <string name="radio_buffer">Buffer da rádio</string>

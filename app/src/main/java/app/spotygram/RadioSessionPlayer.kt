@@ -1,11 +1,14 @@
 package app.spotygram
 
+import androidx.media3.common.C
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 
 /**
  * Session-facing player wrapper that overlays the now-playing display metadata on the current
@@ -28,6 +31,58 @@ internal class RadioSessionPlayer(
     private val compositeArtwork: (RadioNowPlaying, RadioStation?) -> ByteArray? = { _, _ -> null },
 ) : ForwardingSimpleBasePlayer(player) {
     fun refresh() = invalidateState()
+
+    /**
+     * Routes session Next/Previous/seek commands directly to the underlying player using its
+     * authoritative timeline/index. ForwardingSimpleBasePlayer otherwise recomputes some seeks
+     * from the metadata-overlaid wrapper state, which can be stale around window/handoff updates
+     * and drop the explicit target index (Android Auto/MediaController).
+     */
+    override fun handleSeek(
+        mediaItemIndex: Int,
+        positionMs: Long,
+        seekCommand: Int,
+    ): ListenableFuture<*> {
+        val underlying = getPlayer()
+        when (seekCommand) {
+            Player.COMMAND_SEEK_TO_DEFAULT_POSITION -> {
+                underlying.seekToDefaultPosition()
+            }
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM -> {
+                underlying.seekTo(positionMs)
+            }
+            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> {
+                // Route through the underlying Next/Previous policy instead of recomputing a
+                // target index on the metadata-overlaid wrapper timeline.
+                underlying.seekToPreviousMediaItem()
+            }
+            Player.COMMAND_SEEK_TO_PREVIOUS -> {
+                underlying.seekToPrevious()
+            }
+            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> {
+                // Keep CrossfadePlayer's nextCommandHandler/quick-mix policy in the path and
+                // let the underlying player resolve/no-op at the real window end.
+                underlying.seekToNextMediaItem()
+            }
+            Player.COMMAND_SEEK_TO_NEXT -> {
+                underlying.seekToNext()
+            }
+            Player.COMMAND_SEEK_TO_MEDIA_ITEM -> {
+                val target = mediaItemIndex
+                if (target !in 0 until underlying.mediaItemCount) {
+                    underlying.seekToDefaultPosition()
+                } else if (positionMs == C.TIME_UNSET) {
+                    underlying.seekToDefaultPosition(target)
+                } else {
+                    underlying.seekTo(target, positionMs)
+                }
+            }
+            Player.COMMAND_SEEK_BACK -> underlying.seekBack()
+            Player.COMMAND_SEEK_FORWARD -> underlying.seekForward()
+            else -> return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
+        }
+        return Futures.immediateVoidFuture()
+    }
 
     override fun getState(): SimpleBasePlayer.State {
         val state = super.getState()

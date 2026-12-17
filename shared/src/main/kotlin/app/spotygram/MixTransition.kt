@@ -38,6 +38,29 @@ private const val MIX_TRANSITION_BOUNDARY_EPSILON = 1e-9
 const val MIX_TRANSITION_START_TOLERANCE_MS = 12L
 
 /**
+ * Shared tolerance for true-mix position and tail checks. Normal main-thread jitter can move
+ * the outgoing position and shrink the remaining tail by the same amount, so both the begin
+ * position checks and the tail checks use one safe bound instead of diverging 40/90 ms limits.
+ */
+const val MIX_TRANSITION_POSITION_TOLERANCE_MS = 90L
+
+/** True when [errorMs] is within the unified true-mix position tolerance. */
+fun mixTransitionPositionWithinTolerance(
+    errorMs: Long,
+    toleranceMs: Long = MIX_TRANSITION_POSITION_TOLERANCE_MS,
+): Boolean = abs(errorMs) <= toleranceMs
+
+/**
+ * True when [remainingMs] of media still covers [fadeMs] within the shared true-mix tail
+ * tolerance.
+ */
+fun mixTransitionTailFits(
+    remainingMs: Long,
+    fadeMs: Long,
+    toleranceMs: Long = MIX_TRANSITION_POSITION_TOLERANCE_MS,
+): Boolean = remainingMs > 0L && remainingMs + toleranceMs >= fadeMs
+
+/**
  * Plans a beat-matched overlap or returns null when the pair cannot be mixed safely.
  *
  * The tempo ratio is `outgoing.bpm / incoming.bpm` and must stay within [maxTempoPercent].
