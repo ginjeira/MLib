@@ -1,0 +1,96 @@
+# Wave 4 — Biblioteca e procura
+
+**Estado:** `em validação` (18-12-2026)
+**Regra:** só passa a `fechada` depois da validação do owner no ambiente real (perfil `ready` real, browser/Web no CT e dados reais).
+**Dependência:** implementada em 18-12-2026 em conjunto com a **W5.2** do MLib Web.
+
+## Objetivo e âmbito entregue
+
+Navegar a biblioteca de cada perfil na web, com contrato v1 estável e sem duplicar regras de domínio em TypeScript:
+
+- **Início/overview:** perfil, contagens (`tracks`, `favorites`, `playlists`, `albums`, `artists`, `sources`), faixas recentes (24), playlists/álbuns (12) e fontes.
+- **Faixas:** paginação (`limit`/`offset`, omissão 50, máximo 200), ordenação (`date`, `title`, `artist`, `album`, `duration`, `year`, `source`; `order=asc|desc`, omissão `date desc`), procura por título/artista/álbum (`q`) e filtros por fonte (`source`, id opaco base64url), favoritas (`favorite`), offline (`offline`), álbum (`album`) e artista (`artist`, nome normalizado ou id opaco). O servidor usa `LibrarySort` (mesma ordenação do domínio Kotlin) e devolve `items`, `total`, `limit`, `offset`, `nextCursor`.
+- **Favoritas:** `PUT /api/library/tracks/{id}/favorite` idempotente (`liked` booleano obrigatório); repetir o mesmo estado não reescreve a biblioteca; persiste em `library.db` e sobrevive a reinício.
+- **Playlists:** CRUD (`GET/POST /api/library/playlists`, `GET/PATCH/DELETE /api/library/playlists/{id}`), itens (`POST/DELETE /api/library/playlists/{id}/tracks`), ordem (`PUT /api/library/playlists/{id}/order` com merge determinístico dos restantes membros), `name` 1–80, `description` ≤512, `coverUrl` https/data URI base64 ≤40 000 caracteres, `mixEnabled`, validação de `trackIds` e preservação da ordem de associação no detalhe.
+- **Álbuns:** lista/detalhe/paginação, ordenação (`title`, `artist`, `year`, `date`, `created`, `tracks`), procura e edição de metadados (`PATCH /api/library/albums/{id}`) com validação de `title`/`artist` não vazios e `coverUrl`.
+- **Artistas:** lista/detalhe com ids opacos base64url, contagens, álbuns e faixas paginadas; detalhe preserva a ordem do catálogo Kotlin.
+- **Fontes:** lista determinística de fontes `chat` e `profile` selecionadas, com contagem, `indexed`/`fullyIndexed` e ids opacos; sem interiores/segredos.
+- **Procura:** `GET /api/library/search?q=&limit=` devolve grupos `tracks`, `albums`, `artists`, `playlists` (`items`+`total`), limite máximo 50 e teto de 20 itens por grupo; `q` vazia devolve grupos vazios.
+- **Artwork:** `GET /api/library/artwork/{kind}/{id}` para `track`, `playlist` e `album`; serve data URIs base64 e ficheiros locais confinados ao `profileRoot` do perfil da sessão, com sniff de tipo, deteção de SVG/HEIC/AVIF, limite de 2 MiB e 404 uniforme para remotos/fora do perfil/inválidos.
+
+## Endpoints
+
+| Método e caminho | Finalidade |
+| --- | --- |
+| `GET /api/library/overview` | Perfil, contagens e fatias recentes/coleções/fontes (topo: 24/12/12). |
+| `GET /api/library/tracks` | Lista paginada/ordenada/filtrada de faixas da biblioteca do perfil. |
+| `GET /api/library/tracks/{id}` | Detalhe da faixa (`{track}`). |
+| `PUT /api/library/tracks/{id}/favorite` | Marca/desmarca favorita de forma idempotente (`{trackId, liked}`). |
+| `GET /api/library/playlists` | Lista paginada/ordenada/procurada de playlists. |
+| `POST /api/library/playlists` | Cria playlist (201) com metadados e `trackIds` opcionais. |
+| `GET /api/library/playlists/{id}` | Playlist + faixas paginadas na ordem de associação. |
+| `PATCH /api/library/playlists/{id}` | Atualiza subconjunto `name`/`description`/`coverUrl`/`mixEnabled`. |
+| `DELETE /api/library/playlists/{id}` | Elimina playlist (`{ok:true}`). |
+| `POST /api/library/playlists/{id}/tracks` | Adiciona faixas (duplicados ignorados; validação antes de mutar). |
+| `DELETE /api/library/playlists/{id}/tracks` | Remove faixas (corpo JSON `{trackIds}`). |
+| `PUT /api/library/playlists/{id}/order` | Reordena membros existentes (merge com restantes). |
+| `GET /api/library/albums` | Lista/detalhe de álbuns visíveis com paginação, ordenação e `q`. |
+| `GET /api/library/albums/{id}` | Álbum + faixas paginadas na ordem do álbum. |
+| `PATCH /api/library/albums/{id}` | Atualiza metadados (`title`, `artist`, `year`, `genre`, `coverUrl`). |
+| `GET /api/library/artists` | Lista de artistas com contagens e artwork. |
+| `GET /api/library/artists/{id}` | Artista + álbuns + faixas paginadas. |
+| `GET /api/library/sources` | Fontes do perfil com estado de indexação. |
+| `GET /api/library/search` | Procura agrupada em faixas/álbuns/artistas/playlists. |
+| `GET /api/library/artwork/{kind}/{id}` | Artwork autorizado e confinado ao perfil (`GET`/`HEAD`). |
+
+## Implementação
+
+- `server/src/main/kotlin/app/spotygram/ServerLibrary.kt` — DTOs, validação, paginação/ordenação/filtros/procura, catálogo de artistas/fontes, resolução de artwork e `ServerLibraryAccess` (real/fake/read-only).
+- `server/src/main/kotlin/app/spotygram/HttpApi.kt` — rotas `/api/library/*`, gates de leitura/escrita, locks de mutação por perfil, leitura JSON limitada a 64 KB, `no-store`, `HEAD`, `Allow` e erros estruturados.
+- `server/src/main/kotlin/app/spotygram/ServerAuth.kt` — `profileName(profileId)` para o nome do perfil no Bearer legado W1.
+- `web/src/api/types.ts` e `web/src/api/client.ts` — tipos e métodos do contrato `/api/library/*` (query strings codificadas, cookie same-origin, CSRF em escritas, `ApiError` com `field`/`Retry-After`).
+- `web/src/routes/*` e `web/src/components/library/*` — Início, Biblioteca (separadores faixas/favoritas/playlists/álbuns/artistas/fontes), Procurar, Playlist, Álbum e Artista; paginação, ordenação, filtros, procura com debounce, CRUD de playlists, favoritas, add-to-playlist/add-tracks, artwork com fallback, estados de loading/erro/vazio, PT-PT/EN e acessibilidade.
+- `web/src/utils/artwork.ts`, `web/src/utils/library.ts`, `web/src/hooks/useApiQuery.ts` — validação/normalização de artwork/capa, formatação e carregamento abortável.
+- Testes: `ServerLibraryTest`, `LibraryApiTest` (servidor) e `library-api`, `library`, `library-ui`, `home`, `search`, `playlist-detail`, `album-artist-detail` (Web).
+
+## Alinhamento de contrato (18-12-2026)
+
+- **401 estruturado em `/api/library/*`:** leituras anónimas ou com cookie inválido passam a devolver o envelope `{"error":{"code":"unauthorized","message":"Authentication is required."}}` com `Cache-Control: no-store` e `WWW-Authenticate: Bearer`, alinhado com o envelope das novas APIs e com o cliente Web; as rotas legadas W1 (`/api/tracks`, `/api/stream`) mantêm o formato anterior.
+- **Limite de capa alinhado:** o servidor limita `coverUrl` a 40 000 caracteres e o Web passou de 40×1024 (40 960) para **40 000**, aplicando o limite também a URLs `https://`.
+- **Data URI alinhado ao decoder:** `coverUrl` aceita `https://` ou `data:image/<tipo>;base64,...` (base64 apenas) em ambos os lados, evitando guardar URIs que o endpoint de artwork não consegue servir.
+- **Sem divergências de forma:** DTOs, paginação (`items`/`total`/`limit`/`offset`/`nextCursor`), grupos de procura, códigos de erro (`not_found`, `validation_error`, `setup_required`, `csrf_invalid`, `unauthenticated`/`unauthorized`, `method_not_allowed`, `payload_too_large`, `runtime_unavailable`) e parâmetros de query foram comparados com `web/src/api/types.ts`, `client.ts` e páginas de biblioteca; o Web preserva a ordem devolvida pelo servidor (sem reordenar em TS).
+- **Artwork no Web:** aceita caminhos `/api/library/artwork/*`, `https://` e `data:image/...`, rejeitando `http://` e outros esquemas; `onError` degrada para o fallback MLib.
+
+## Segurança, autenticação e isolamento
+
+- **Leituras (`GET`/`HEAD`):** sessão por cookie com perfil derivado exclusivamente da sessão e gate `403 setup_required` antes de tocar no runtime/biblioteca; sem cookie, o Bearer W1 (stream token) mantém o mapeamento legado para o perfil 1. O parâmetro `profile_id`/`profileId` do cliente é ignorado.
+- **Escritas (`PUT`/`POST`/`PATCH`/`DELETE`):** exigem sessão real, perfil `ready` e CSRF válido (`X-CSRF-Token`); Bearer-only devolve `401 unauthenticated`. Não há escrita sem `RealServerLibraryAccess`/runtime real.
+- **Isolamento cruzado:** ids de faixas/playlists/álbuns/artistas/artwork de outro perfil devolvem `404 not_found`; o acesso à biblioteca é sempre resolvido no runtime do perfil da sessão.
+- **Sem segredos/fugas:** DTOs não expõem `fileId`, `path`, chaves, ids internos de Telegram nem caminhos locais; artwork local só é servido se o ficheiro canónico estiver estritamente dentro do `profileRoot` (symlinks/traversal/oversize rejeitados), com `X-Content-Type-Options: nosniff`; HTTP usa envelopes genéricos e sem segredos.
+- **Locks:** mutações por perfil são serializadas com um `Mutex` por `profileId`; o runtime é serializado pelo `ProfileRuntimeManager` (um runtime ativo por processo).
+- **Sem CORS/CSP alterados:** contrato same-origin; o browser nunca recebe tokens Telegram/stream.
+
+## Evidência de validação (18-12-2026)
+
+| Comando / verificação | Resultado |
+| --- | --- |
+| `JAVA_HOME=/opt/jdk ./gradlew :server:test --offline --console=plain` (re-execução forçada) | **15 suites / 108 testes, 0 falhas** (`ServerLibraryTest`, `LibraryApiTest` incluídos). |
+| `JAVA_HOME=/opt/jdk ./gradlew :desktop:test --offline --console=plain` | **121 suites / 1674 testes, 0 falhas**. |
+| `npm run typecheck` em `web/` | Passou. |
+| `npm test -- --run` em `web/` | **16 ficheiros / 131 testes, 0 falhas**. |
+| `npm run build` em `web/` | Passou (build Vite/PWA com SW e manifest). |
+| `JAVA_HOME=/opt/jdk ./gradlew :server:installDist --console=plain` | Passou; distribuição atualizada em `/root/.local/state/mlib/build/server/install/server`. |
+| Reimplante CT | `/root/mlib-e2e/stop-test.sh` + `/root/mlib-e2e/start-test.sh`, preservando `/root/mlib-e2e`. |
+| Smoke CT | `GET http://127.0.0.1:8080/healthz` → `{"status":"ok"}`; proxy `GET http://127.0.0.1:5173/healthz` → `{"status":"ok"}`; index Web servido em `:5173`; `GET /api/library/overview` anónimo → `401` com envelope estruturado e `Cache-Control: no-store`. |
+| Dados live preservados | Hashes dos ficheiros de `/root/mlib-e2e/profiles/1/*` (biblioteca, preferências, Telegram/tdlib) inalterados antes/depois do smoke; `server.db` apenas sofreu checkpoint WAL no arranque, sem pedidos autenticados nem mutações. |
+
+## Limitações conhecidas (aceites nesta wave)
+
+- **Metadados em branco de álbum:** `Library.updateAlbumMetadata` (SQL `CASE WHEN ?='' THEN campo ELSE ? END`) preserva `year`/`genre`/`coverUrl` existentes quando recebe string vazia; no formulário Web, limpar esses campos não apaga o valor guardado (semântica partilhada com Android/desktop).
+- **Data URI apenas base64:** capas em `data:image/` são suportadas apenas na forma `data:image/<tipo>;base64,...` (limite de 40 000 caracteres); não há upload binário nem endpoint de upload de capa — só `coverUrl` https ou data URI base64.
+- **Runtime não-real/ready:** `RuntimeHttpState.withProfileLibrary` devolve `503 runtime_unavailable` se o runtime ativo não for `RealOnboardingRuntime` (proteção de adapters/fakes; em produção o `ProfileRuntimeManager` cria o runtime real).
+- **Capas remotas:** um `coverUrl` remoto `https://` é devolvido diretamente no DTO (`artworkUrl`), enquanto `/api/library/artwork/...` devolve `404` para arte remota (o endpoint só serve data/local confinado); o Web rejeita `http://` e faz fallback em erro.
+- **Capas locais/data existentes:** no formulário de edição, um `artworkUrl` que aponta para `/api/library/artwork/...` aparece como campo vazio (é preservado se não for alterado); limpar/substituir capas locais/data antigas exige introduzir um novo URL/data URI.
+- **Paginação na reordenação:** os botões de ordem na página de playlist enviam os IDs da página visível; o servidor faz merge com os restantes membros, pelo que reordenar numa playlist com várias páginas é aproximado.
+- **Runtime único/global lock:** apenas um runtime ativo por processo e mutações serializadas; concorrência worker-por-perfil/deglobalização de `AppText`/`Knowledge`/TDLib fica para a **W7**.
+- **Validação real pendente do owner:** perfil `ready` real no CT/browser, dados reais de biblioteca (favoritas/capas/playlists/álbuns), 1 000+ faixas com paginação fluida e matriz de acesso cruzado manual continuam por validar; a wave permanece `em validação` e não é declarada fechada.

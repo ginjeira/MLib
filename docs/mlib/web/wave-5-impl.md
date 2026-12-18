@@ -1,19 +1,19 @@
 # Wave 5 — Implementação do MLib Web
 
-**Estado:** em curso — **W5.0 Fundação Web concluída (17-12-2026)**; **W5.1a Auth/access foundation concluída (17-12-2026)**; **W5.1b onboarding implementada (17-12-2026)**; **W5.1 em validação (W5.1a/W5.1b implementadas; validação real servidor+Telegram/browser/owner pendente)**; W5.2–W5.5 pendentes; fecho da Wave 5 pendente\
+**Estado:** em curso — **W5.0 Fundação Web concluída (17-12-2026)**; **W5.1a Auth/access foundation concluída (17-12-2026)**; **W5.1b onboarding implementada (17-12-2026)**; **W5.1 em validação (W5.1a/W5.1b implementadas; validação real servidor+Telegram/browser/owner pendente)**; **W5.2 Biblioteca implementada (18-12-2026) e em validação (Server W4 em validação; validação real do owner pendente)**; W5.3 próxima; W5.3–W5.5 pendentes; fecho da Wave 5 pendente\
 **Data:** 17-12-2026\
 **Wave mãe:** [WEB-WAVES.md](../WEB-WAVES.md)\
 **Wave anterior:** [wave-4-plan.md](wave-4-plan.md) — fechada em 17-12-2026 (plano aprovado no mandato de avanço do owner)\
 **Baseline MLib:** branch `main`, commit `4a11b8636c7a8e7681030ca52471d27c98492756` (17-12-2026; versão `0.2.9` publicada em 17-12-2026)\
 **Baseline MCat-Player:** branch `main`, commit `3dab57b397fa08abbd587c087cc53f61a1db41ef` (congelado como referência funcional/visual)\
 **Plano de entrada:** [wave-4-plan.md](wave-4-plan.md)\
-**Alterações de código:** W5.0, W5.1a e W5.1b implementadas em `web/` (scaffold/auth UI/wizard de onboarding fora do Gradle), W2/W3 do servidor em `server/` como dependência do Web (auth + onboarding) e `CloudSync.restoreOnly` em `shared/`; sem alterações ao comportamento Android/Desktop nem das fontes Web fora de `web/`.
+**Alterações de código:** W5.0, W5.1a, W5.1b e W5.2 implementadas em `web/` (scaffold/auth UI/wizard de onboarding/biblioteca fora do Gradle), W2/W3/W4 do servidor em `server/` como dependência do Web (auth + onboarding + biblioteca) e `CloudSync.restoreOnly` em `shared/`; sem alterações ao comportamento Android/Desktop nem das fontes Web fora de `web/`.
 
 ## 1. Objectivo
 
 Iniciar a construção do MLib Web conforme o plano aprovado na Wave 4, começando pela **W5.0 — Fundação Web** em `web/`, sem tocar nas fronteiras do Gradle nem duplicar domínio Kotlin em TypeScript.
 
-O owner confirmou o fecho da Wave 3 na 0.2.9 e mandou avançar com o plano e iniciar a implementação do MLib Web; esta wave arranca em 17-12-2026 sobre o baseline 0.2.9 / `main` `4a11b86`. A W5.0 foi concluída em 17-12-2026 com evidência de instalação, typecheck, testes, build/PWA e smoke do proxy contra backend local. A **W5.1a Auth/access foundation** foi concluída em 17-12-2026 em conjunto com a W2 do servidor (em validação, dependência da W5.1a). A **W5.1b onboarding** foi implementada em 17-12-2026 em conjunto com o **Server W3** (também em validação): wizard Telegram/bot/destino/origens, restauro CloudSync opcional, indexação inicial, `403 setup_required` em biblioteca/stream e modelo de posse por perfil (D-067). A W5.1 fica em validação com W5.1a/W5.1b implementadas, sujeita a validação real do servidor+Telegram/browser/owner; W5.2–W5.5 continuam pendentes e o fecho da Wave 5 não é declarado.
+O owner confirmou o fecho da Wave 3 na 0.2.9 e mandou avançar com o plano e iniciar a implementação do MLib Web; esta wave arranca em 17-12-2026 sobre o baseline 0.2.9 / `main` `4a11b86`. A W5.0 foi concluída em 17-12-2026 com evidência de instalação, typecheck, testes, build/PWA e smoke do proxy contra backend local. A **W5.1a Auth/access foundation** foi concluída em 17-12-2026 em conjunto com a W2 do servidor (em validação, dependência da W5.1a). A **W5.1b onboarding** foi implementada em 17-12-2026 em conjunto com o **Server W3** (também em validação): wizard Telegram/bot/destino/origens, restauro CloudSync opcional, indexação inicial, `403 setup_required` em biblioteca/stream e modelo de posse por perfil (D-067). A W5.1 fica em validação com W5.1a/W5.1b implementadas, sujeita a validação real do servidor+Telegram/browser/owner. A **W5.2 Biblioteca** foi implementada em 18-12-2026 em conjunto com o **Server W4** (em validação; secção 4) e fica em validação até à validação real do owner; W5.3–W5.5 continuam pendentes e o fecho da Wave 5 não é declarado.
 
 ## 2. Âmbito da W5.0 — Fundação Web (concluída em 17-12-2026)
 
@@ -42,7 +42,7 @@ O owner confirmou o fecho da Wave 3 na 0.2.9 e mandou avançar com o plano e ini
 - **Identidade/clean-room:** ícones PWA e marca MLib próprios/originais (`web/public/icons/`), incluindo mark SVG e ícones 192/512 any/maskable e apple-touch-icon; sem referências ou assets MCat/AI Studio em `web/`; `web/NOTICE` regista o trabalho clean-room e licenças de terceiros.
 - **Fronteira:** sem alterações Gradle (settings, build, lockfiles e módulos Kotlin/Android intactos) e sem alterações ao comportamento de fontes Web fora de `web/`.
 
-A W5.1 foi dividida em **W5.1a** (concluída, secção 3) e **W5.1b** (implementada em 17-12-2026, secção 3). A W5.1 está `em validação` (W5.1a/W5.1b implementadas; validação real servidor+Telegram/browser/owner pendente). As restantes slices — biblioteca, player/mistura, PWA/offline alargado e SmartMix/rádio/podcasts/metadados/aquisição — ficam pendentes para W5.2–W5.5. O fecho da Wave 5 não é declarado.
+A W5.1 foi dividida em **W5.1a** (concluída, secção 3) e **W5.1b** (implementada em 17-12-2026, secção 3). A W5.1 está `em validação` (W5.1a/W5.1b implementadas; validação real servidor+Telegram/browser/owner pendente). A **W5.2 — Biblioteca** foi implementada em 18-12-2026 em conjunto com o **Server W4** (também `em validação`; secção 4) e fica `em validação` até à validação real do owner; a **W5.3 — Player/mistura** é a próxima slice. As restantes slices — PWA/offline alargado e SmartMix/rádio/podcasts/metadados/aquisição — ficam pendentes para W5.4–W5.5. O fecho da Wave 5 não é declarado.
 
 ## 3. W5.1 — Auth/onboarding (dividida)
 
@@ -99,29 +99,72 @@ A W5.1 foi dividida em **W5.1a** (concluída, secção 3) e **W5.1b** (implement
 
 **Limitações conhecidas da W5.1a:** contrato apenas same-origin para cookie/CSRF, sem CORS; o perfil criado no bootstrap chama-se `Owner`; na W5.1a o onboarding era apenas um estado `pending_telegram` sem credenciais Telegram no browser (substituído pelo wizard W5.1b); a UI de auto-revogação de sessões do admin volta ao estado inicial no próximo `401`.
 
-## 4. Slices planeadas
+## 4. W5.2 — Biblioteca implementada (18-12-2026, em validação)
+
+**Âmbito implementado (Web + Server W4):**
+
+- **Início (`HomePage`):** overview do perfil (`GET /api/library/overview`) com contagens de faixas/favoritas/playlists/álbuns/artistas/fontes, faixas recentes, playlists, álbuns e fontes em ordem do servidor, links para os separadores e estados de loading/erro/vazio.
+- **Biblioteca (`LibraryPage`):** separadores **Faixas, Favoritas, Playlists, Álbuns, Artistas, Fontes**; paginação server-side, ordenação/direção por separador, procura com debounce, filtros por fonte/offline/favoritas, parâmetros sincronizados com a URL e preservação da ordem devolvida pelo servidor (sem reordenação em TS).
+- **Procurar (`SearchPage`):** pesquisa agrupada por faixas/álbuns/artistas/playlists (`GET /api/library/search`), URL `q` sincronizado, debounce/submit, cancelamento de pedidos obsoletos e estados vazios/erro.
+- **Playlist (`PlaylistDetailPage`):** cabeçalho com capa/metadados/mix, faixas paginadas na ordem de associação, criar/editar/eliminar com confirmação, adicionar faixas com pesquisa/fonte/paginação, remover faixa/seleção, reordenar via `PUT .../order`, favoritas e URL de capa https/data URI base64 (upload de ficheiro pequeno convertido para data URL base64 no browser).
+- **Álbum (`AlbumDetailPage`) e Artista (`ArtistDetailPage`):** detalhe com artwork, contagens, álbuns/faixas paginadas, favoritas, adicionar a playlist, ligações de artista/álbum e edição de metadados de álbum (`PATCH /api/library/albums/{id}`).
+- **Fontes (`LibrarySourcesPanel`/`SourceList`):** lista determinística com tipo, contagem, indexação parcial/total e ligação de reconfiguração.
+- **Favoritas idempotentes:** `PUT /api/library/tracks/{id}/favorite` com atualização otimista e rollback em erro; o servidor não reescreve quando o estado já coincide.
+- **Artwork e falhas:** `Artwork` com lazy loading/alt, fallback MLib em URL inválida (`http://`, esquemas inseguros) ou `onError`, aceitando `/api/library/artwork/*`, `https://` e `data:image/...`; obras remotas diretas e endpoint autorizado confinado ao perfil.
+- **PT-PT/EN e acessibilidade:** traduções completas, `aria-sort`, tablist com teclado, labels, `aria-pressed` nas favoritas, diálogos acessíveis, estados `role=status/alert`, foco e botões desativados durante operações.
+- **Sem segredos/domínio duplicado:** cookie same-origin e CSRF apenas em memória (sem tokens/dados de biblioteca em storage); ordenação/filtragem/paginação/procura são do servidor Kotlin; o cliente apenas transporta parâmetros e preserva a ordem.
+
+**Contrato API consumido (`web/src/api/types.ts`/`client.ts`):**
+
+- `GET /api/library/overview`, `GET /api/library/tracks`, `GET /api/library/tracks/{id}`, `PUT /api/library/tracks/{id}/favorite`;
+- `GET/POST /api/library/playlists`, `GET/PATCH/DELETE /api/library/playlists/{id}`, `POST/DELETE /api/library/playlists/{id}/tracks`, `PUT /api/library/playlists/{id}/order`;
+- `GET /api/library/albums`, `GET/PATCH /api/library/albums/{id}`, `GET /api/library/artists`, `GET /api/library/artists/{id}`;
+- `GET /api/library/sources`, `GET /api/library/search`, `GET /api/library/artwork/{kind}/{id}`.
+- Envelopes de erro `{"error":{"code","message","field"?}}` com `ApiError` (`status`, `code`, `field`, `retryAfter`); `401` estruturado em `/api/library/*` e `Cache-Control: no-store`; escritas exigem sessão+CSRF e perfil `ready` (`403 setup_required` caso contrário).
+
+**Evidência de validação (18-12-2026):**
+
+- **Web:** `npm run typecheck` passou; `npm test -- --run` passou **16 ficheiros / 131 testes, 0 falhas**; `npm run build` passou (Vite/PWA com manifest e service worker).
+- **Servidor:** `:server:test` (re-execução forçada) passou **15 suites / 108 testes, 0 falhas** (`ServerLibraryTest`, `LibraryApiTest` incluídos; contrato HTTP live com duas sessões/perfis, cookie/CSRF, gate `setup_required`, 404 cruzado, persistência real após reinício e artwork confinado).
+- **Desktop:** `:desktop:test` passou **121 suites / 1674 testes, 0 falhas** (inalterado).
+- **Alinhamento de contrato:** 401 estruturado em `/api/library/*`; limite de `coverUrl` alinhado em **40 000 caracteres** no servidor e no Web (o Web usava 40×1024); `data:image` limitado a base64 em ambos; DTOs/query params/ordenação preservados; sem divergências residuais conhecidas de forma.
+- **CT/deploy:** `:server:installDist` reconstruído e servidor CT de teste reiniciado via `/root/mlib-e2e/stop-test.sh`/`start-test.sh` preservando `/root/mlib-e2e`; `/healthz` direto e via proxy Vite `/healthz` responderam `{"status":"ok"}`; index Web servido em `:5173`; `GET /api/library/overview` anónimo devolveu `401` com envelope estruturado e `Cache-Control: no-store`; ficheiros do perfil 1 em `/root/mlib-e2e/profiles/1/*` mantiveram os hashes (dados live não mutados; `server.db` apenas checkpoint WAL no arranque).
+- **Estado:** **W5.2 implementada em 18-12-2026 e `em validação`**, pendente da validação real do owner (perfil `ready` real no browser/CT, dados reais, 1 000+ faixas e persistência de favoritas/capas). **Próxima slice: W5.3 — Player/mistura.**
+
+**Limitações conhecidas (Server W4/W5.2, registadas para o fecho):**
+
+- **Metadados em branco de álbum:** `Library.updateAlbumMetadata` preserva `year`/`genre`/`coverUrl` quando recebe string vazia (SQL `CASE WHEN ?='' THEN campo ELSE ? END`); limpar esses campos no formulário não apaga o valor existente (semântica partilhada com Android/desktop).
+- **Data URI apenas base64:** capas `data:image/...` suportadas apenas em base64 (`data:image/<tipo>;base64,...`) até 40 000 caracteres; não há endpoint de upload de capa em binário — só `coverUrl` https ou data URI base64.
+- **Runtime não-real/ready:** se o runtime ativo não for `RealOnboardingRuntime`, a leitura da biblioteca devolve `503 runtime_unavailable` (proteção para adapters/fakes; em produção o `ProfileRuntimeManager` cria o runtime real).
+- **Capas remotas:** `coverUrl` remoto `https://` é devolvido diretamente em `artworkUrl`, enquanto `/api/library/artwork/...` devolve `404` para arte remota (só serve data/local confinado); o Web rejeita `http://` e usa fallback em erro.
+- **Capas locais/data existentes:** no formulário de edição, um `artworkUrl` do endpoint `/api/library/artwork/...` aparece como campo vazio e é preservado se não for alterado; limpar/substituir capas antigas exige introduzir novo URL/data URI.
+- **Paginação na reordenação:** reordenar na página de playlist envia os IDs da página visível; o servidor faz merge com os restantes membros (aproximado em playlists com várias páginas).
+- **Runtime único/global lock:** um único runtime ativo por processo e mutações serializadas; worker-por-perfil/deglobalização de `AppText`/`Knowledge`/TDLib fica para a **W7**.
+- **Validação real pendente:** perfil real `ready`, browser/CT, dados reais e matriz manual de acesso cruzado; a W5.2 não é declarada fechada.
+
+## 5. Slices planeadas
 
 | Slice | Âmbito | Estado |
 | --- | --- | --- |
 | **W5.0 — Fundação Web** | `web/` React/Vite/TS/PWA shell, identidade MLib responsiva, PT-PT/EN, tema, cliente API + smoke version/health, rotas placeholder, componentes acessíveis, Vitest, lockfile npm, job CI web, notice clean-room. | **concluída** (17-12-2026; evidência na secção 2) |
 | **W5.1 — Auth/onboarding** | **W5.1a (concluída):** login/TOTP, bootstrap admin, convite, sessão/CSRF em memória, guards, onboarding status, admin, conta/logout. **W5.1b (implementada em 17-12-2026):** wizard Telegram/bot/destino/origens/QR, restauro CloudSync opcional, indexação em background, gate `setup_required`, Server W3 (D-067). | **em validação (W5.1a/W5.1b implementadas; validação real servidor+Telegram/browser/owner pendente)** |
-| **W5.2 — Biblioteca** | Início, Biblioteca, Procurar, faixas, favoritas, playlists, álbuns, artistas, fontes, paginação/ordenação, procura/filtros, artwork autorizado. | pendente (próxima; depende do servidor W4 e do contrato v1/golden) |
-| **W5.3 — Player/mistura** | Web Audio dual-deck, fila de runtime, player fixo, progresso/seek, cue state, MIX-01/MIX-02/MIX-04, Media Session básico, preferências, prefetch/stream autorizado. | pendente (depende do contrato golden/política e do servidor W5) |
+| **W5.2 — Biblioteca** | Início, Biblioteca, Procurar, faixas, favoritas, playlists, álbuns, artistas, fontes, paginação/ordenação, procura/filtros, artwork autorizado; Server W4 (`/api/library/*`). | **implementada (18-12-2026) — em validação (depende do Server W4 em validação; validação real do owner pendente; evidência na secção 4)** |
+| **W5.3 — Player/mistura** | Web Audio dual-deck, fila de runtime, player fixo, progresso/seek, cue state, MIX-01/MIX-02/MIX-04, Media Session básico, preferências, prefetch/stream autorizado. | pendente (próxima; depende do contrato golden/política e do servidor W5) |
 | **W5.4 — PWA/offline** | Service Worker shell-only, manifest/ícones/screenshots MLib, instalação/guia iOS, IndexedDB por perfil com quota/TTL/eviction/limpeza. | pendente (base shell-only entregue em W5.0; depende de W5.1/W5.3) |
 | **W5.5 — SmartMix/rádio/podcasts/metadados/aquisição** | SmartMix/mood via domínio Kotlin, rádio, podcasts, metadados/conhecimento, aquisição/jobs/SSE. | pendente (depende do servidor W4/W5/W6 e W5.2/W5.3) |
 
-## 5. Checklist desta entrada
+## 6. Checklist desta entrada
 
 - [x] **W5.0 — Fundação Web concluída (17-12-2026)**: React 19 + Vite 8 + TypeScript strict + `react-router-dom` + `lucide-react` + `vite-plugin-pwa`, shell responsivo com identidade MLib, PT-PT/EN, tema, cliente API com smoke `/api/version` e `/healthz` verificado contra backend local, rotas placeholder, componentes acessíveis, Vitest + Testing Library (6 ficheiros / 30 testes), `npm run typecheck` e `npm run build` passaram, `package-lock.json`/Node 24 com `npm ci` de 416 packages, SW shell-only sem cache de `/api` e `/healthz`, job CI web Node 24 com actions fixadas por SHA, `.gitignore`/`docs/build.md`/`web/README.md`/`web/NOTICE`, ícones/marca MLib originais sem referências MCat/AI Studio e sem alterações Gradle.
 - [x] **W5.1a — auth/access foundation concluída (17-12-2026)**: login/TOTP, bootstrap admin com secret/URI TOTP de uso único, convite, cliente de sessão/cookie/CSRF em memória sem segredos em storage, guards de rota, onboarding status `pending_telegram` sem credenciais Telegram no browser, admin (lista/criar listener/desativar/ativar/revogar sessões), conta/definições/logout, PT-PT/EN e acessibilidade; 8 ficheiros / 56 testes, `npm run typecheck` e `npm run build` passaram; servidor W2 em validação com 66 testes/0 falhas incl. contrato HTTP live, desktop 1674 inalterado; evidência em [server/wave-2-closure.md](../server/wave-2-closure.md).
 - [x] **W5.1b — onboarding implementada (17-12-2026)**: wizard Telegram (telefone/código/reenvio/2FA/QR/polling/cancelar)/bot (check/start)/destino (chats/`canPost`)/CloudSync opcional (restaurar ou saltar; código nunca guardado)/origens (pesquisa/multi-seleção)/progresso de indexação/resumo `ready` com `AuthProvider.refresh()`; cliente/tipos para todos os endpoints `/api/onboarding/*`; mapeamento de erros flood/429/estado; PT-PT/EN e acessibilidade; `qrcode` 1.5.4 MIT em NOTICE/README; sem segredos em storage. **Validação:** Web 9 ficheiros / **82 testes, 0 falhas**, typecheck/build verdes; servidor W3 **12 suites / 87 testes, 0 falhas** incl. contrato HTTP live com cookie+CSRF/isolamento; desktop **121 suites / 1674 testes, 0 falhas**; compile/lint Android locais. Server W3 e W5.1 `em validação` (validação real TDLib/Telegram/browser/owner pendente).
-- [ ] **W5.2 — biblioteca** *(pendente; próxima)*: pré-requisitos do servidor W4 e contrato v1/golden.
-- [ ] **W5.3 — player/mistura** *(pendente)*: Web Audio dual-deck, cue/MIX-01/02/04, Media Session básico, contrato de política/golden e servidor W5.
+- [x] **W5.2 — biblioteca implementada (18-12-2026, em validação)**: Home/Library/Search/Playlist/Album/Artist/Sources/Favorites, paginação/ordenação/filtros, favoritas idempotentes, CRUD/itens/ordem/cover URL de playlists, detalhes de álbum/artista, artwork/estados de falha, PT-PT/EN e acessibilidade; **Web 16 ficheiros / 131 testes, 0 falhas**, `npm run typecheck` e `npm run build` passaram; **servidor W4 15 suites / 108 testes, 0 falhas**, desktop 121/1674; CT reimplantado com smoke `/healthz`/proxy/401 anónimo no-store e dados live preservados; 401 estruturado e limite/base64 de capa alinhados; evidência em [server/wave-4-closure.md](../server/wave-4-closure.md). **W5.2/Server W4 `em validação`** (validação real do owner pendente; limitações na secção 4).
+- [ ] **W5.3 — player/mistura** *(pendente; próxima)*: Web Audio dual-deck, cue/MIX-01/02/04, Media Session básico, contrato de política/golden e servidor W5.
 - [ ] **W5.4 — PWA/offline** *(pendente)*: SW shell-only alargado, IndexedDB por perfil, quota/TTL/eviction/limpeza, instalação/guia iOS.
 - [ ] **W5.5 — SmartMix/rádio/podcasts/metadados/aquisição** *(pendente)*: sem reimplementação de domínio em TypeScript.
-- [ ] **Documentação e registo de fecho** *(pendente)*: evidência W5.0, W5.1a e W5.1b registada; faltam evidência das restantes slices, validação real e fecho da Wave 5.
+- [ ] **Documentação e registo de fecho** *(pendente)*: evidência W5.0, W5.1a, W5.1b e W5.2 registada; faltam evidência das restantes slices, validação real e fecho da Wave 5.
 
-## 6. Critérios de fecho da Wave 5 (pendentes)
+## 7. Critérios de fecho da Wave 5 (pendentes)
 
 A Wave 5 só pode ser declarada `fechada` quando:
 
@@ -133,4 +176,4 @@ A Wave 5 só pode ser declarada `fechada` quando:
 - [ ] evidência (comandos, resultados, commits/baselines, CI) registada neste documento e em [WEB-WAVES.md](../WEB-WAVES.md);
 - [ ] validação do owner no ambiente aplicável.
 
-**Estado actual:** Wave 5 **em curso**; **W5.0 Fundação Web concluída em 17-12-2026**; **W5.1a Auth/access foundation concluída em 17-12-2026**; **W5.1b onboarding implementada em 17-12-2026**; **W5.1 em validação (W5.1a/W5.1b implementadas; validação real servidor+Telegram/browser/owner pendente)**. **Próxima slice: W5.2 — Biblioteca**, pendente do **Server W4** (e do contrato v1/golden). W5.2–W5.5 pendentes; fecho ainda não declarado.
+**Estado actual:** Wave 5 **em curso**; **W5.0 Fundação Web concluída em 17-12-2026**; **W5.1a Auth/access foundation concluída em 17-12-2026**; **W5.1b onboarding implementada em 17-12-2026**; **W5.1 em validação (W5.1a/W5.1b implementadas; validação real servidor+Telegram/browser/owner pendente)**; **W5.2 Biblioteca implementada em 18-12-2026 em conjunto com o Server W4 — `em validação` (validação real do owner pendente)**. **Próxima slice: W5.3 — Player/mistura.** W5.3–W5.5 pendentes; fecho da Wave 5 ainda não declarado.
