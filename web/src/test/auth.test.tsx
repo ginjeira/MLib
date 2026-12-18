@@ -10,6 +10,7 @@ import type {
 } from '../api/types';
 import {
   createDeferred,
+  emptyOverview,
   jsonResponse,
   renderApp,
 } from './testUtils';
@@ -100,7 +101,10 @@ function dumpStorage(storage: Storage): Array<[string, string | null]> {
 describe('AuthProvider and route guards', () => {
   it('restores the session on load with loading and authenticated states', async () => {
     const pending = createDeferred<Response>();
-    stubApi({ 'GET /api/auth/session': () => pending.promise });
+    stubApi({
+      'GET /api/auth/session': () => pending.promise,
+      'GET /api/library/overview': () => jsonResponse(emptyOverview),
+    });
     renderFresh('/');
 
     expect(screen.getByRole('status')).toHaveTextContent('A verificar a sessão…');
@@ -110,7 +114,7 @@ describe('AuthProvider and route guards', () => {
     });
 
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'Bem-vindo ao MLib Web' }),
+      await screen.findByRole('heading', { level: 1, name: 'A tua biblioteca' }),
     ).toBeInTheDocument();
     expect(screen.getByText('Ana Silva')).toBeInTheDocument();
     expect(screen.getAllByText('Ouvinte').length).toBeGreaterThan(0);
@@ -124,6 +128,14 @@ describe('AuthProvider and route guards', () => {
       'GET /api/auth/session': () => jsonResponse(anonymousSession),
       'POST /api/auth/login': () =>
         jsonResponse(authenticatedSession({ csrfToken: 'csrf-login' })),
+      'GET /api/library/search?q=fado&limit=20': () =>
+        jsonResponse({
+          query: 'fado',
+          tracks: { items: [], total: 0 },
+          albums: { items: [], total: 0 },
+          artists: { items: [], total: 0 },
+          playlists: { items: [], total: 0 },
+        }),
     });
     const user = userEvent.setup();
     renderFresh('/search?q=fado');
@@ -244,6 +256,7 @@ describe('login flow', () => {
         }
         return jsonResponse(authenticatedSession({ csrfToken: 'csrf-totp' }));
       },
+      'GET /api/library/overview': () => jsonResponse(emptyOverview),
     });
     const user = userEvent.setup();
     renderFresh('/');
@@ -260,7 +273,7 @@ describe('login flow', () => {
     await user.click(screen.getByRole('button', { name: 'Confirmar código' }));
 
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'Bem-vindo ao MLib Web' }),
+      await screen.findByRole('heading', { level: 1, name: 'A tua biblioteca' }),
     ).toBeInTheDocument();
     expect(bodies).toHaveLength(2);
     expect(bodies[0]).toEqual({ username: 'ana', password: 'super-secret-pass' });
@@ -307,6 +320,7 @@ describe('login flow', () => {
       'GET /api/auth/session': () => jsonResponse(anonymousSession),
       'POST /api/auth/login': () =>
         jsonResponse(authenticatedSession({ csrfToken: 'csrf-storage-secret' })),
+      'GET /api/library/overview': () => jsonResponse(emptyOverview),
     });
     const user = userEvent.setup();
     renderFresh('/');
@@ -314,7 +328,7 @@ describe('login flow', () => {
     await user.type(screen.getByLabelText('Nome de utilizador'), 'ana');
     await user.type(screen.getByLabelText('Palavra-passe'), 'super-secret-pass');
     await user.click(screen.getByRole('button', { name: 'Entrar' }));
-    await screen.findByRole('heading', { level: 1, name: 'Bem-vindo ao MLib Web' });
+    await screen.findByRole('heading', { level: 1, name: 'A tua biblioteca' });
 
     expect(window.sessionStorage.length).toBe(0);
     const localDump = JSON.stringify(dumpStorage(window.localStorage));
@@ -561,12 +575,13 @@ describe('onboarding and logout', () => {
       'GET /api/auth/session': () =>
         jsonResponse(authenticatedSession({ csrfToken: 'csrf-logout-token' })),
       'POST /api/auth/logout': () => jsonResponse({ ok: true }),
+      'GET /api/library/overview': () => jsonResponse(emptyOverview),
     });
     const user = userEvent.setup();
     renderFresh('/');
 
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'Bem-vindo ao MLib Web' }),
+      await screen.findByRole('heading', { level: 1, name: 'A tua biblioteca' }),
     ).toBeInTheDocument();
     expect(apiClient.getCsrfToken()).toBe('csrf-logout-token');
     await user.click(screen.getByRole('button', { name: 'Terminar sessão' }));

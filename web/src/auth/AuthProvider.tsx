@@ -182,6 +182,13 @@ export function AuthProvider({ children, client = apiClient, initialSession }: A
     return () => controller.abort();
   }, [refresh]);
 
+  useEffect(() => {
+    client.setUnauthorizedHandler(() => {
+      void refresh();
+    });
+    return () => client.setUnauthorizedHandler(null);
+  }, [client, refresh]);
+
   const login = useCallback(
     async (input: LoginRequest, signal?: AbortSignal) => {
       const response = await client.login(input, signal);

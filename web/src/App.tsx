@@ -2,6 +2,9 @@ import { Route, Routes } from 'react-router-dom';
 import { AdminRoute, ProtectedLayout } from './auth/guards';
 import { HomePage } from './routes/HomePage';
 import { LibraryPage } from './routes/LibraryPage';
+import { PlaylistDetailPage } from './routes/PlaylistDetailPage';
+import { AlbumDetailPage } from './routes/AlbumDetailPage';
+import { ArtistDetailPage } from './routes/ArtistDetailPage';
 import { SearchPage } from './routes/SearchPage';
 import { SmartMixPage } from './routes/SmartMixPage';
 import { RadioPage } from './routes/RadioPage';
@@ -24,6 +27,9 @@ export function App() {
       <Route element={<ProtectedLayout />}>
         <Route index element={<HomePage />} />
         <Route path="library" element={<LibraryPage />} />
+        <Route path="library/playlists/:playlistId" element={<PlaylistDetailPage />} />
+        <Route path="library/albums/:albumId" element={<AlbumDetailPage />} />
+        <Route path="library/artists/:artistId" element={<ArtistDetailPage />} />
         <Route path="search" element={<SearchPage />} />
         <Route path="smartmix" element={<SmartMixPage />} />
         <Route path="radio" element={<RadioPage />} />

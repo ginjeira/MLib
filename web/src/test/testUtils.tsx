@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { vi } from 'vitest';
 import { App } from '../App';
 import { AuthProvider } from '../auth/AuthProvider';
-import type { SessionResponse } from '../api/types';
+import type { LibraryOverviewResponse, SessionResponse } from '../api/types';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { ThemeProvider } from '../theme/ThemeProvider';
 import { PwaInstallProvider } from '../pwa/PwaInstallProvider';
@@ -132,4 +132,28 @@ export function installMatchMedia(initialPrefersDark: boolean): MatchMediaContro
       );
     },
   };
+}
+
+
+export const emptyOverview: LibraryOverviewResponse = {
+  profile: { id: 'profile-1', name: 'Perfil principal' },
+  counts: { tracks: 0, favorites: 0, playlists: 0, albums: 0, artists: 0, sources: 0 },
+  recent: [],
+  playlists: [],
+  albums: [],
+  sources: [],
+};
+
+export type ApiRouteHandler = (init?: RequestInit) => Response | Promise<Response>;
+
+export function stubFetchRoutes(routes: Record<string, ApiRouteHandler>) {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const handler = routes[`${method} ${url}`] ?? routes[url];
+    if (!handler) throw new Error(`Unexpected request ${method} ${url}`);
+    return handler(init);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
 }

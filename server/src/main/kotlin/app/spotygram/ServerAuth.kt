@@ -230,6 +230,8 @@ internal class ServerAuthService(
 
     fun now(): Long = clock()
 
+    fun profileName(profileId: Long): String? = profileById(profileId)?.name
+
     fun formatDate(millis: Long?): Any = if (millis == null) JSONObject.NULL else Instant.ofEpochMilli(millis).toString()
 
     fun adminExists(): Boolean =

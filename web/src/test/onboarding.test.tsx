@@ -9,7 +9,7 @@ import type {
 } from '../api/types';
 import { translate } from '../i18n/translations';
 import { normalizeOnboardingStatus, onboardingErrorMessage } from '../utils/onboarding';
-import { createDeferred, jsonResponse, renderApp } from './testUtils';
+import { createDeferred, emptyOverview, jsonResponse, renderApp } from './testUtils';
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 
@@ -1087,6 +1087,7 @@ describe('onboarding sources, CloudSync and indexing', () => {
         sessionCalls += 1;
         return jsonResponse(readySession);
       },
+      'GET /api/library/overview': () => jsonResponse(emptyOverview),
     });
     const user = userEvent.setup();
     renderApp('/onboarding', { session: authenticatedSession({ setupState: 'pending_sources' }) });
@@ -1110,7 +1111,7 @@ describe('onboarding sources, CloudSync and indexing', () => {
 
     await user.click(screen.getByRole('link', { name: 'Continuar para a aplicação' }));
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'Bem-vindo ao MLib Web' }),
+      await screen.findByRole('heading', { level: 1, name: 'A tua biblioteca' }),
     ).toBeInTheDocument();
   });
 

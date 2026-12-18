@@ -10,10 +10,13 @@ import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -36,6 +39,15 @@ interface HttpState {
 
     /** Legacy W1 bearer confinement roots; production runtime state overrides to profile root. */
     fun bearerMediaRoots(profileId: Long, defaultRoots: List<File>): List<File> = defaultRoots
+
+    /**
+     * Profile-scoped library access for Wave 4. Legacy fakes keep compiling through the
+     * read-only snapshot default; production state overrides with the real profile runtime.
+     */
+    suspend fun <T> withProfileLibrary(
+        profileId: Long,
+        block: suspend (ServerLibraryAccess) -> T,
+    ): T = block(ReadOnlyServerLibraryAccess(LibraryState(tracks = profileTracks(profileId))))
 }
 
 private class AppHttpState(private val app: SpotygramApp, private val cache: MediaCache) : HttpState {
@@ -47,6 +59,11 @@ private class AppHttpState(private val app: SpotygramApp, private val cache: Med
     override suspend fun acquire(trackId: String): MediaCache.AcquireResult = cache.acquire(trackId)
 
     override fun release(entry: MediaCache.Entry) = cache.release(entry)
+
+    override suspend fun <T> withProfileLibrary(
+        profileId: Long,
+        block: suspend (ServerLibraryAccess) -> T,
+    ): T = block(RealServerLibraryAccess(app.library))
 }
 
 /** Production HTTP state backed by the single-active [ProfileRuntimeManager]. */
@@ -80,6 +97,17 @@ class RuntimeHttpState(
 
     override fun bearerMediaRoots(profileId: Long, defaultRoots: List<File>): List<File> =
         listOf(config.profileRoot(profileId))
+
+    override suspend fun <T> withProfileLibrary(
+        profileId: Long,
+        block: suspend (ServerLibraryAccess) -> T,
+    ): T =
+        runtimeManager.withRuntime(profileId) { runtime ->
+            val real = runtime as? RealOnboardingRuntime
+                ?: throw ApiError(503, "runtime_unavailable", "Profile runtime is unavailable.")
+            real.app.awaitLibrary()
+            block(RealServerLibraryAccess(real.app.library))
+        }
 }
 
 private object UnavailableOnboardingRuntimeProvider : OnboardingRuntimeProvider {
@@ -164,6 +192,7 @@ class HttpApi(
             clock,
         )
     private val rateLimiter = SlidingWindowRateLimiter(clock)
+    private val libraryMutationLocks = ConcurrentHashMap<Long, Mutex>()
     private val server =
         HttpServer.create(InetSocketAddress(config.host, config.port), 64).apply {
             executor = this@HttpApi.executor
@@ -174,6 +203,7 @@ class HttpApi(
             createContext("/api/auth") { exchange -> handle(exchange) { authRoutes(exchange) } }
             createContext("/api/admin") { exchange -> handle(exchange) { adminRoutes(exchange) } }
             createContext("/api/onboarding") { exchange -> handle(exchange) { onboardingRoutes(exchange) } }
+            createContext("/api/library") { exchange -> handle(exchange) { libraryRoutes(exchange) } }
         }
 
     fun start() {
@@ -220,7 +250,10 @@ class HttpApi(
     }
 
     private fun isNewApi(path: String): Boolean =
-        path.startsWith("/api/auth") || path.startsWith("/api/admin") || path.startsWith("/api/onboarding")
+        path.startsWith("/api/auth") ||
+            path.startsWith("/api/admin") ||
+            path.startsWith("/api/onboarding") ||
+            path.startsWith("/api/library")
 
     private fun health(exchange: HttpExchange) {
         if (!allowedMethod(exchange)) return
@@ -238,7 +271,11 @@ class HttpApi(
         )
     }
 
-    private data class ProductAuth(val profileId: Long, val viaSession: Boolean)
+    private data class ProductAuth(
+        val profileId: Long,
+        val viaSession: Boolean,
+        val profileName: String,
+    )
 
     /**
      * Product route gate: a valid session cookie always wins (and is gated by setup_state);
@@ -255,13 +292,31 @@ class HttpApi(
             if (session.setupRequired) {
                 throw ApiError(403, "setup_required", "Complete onboarding before using this endpoint.")
             }
-            return ProductAuth(session.profile.id, viaSession = true)
+            return ProductAuth(
+                session.profile.id,
+                viaSession = true,
+                profileName = session.profile.name,
+            )
         }
         if (!authorized(exchange)) {
             unauthorized(exchange)
             return null
         }
-        return ProductAuth(1, viaSession = false)
+        return ProductAuth(
+            1,
+            viaSession = false,
+            profileName = auth.profileName(1) ?: "Owner",
+        )
+    }
+
+    /** Write gate for /api/library: real session + ready profile + CSRF, never Bearer-only. */
+    private fun authorizeLibraryWrite(exchange: HttpExchange): AuthSession {
+        val session = requireSession(exchange)
+        if (session.setupRequired) {
+            throw ApiError(403, "setup_required", "Complete onboarding before using this endpoint.")
+        }
+        requireCsrf(exchange, session)
+        return session
     }
 
     private fun tracks(exchange: HttpExchange) {
@@ -438,6 +493,11 @@ class HttpApi(
 
     private fun unauthorized(exchange: HttpExchange) {
         exchange.responseHeaders.set("WWW-Authenticate", "Bearer")
+        exchange.responseHeaders.set("Cache-Control", "no-store")
+        if (isNewApi(exchange.requestURI.path)) {
+            sendApiError(exchange, ApiError(401, "unauthorized", "Authentication is required."))
+            return
+        }
         send(
             exchange,
             401,
@@ -470,6 +530,561 @@ class HttpApi(
                 acceptInvite(exchange)
             }
             else -> throw ApiError(404, "not_found", "Not found.")
+        }
+    }
+
+    private fun <T> readProfileLibrary(
+        profileId: Long,
+        block: suspend (ServerLibraryAccess) -> T,
+    ): T = runBlocking { state.withProfileLibrary(profileId, block) }
+
+    private fun <T> mutateProfileLibrary(
+        profileId: Long,
+        block: suspend (ServerLibraryAccess) -> T,
+    ): T =
+        runBlocking {
+            val mutex = libraryMutationLocks.computeIfAbsent(profileId) { Mutex() }
+            mutex.withLock { state.withProfileLibrary(profileId, block) }
+        }
+
+    private fun libraryRoutes(exchange: HttpExchange) {
+        val path = exchange.requestURI.path
+        val query = parseQuery(exchange.requestURI.rawQuery)
+
+        if (path == "/api/library/overview") {
+            requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
+            val productAuth = authorizeProduct(exchange) ?: return
+            val root = config.profileRoot(productAuth.profileId)
+            val payload =
+                readProfileLibrary(productAuth.profileId) { access ->
+                    ServerLibrary.overview(
+                        access.state,
+                        productAuth.profileId,
+                        productAuth.profileName,
+                        root,
+                    )
+                }
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        if (path == "/api/library/tracks") {
+            requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
+            val productAuth = authorizeProduct(exchange) ?: return
+            val root = config.profileRoot(productAuth.profileId)
+            val payload =
+                readProfileLibrary(productAuth.profileId) { access ->
+                    ServerLibrary.tracks(access.state, root, query)
+                }
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        LIBRARY_TRACK_FAVORITE.matchEntire(path)?.let { match ->
+            requireMethod(exchange, setOf("PUT"), "PUT")
+            val session = authorizeLibraryWrite(exchange)
+            val id = match.groupValues[1]
+            val body = readLibraryJson(exchange)
+            val liked = ServerLibrary.parseRequiredBoolean(body, "liked")
+            val root = config.profileRoot(session.profile.id)
+            val payload =
+                mutateProfileLibrary(session.profile.id) { access ->
+                    val track = ServerLibrary.requireTrack(access.state, id)
+                    access.setFavorite(track, liked)
+                    val updated = ServerLibrary.libraryTrack(access.state, id)
+                    JSONObject()
+                        .put("trackId", id)
+                        .put("liked", updated?.liked ?: liked)
+                }
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        LIBRARY_TRACK.matchEntire(path)?.let { match ->
+            requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
+            val productAuth = authorizeProduct(exchange) ?: return
+            val id = match.groupValues[1]
+            val root = config.profileRoot(productAuth.profileId)
+            val payload =
+                readProfileLibrary(productAuth.profileId) { access ->
+                    ServerLibrary.trackDetail(access.state, root, id)
+                }
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        if (path == "/api/library/playlists") {
+            requireMethod(exchange, setOf("GET", "HEAD", "POST"), "GET, HEAD, POST")
+            if (exchange.requestMethod == "POST") {
+                val session = authorizeLibraryWrite(exchange)
+                val body = readLibraryJson(exchange)
+                val name = ServerLibrary.parseName(body.opt("name"))
+                val description =
+                    if (body.has("description")) {
+                        ServerLibrary.parseDescription(body.opt("description"))
+                    } else {
+                        ""
+                    }
+                val coverUrl =
+                    if (body.has("coverUrl")) ServerLibrary.parseCoverUrl(body.opt("coverUrl")) else ""
+                val mixEnabled =
+                    if (body.has("mixEnabled")) {
+                        ServerLibrary.parseBoolean(body.opt("mixEnabled"), "mixEnabled")
+                    } else {
+                        false
+                    }
+                val trackIds =
+                    if (body.has("trackIds")) {
+                        ServerLibrary.parseTrackIds(body.opt("trackIds"))
+                    } else {
+                        emptyList()
+                    }
+                val root = config.profileRoot(session.profile.id)
+                val payload =
+                    mutateProfileLibrary(session.profile.id) { access ->
+                        for (trackId in trackIds) {
+                            if (ServerLibrary.libraryTrack(access.state, trackId) == null) {
+                                throw ServerLibrary.notFound("Track not found.")
+                            }
+                        }
+                        val created =
+                            access.createPlaylist(
+                                name = name,
+                                tracks = trackIds.distinct(),
+                                description = description,
+                                coverUrl = coverUrl,
+                                mixEnabled = mixEnabled,
+                            )
+                        val playlist =
+                            access.state.playlists.firstOrNull { it.id == created }
+                                ?: throw ApiError(500, "internal", "Playlist could not be loaded.")
+                        JSONObject()
+                            .put("playlist", ServerLibrary.playlistDto(playlist, access.state, root))
+                    }
+                sendJson(exchange, 201, payload, noStore = true)
+            } else {
+                val productAuth = authorizeProduct(exchange) ?: return
+                val root = config.profileRoot(productAuth.profileId)
+                val payload =
+                    readProfileLibrary(productAuth.profileId) { access ->
+                        ServerLibrary.playlists(access.state, root, query)
+                    }
+                sendJson(exchange, 200, payload, noStore = true)
+            }
+            return
+        }
+
+        LIBRARY_PLAYLIST_TRACKS.matchEntire(path)?.let { match ->
+            requireMethod(exchange, setOf("POST", "DELETE"), "POST, DELETE")
+            val session = authorizeLibraryWrite(exchange)
+            val playlistId =
+                match.groupValues[1].toLongOrNull()
+                    ?: throw ServerLibrary.notFound("Playlist not found.")
+            val body = readLibraryJson(exchange)
+            if (!body.has("trackIds")) {
+                throw ServerLibrary.validationError(
+                    "trackIds",
+                    "Field 'trackIds' is required.",
+                )
+            }
+            val trackIds = ServerLibrary.parseTrackIds(body.opt("trackIds"))
+            val root = config.profileRoot(session.profile.id)
+            val payload =
+                mutateProfileLibrary(session.profile.id) { access ->
+                    val playlist = ServerLibrary.requirePlaylist(access.state, playlistId)
+                    val distinct = trackIds.distinct()
+                    if (exchange.requestMethod == "POST") {
+                        for (trackId in distinct) {
+                            if (ServerLibrary.libraryTrack(access.state, trackId) == null) {
+                                throw ServerLibrary.notFound("Track not found.")
+                            }
+                        }
+                        if (distinct.isNotEmpty()) {
+                            access.addToPlaylist(playlistId, distinct)
+                        }
+                    } else {
+                        val members = playlist.tracks.toSet()
+                        for (trackId in distinct) {
+                            if (
+                                trackId !in members &&
+                                    ServerLibrary.libraryTrack(access.state, trackId) == null
+                            ) {
+                                throw ServerLibrary.notFound("Track not found.")
+                            }
+                        }
+                        if (distinct.isNotEmpty()) {
+                            access.removeFromPlaylist(playlistId, distinct)
+                        }
+                    }
+                    val updated = ServerLibrary.requirePlaylist(access.state, playlistId)
+                    JSONObject()
+                        .put("playlist", ServerLibrary.playlistDto(updated, access.state, root))
+                }
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        LIBRARY_PLAYLIST_ORDER.matchEntire(path)?.let { match ->
+            requireMethod(exchange, setOf("PUT"), "PUT")
+            val session = authorizeLibraryWrite(exchange)
+            val playlistId =
+                match.groupValues[1].toLongOrNull()
+                    ?: throw ServerLibrary.notFound("Playlist not found.")
+            val body = readLibraryJson(exchange)
+            if (!body.has("trackIds")) {
+                throw ServerLibrary.validationError(
+                    "trackIds",
+                    "Field 'trackIds' is required.",
+                )
+            }
+            val trackIds = ServerLibrary.parseTrackIds(body.opt("trackIds"))
+            val root = config.profileRoot(session.profile.id)
+            val payload =
+                mutateProfileLibrary(session.profile.id) { access ->
+                    val playlist = ServerLibrary.requirePlaylist(access.state, playlistId)
+                    val members = playlist.tracks.toSet()
+                    for (trackId in trackIds) {
+                        if (trackId in members) continue
+                        if (ServerLibrary.libraryTrack(access.state, trackId) == null) {
+                            throw ServerLibrary.notFound("Track not found.")
+                        }
+                        throw ServerLibrary.validationError(
+                            "trackIds",
+                            "Track is not a member of the playlist.",
+                        )
+                    }
+                    if (trackIds.isNotEmpty()) {
+                        access.reorderPlaylist(playlistId, trackIds.distinct())
+                    }
+                    val updated = ServerLibrary.requirePlaylist(access.state, playlistId)
+                    JSONObject()
+                        .put(
+                            "playlist",
+                            ServerLibrary.playlistDto(updated, access.state, root),
+                        )
+                }
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        LIBRARY_PLAYLIST.matchEntire(path)?.let { match ->
+            requireMethod(
+                exchange,
+                setOf("GET", "HEAD", "PATCH", "DELETE"),
+                "GET, HEAD, PATCH, DELETE",
+            )
+            when (exchange.requestMethod) {
+                "GET", "HEAD" -> {
+                    val productAuth = authorizeProduct(exchange) ?: return
+                    val playlistId =
+                        match.groupValues[1].toLongOrNull()
+                            ?: throw ServerLibrary.notFound("Playlist not found.")
+                    val profileRoot = config.profileRoot(productAuth.profileId)
+                    val payload =
+                        readProfileLibrary(productAuth.profileId) { access ->
+                            ServerLibrary.playlistDetail(
+                                access.state,
+                                profileRoot,
+                                playlistId,
+                                query,
+                            )
+                        }
+                    sendJson(exchange, 200, payload, noStore = true)
+                }
+                "PATCH" -> {
+                    val session = authorizeLibraryWrite(exchange)
+                    val playlistId =
+                        match.groupValues[1].toLongOrNull()
+                            ?: throw ServerLibrary.notFound("Playlist not found.")
+                    val body = readLibraryJson(exchange)
+                    val newName =
+                        if (body.has("name")) ServerLibrary.parseName(body.opt("name")) else null
+                    val newDescription =
+                        if (body.has("description")) {
+                            ServerLibrary.parseDescription(body.opt("description"))
+                        } else {
+                            null
+                        }
+                    val newCover =
+                        if (body.has("coverUrl")) {
+                            ServerLibrary.parseCoverUrl(body.opt("coverUrl"))
+                        } else {
+                            null
+                        }
+                    val newMix =
+                        if (body.has("mixEnabled")) {
+                            ServerLibrary.parseBoolean(body.opt("mixEnabled"), "mixEnabled")
+                        } else {
+                            null
+                        }
+                    val profileRoot = config.profileRoot(session.profile.id)
+                    val payload =
+                        mutateProfileLibrary(session.profile.id) { access ->
+                            var current = ServerLibrary.requirePlaylist(access.state, playlistId)
+                            if (newName != null && newName != current.name) {
+                                access.renamePlaylist(playlistId, newName)
+                                current = ServerLibrary.requirePlaylist(access.state, playlistId)
+                            }
+                            val description = newDescription ?: current.description
+                            val cover = newCover ?: current.coverUrl
+                            if (
+                                description != current.description || cover != current.coverUrl
+                            ) {
+                                access.updatePlaylistMetadata(playlistId, description, cover)
+                            }
+                            if (newMix != null && newMix != current.mixEnabled) {
+                                access.setPlaylistMixEnabled(playlistId, newMix)
+                            }
+                            val updated = ServerLibrary.requirePlaylist(access.state, playlistId)
+                            JSONObject()
+                                .put(
+                                    "playlist",
+                                    ServerLibrary.playlistDto(updated, access.state, profileRoot),
+                                )
+                        }
+                    sendJson(exchange, 200, payload, noStore = true)
+                }
+                "DELETE" -> {
+                    val session = authorizeLibraryWrite(exchange)
+                    val playlistId =
+                        match.groupValues[1].toLongOrNull()
+                            ?: throw ServerLibrary.notFound("Playlist not found.")
+                    val payload =
+                        mutateProfileLibrary(session.profile.id) { access ->
+                            ServerLibrary.requirePlaylist(access.state, playlistId)
+                            access.deletePlaylist(playlistId)
+                            JSONObject().put("ok", true)
+                        }
+                    sendJson(exchange, 200, payload, noStore = true)
+                }
+            }
+            return
+        }
+
+        if (path == "/api/library/albums") {
+            requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
+            val productAuth = authorizeProduct(exchange) ?: return
+            val root = config.profileRoot(productAuth.profileId)
+            val payload =
+                readProfileLibrary(productAuth.profileId) { access ->
+                    ServerLibrary.albums(access.state, root, query)
+                }
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        LIBRARY_ALBUM.matchEntire(path)?.let { match ->
+            requireMethod(exchange, setOf("GET", "HEAD", "PATCH"), "GET, HEAD, PATCH")
+            val albumId = match.groupValues[1]
+            when (exchange.requestMethod) {
+                "GET", "HEAD" -> {
+                    val productAuth = authorizeProduct(exchange) ?: return
+                    val root = config.profileRoot(productAuth.profileId)
+                    val payload =
+                        readProfileLibrary(productAuth.profileId) { access ->
+                            ServerLibrary.albumDetail(access.state, root, albumId, query)
+                        }
+                    sendJson(exchange, 200, payload, noStore = true)
+                }
+                "PATCH" -> {
+                    val session = authorizeLibraryWrite(exchange)
+                    val body = readLibraryJson(exchange)
+                    val titlePresent = body.has("title")
+                    val newTitle =
+                        if (titlePresent) {
+                            ServerLibrary.parseNonBlankString(body.opt("title"), "title")
+                        } else {
+                            null
+                        }
+                    val artistPresent = body.has("artist")
+                    val newArtist =
+                        if (artistPresent) {
+                            ServerLibrary.parseNonBlankString(body.opt("artist"), "artist")
+                        } else {
+                            null
+                        }
+                    val yearPresent = body.has("year")
+                    val newYear =
+                        if (yearPresent) {
+                            ServerLibrary.parseStringOrEmpty(body.opt("year"), "year")
+                        } else {
+                            null
+                        }
+                    val genrePresent = body.has("genre")
+                    val newGenre =
+                        if (genrePresent) {
+                            ServerLibrary.parseStringOrEmpty(body.opt("genre"), "genre")
+                        } else {
+                            null
+                        }
+                    val coverPresent = body.has("coverUrl")
+                    val newCover =
+                        if (coverPresent) ServerLibrary.parseCoverUrl(body.opt("coverUrl")) else null
+                    val anyField =
+                        titlePresent || artistPresent || yearPresent || genrePresent || coverPresent
+                    val root = config.profileRoot(session.profile.id)
+                    val payload =
+                        mutateProfileLibrary(session.profile.id) { access ->
+                            val album = ServerLibrary.requireAlbum(access.state, albumId)
+                            if (!anyField) {
+                                JSONObject()
+                                    .put(
+                                        "album",
+                                        ServerLibrary.albumDto(album, access.state, root),
+                                    )
+                            } else {
+                                access.updateAlbumMetadata(
+                                    id = albumId,
+                                    title = newTitle ?: album.title,
+                                    artist = newArtist ?: album.artist,
+                                    year = newYear ?: album.year,
+                                    coverUrl = newCover ?: album.coverUrl,
+                                    genre = newGenre ?: album.genre,
+                                )
+                                val updated = ServerLibrary.requireAlbum(access.state, albumId)
+                                JSONObject()
+                                    .put(
+                                        "album",
+                                        ServerLibrary.albumDto(updated, access.state, root),
+                                    )
+                            }
+                        }
+                    sendJson(exchange, 200, payload, noStore = true)
+                }
+            }
+            return
+        }
+
+        if (path == "/api/library/artists") {
+            requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
+            val productAuth = authorizeProduct(exchange) ?: return
+            val root = config.profileRoot(productAuth.profileId)
+            val payload =
+                readProfileLibrary(productAuth.profileId) { access ->
+                    ServerLibrary.artists(access.state, root, query)
+                }
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        LIBRARY_ARTIST.matchEntire(path)?.let { match ->
+            requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
+            val productAuth = authorizeProduct(exchange) ?: return
+            val artistId = match.groupValues[1]
+            val root = config.profileRoot(productAuth.profileId)
+            val payload =
+                readProfileLibrary(productAuth.profileId) { access ->
+                    ServerLibrary.artistDetail(access.state, root, artistId, query)
+                }
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        if (path == "/api/library/sources") {
+            requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
+            val productAuth = authorizeProduct(exchange) ?: return
+            val payload =
+                readProfileLibrary(productAuth.profileId) { access ->
+                    ServerLibrary.sources(access.state)
+                }
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        if (path == "/api/library/search") {
+            requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
+            val productAuth = authorizeProduct(exchange) ?: return
+            val root = config.profileRoot(productAuth.profileId)
+            val payload =
+                readProfileLibrary(productAuth.profileId) { access ->
+                    ServerLibrary.search(access.state, root, query)
+                }
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        LIBRARY_ARTWORK.matchEntire(path)?.let { match ->
+            requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
+            val productAuth = authorizeProduct(exchange) ?: return
+            val kind = match.groupValues[1]
+            val id = match.groupValues[2]
+            val root = config.profileRoot(productAuth.profileId)
+            val payload =
+                readProfileLibrary(productAuth.profileId) { access ->
+                    ServerLibrary.resolveArtwork(access.state, root, kind, id)
+                }
+            sendArtwork(exchange, payload)
+            return
+        }
+
+        throw ApiError(404, "not_found", "Not found.")
+    }
+
+    private fun readLibraryJson(exchange: HttpExchange): JSONObject {
+        val declared = exchange.requestHeaders.getFirst("Content-Length")?.toLongOrNull()
+        if (declared != null && declared > MAX_BODY_BYTES) {
+            throw ApiError(413, "payload_too_large", "Request body is too large.")
+        }
+        val bytes =
+            try {
+                val output = ByteArrayOutputStream()
+                exchange.requestBody.use { input ->
+                    val buffer = ByteArray(8 * 1024)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_BODY_BYTES) {
+                            throw ApiError(413, "payload_too_large", "Request body is too large.")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
+                output.toByteArray()
+            } catch (error: ApiError) {
+                throw error
+            } catch (_: IOException) {
+                throw ServerLibrary.validationError(null, "Could not read request body.")
+            }
+        if (bytes.isEmpty()) return JSONObject()
+        val contentType = exchange.requestHeaders.getFirst("Content-Type").orEmpty()
+        if (
+            !contentType
+                .substringBefore(';')
+                .trim()
+                .equals("application/json", ignoreCase = true)
+        ) {
+            throw ServerLibrary.validationError(
+                null,
+                "Content-Type must be application/json.",
+            )
+        }
+        val text = String(bytes, Charsets.UTF_8)
+        if (text.isBlank()) return JSONObject()
+        return try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            throw ServerLibrary.validationError(null, "Malformed JSON body.")
+        }
+    }
+
+    private fun sendArtwork(exchange: HttpExchange, payload: ArtworkPayload) {
+        exchange.responseHeaders.apply {
+            set("Content-Type", payload.contentType)
+            set("X-Content-Type-Options", "nosniff")
+            set("Cache-Control", "private, max-age=300")
+        }
+        if (exchange.requestMethod == "HEAD") {
+            exchange.responseHeaders.set("Content-Length", payload.bytes.size.toString())
+            exchange.sendResponseHeaders(200, -1)
+            return
+        }
+        exchange.sendResponseHeaders(200, payload.bytes.size.toLong())
+        try {
+            exchange.responseBody.use { it.write(payload.bytes) }
+        } catch (_: IOException) {
+            // Client disconnected while the body was being written.
         }
     }
 
@@ -978,5 +1593,13 @@ class HttpApi(
         const val SESSION_COOKIE_NAME = "mlib_session"
         const val MAX_BODY_BYTES = 64 * 1024
         val ADMIN_ACTION = Regex("^/api/admin/accounts/([0-9]+)/(disable|enable|revoke-sessions)$")
+        val LIBRARY_TRACK = Regex("^/api/library/tracks/([^/]+)$")
+        val LIBRARY_TRACK_FAVORITE = Regex("^/api/library/tracks/([^/]+)/favorite$")
+        val LIBRARY_PLAYLIST = Regex("^/api/library/playlists/([^/]+)$")
+        val LIBRARY_PLAYLIST_TRACKS = Regex("^/api/library/playlists/([^/]+)/tracks$")
+        val LIBRARY_PLAYLIST_ORDER = Regex("^/api/library/playlists/([^/]+)/order$")
+        val LIBRARY_ALBUM = Regex("^/api/library/albums/([^/]+)$")
+        val LIBRARY_ARTIST = Regex("^/api/library/artists/([^/]+)$")
+        val LIBRARY_ARTWORK = Regex("^/api/library/artwork/([^/]+)/(.+)$")
     }
 }

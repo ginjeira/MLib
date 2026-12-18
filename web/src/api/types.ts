@@ -327,3 +327,231 @@ export interface OnboardingCloudSyncRequest {
 export interface OnboardingSourcesRequest {
   sourceIds: string[];
 }
+
+export interface Paged<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextCursor: string | null;
+}
+
+export interface Track {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  size: number;
+  source: string;
+  sourceId: string | null;
+  liked: boolean;
+  local: boolean;
+  offline: boolean;
+  available: boolean;
+  year: string;
+  genre: string;
+  artworkUrl: string | null;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  description: string;
+  artworkUrl: string | null;
+  mixEnabled: boolean;
+  trackCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Album {
+  id: string;
+  title: string;
+  artist: string;
+  year: string;
+  genre: string;
+  artworkUrl: string | null;
+  autoDetected: boolean;
+  trackCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Artist {
+  id: string;
+  name: string;
+  trackCount: number;
+  albumCount: number;
+  artworkUrl: string | null;
+}
+
+export interface LibrarySource {
+  id: string;
+  title: string;
+  kind: 'profile' | 'chat';
+  profile: boolean;
+  trackCount: number;
+  indexed: boolean;
+  fullyIndexed: boolean;
+}
+
+export type Source = LibrarySource;
+
+export interface LibraryOverviewResponse {
+  profile: { id: string; name: string };
+  counts: {
+    tracks: number;
+    favorites: number;
+    playlists: number;
+    albums: number;
+    artists: number;
+    sources: number;
+  };
+  recent: Track[];
+  playlists: Playlist[];
+  albums: Album[];
+  sources: LibrarySource[];
+}
+
+export type TrackSort =
+  | 'date'
+  | 'title'
+  | 'artist'
+  | 'album'
+  | 'duration'
+  | 'year'
+  | 'source';
+export type PlaylistSort = 'title' | 'created' | 'updated' | 'tracks';
+export type AlbumSort = 'artist' | 'title' | 'year' | 'date' | 'created' | 'tracks';
+export type ArtistSort = 'name' | 'tracks' | 'albums';
+export type SortOrder = 'asc' | 'desc';
+
+export interface PageQuery {
+  limit?: number;
+  offset?: number;
+}
+
+export interface TrackListQuery extends PageQuery {
+  sort?: TrackSort;
+  order?: SortOrder;
+  q?: string;
+  source?: string;
+  favorite?: boolean;
+  offline?: boolean;
+  album?: string;
+  artist?: string;
+}
+
+export interface PlaylistListQuery extends PageQuery {
+  sort?: PlaylistSort;
+  order?: SortOrder;
+  q?: string;
+}
+
+export interface AlbumListQuery extends PageQuery {
+  sort?: AlbumSort;
+  order?: SortOrder;
+  q?: string;
+}
+
+export interface ArtistListQuery extends PageQuery {
+  sort?: ArtistSort;
+  order?: SortOrder;
+  q?: string;
+}
+
+export interface SearchQuery {
+  q: string;
+  limit?: number;
+}
+
+export interface TrackResponse {
+  track: Track;
+}
+
+export type TrackDetailResponse = TrackResponse;
+
+export interface TrackFavoriteRequest {
+  liked: boolean;
+}
+
+export interface TrackFavoriteResponse {
+  trackId: string;
+  liked: boolean;
+}
+
+export type FavoriteResponse = TrackFavoriteResponse;
+
+export interface CreatePlaylistRequest {
+  name: string;
+  description?: string;
+  coverUrl?: string;
+  mixEnabled?: boolean;
+  trackIds?: string[];
+}
+
+export interface UpdatePlaylistRequest {
+  name?: string;
+  description?: string;
+  coverUrl?: string;
+  mixEnabled?: boolean;
+}
+
+export interface PlaylistResponse {
+  playlist: Playlist;
+}
+
+export interface PlaylistDetailResponse {
+  playlist: Playlist;
+  tracks: Paged<Track>;
+}
+
+export interface PlaylistTracksRequest {
+  trackIds: string[];
+}
+
+export interface PlaylistOrderRequest {
+  trackIds: string[];
+}
+
+export interface AlbumResponse {
+  album: Album;
+}
+
+export interface AlbumDetailResponse {
+  album: Album;
+  tracks: Paged<Track>;
+}
+
+export interface UpdateAlbumRequest {
+  title?: string;
+  artist?: string;
+  year?: string;
+  genre?: string;
+  coverUrl?: string;
+}
+
+export interface ArtistDetailResponse {
+  artist: Artist;
+  albums: Album[];
+  tracks: Paged<Track>;
+}
+
+export interface LibrarySourcesResponse {
+  items: LibrarySource[];
+  total: number;
+}
+
+export interface SearchGroup<T> {
+  items: T[];
+  total: number;
+}
+
+export interface LibrarySearchResponse {
+  query: string;
+  tracks: SearchGroup<Track>;
+  albums: SearchGroup<Album>;
+  artists: SearchGroup<Artist>;
+  playlists: SearchGroup<Playlist>;
+}

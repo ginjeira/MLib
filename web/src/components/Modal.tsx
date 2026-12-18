@@ -6,10 +6,11 @@ interface ModalProps {
   titleId: string;
   closeLabel: string;
   onClose: () => void;
+  className?: string;
   children: ReactNode;
 }
 
-export function Modal({ open, titleId, closeLabel, onClose, children }: ModalProps) {
+export function Modal({ open, titleId, closeLabel, onClose, className, children }: ModalProps) {
   const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -39,7 +40,12 @@ export function Modal({ open, titleId, closeLabel, onClose, children }: ModalPro
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <div
+        className={`modal${className ? ` ${className}` : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+      >
         <button
           ref={closeRef}
           type="button"

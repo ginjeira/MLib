@@ -2,6 +2,27 @@ import {
   ApiError,
   type AccountActionResponse,
   type AdminAccountsResponse,
+  type AlbumDetailResponse,
+  type AlbumListQuery,
+  type AlbumResponse,
+  type ArtistDetailResponse,
+  type ArtistListQuery,
+  type CreatePlaylistRequest,
+  type LibraryOverviewResponse,
+  type LibrarySearchResponse,
+  type LibrarySourcesResponse,
+  type PlaylistDetailResponse,
+  type PlaylistListQuery,
+  type PlaylistOrderRequest,
+  type PlaylistResponse,
+  type PlaylistTracksRequest,
+  type SearchQuery,
+  type TrackFavoriteRequest,
+  type TrackFavoriteResponse,
+  type TrackListQuery,
+  type TrackResponse,
+  type UpdateAlbumRequest,
+  type UpdatePlaylistRequest,
   type AdminCreateAccountRequest,
   type AdminCreateAccountResponse,
   type ApiErrorEnvelope,
@@ -20,6 +41,12 @@ import {
   type OnboardingReconfigureRequest,
   type OnboardingSourcesRequest,
   type OnboardingStatusResponse,
+  type Paged as PagedResponse,
+  type PageQuery,
+  type Playlist,
+  type Album,
+  type Artist,
+  type Track,
   type SessionResponse,
   type TelegramCodeRequest,
   type TelegramPasswordRequest,
@@ -49,6 +76,7 @@ export interface ApiClient {
   request<T>(path: string, options?: RequestOptions): Promise<T>;
   setCsrfToken(token: string | null): void;
   getCsrfToken(): string | null;
+  setUnauthorizedHandler(handler: (() => void | Promise<void>) | null): void;
   getVersion(signal?: AbortSignal): Promise<VersionResponse>;
   getHealth(signal?: AbortSignal): Promise<HealthResponse>;
   getSession(signal?: AbortSignal): Promise<SessionResponse>;
@@ -106,6 +134,76 @@ export interface ApiClient {
     query?: string,
     signal?: AbortSignal,
   ): Promise<OnboardingChatsResponse>;
+  getLibraryOverview(signal?: AbortSignal): Promise<LibraryOverviewResponse>;
+  getLibraryTracks(query?: TrackListQuery, signal?: AbortSignal): Promise<PagedResponse<Track>>;
+  getLibraryTrack(id: string, signal?: AbortSignal): Promise<TrackResponse>;
+  setTrackFavorite(
+    id: string,
+    body: TrackFavoriteRequest,
+    signal?: AbortSignal,
+  ): Promise<TrackFavoriteResponse>;
+  getLibraryPlaylists(
+    query?: PlaylistListQuery,
+    signal?: AbortSignal,
+  ): Promise<PagedResponse<Playlist>>;
+  createPlaylist(
+    body: CreatePlaylistRequest,
+    signal?: AbortSignal,
+  ): Promise<PlaylistResponse>;
+  getLibraryPlaylist(
+    id: string,
+    query?: PageQuery,
+    signal?: AbortSignal,
+  ): Promise<PlaylistDetailResponse>;
+  updatePlaylist(
+    id: string,
+    body: UpdatePlaylistRequest,
+    signal?: AbortSignal,
+  ): Promise<PlaylistResponse>;
+  deletePlaylist(id: string, signal?: AbortSignal): Promise<OkResponse>;
+  addPlaylistTracks(
+    id: string,
+    body: PlaylistTracksRequest,
+    signal?: AbortSignal,
+  ): Promise<PlaylistResponse>;
+  removePlaylistTracks(
+    id: string,
+    body: PlaylistTracksRequest,
+    signal?: AbortSignal,
+  ): Promise<PlaylistResponse>;
+  reorderPlaylistTracks(
+    id: string,
+    body: PlaylistOrderRequest,
+    signal?: AbortSignal,
+  ): Promise<PlaylistResponse>;
+  getLibraryAlbums(
+    query?: AlbumListQuery,
+    signal?: AbortSignal,
+  ): Promise<PagedResponse<Album>>;
+  getLibraryAlbum(
+    id: string,
+    query?: PageQuery,
+    signal?: AbortSignal,
+  ): Promise<AlbumDetailResponse>;
+  updateAlbum(
+    id: string,
+    body: UpdateAlbumRequest,
+    signal?: AbortSignal,
+  ): Promise<AlbumResponse>;
+  getLibraryArtists(
+    query?: ArtistListQuery,
+    signal?: AbortSignal,
+  ): Promise<PagedResponse<Artist>>;
+  getLibraryArtist(
+    id: string,
+    query?: PageQuery,
+    signal?: AbortSignal,
+  ): Promise<ArtistDetailResponse>;
+  getLibrarySources(signal?: AbortSignal): Promise<LibrarySourcesResponse>;
+  searchLibrary(
+    query: SearchQuery,
+    signal?: AbortSignal,
+  ): Promise<LibrarySearchResponse>;
 }
 
 function normaliseBaseUrl(baseUrl: string): string {
@@ -115,6 +213,19 @@ function normaliseBaseUrl(baseUrl: string): string {
 function buildUrl(baseUrl: string, path: string): string {
   if (!baseUrl) return path;
   return `${baseUrl}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+type QueryValue = string | number | boolean | undefined | null;
+
+function withQuery(path: string, params: Array<[string, QueryValue]>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of params) {
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'string' && value.length === 0) continue;
+    search.set(key, String(value));
+  }
+  const queryString = search.toString();
+  return queryString.length > 0 ? `${path}?${queryString}` : path;
 }
 
 function parseEnvelope(payload: unknown): ApiErrorEnvelope | null {
@@ -165,6 +276,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   const baseUrl = normaliseBaseUrl(options.baseUrl ?? DEFAULT_BASE_URL);
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   let csrfToken: string | null = null;
+  let unauthorizedHandler: (() => void | Promise<void>) | null = null;
 
   const request = async <T>(path: string, requestOptions: RequestOptions = {}): Promise<T> => {
     const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
@@ -221,6 +333,9 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 
       if (!response.ok) {
         const envelope = parseEnvelope(payload);
+        if (response.status === 401 && path.startsWith('/api/library') && unauthorizedHandler) {
+          void Promise.resolve(unauthorizedHandler()).catch(() => undefined);
+        }
         const retryAfter = parseRetryAfter(response.headers?.get?.('Retry-After'));
         throw new ApiError(envelope?.message ?? `Request failed with status ${response.status}.`, {
           code: envelope?.code ?? 'http_error',
@@ -420,6 +535,146 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         signal,
       });
     },
+    setUnauthorizedHandler: (handler) => {
+      unauthorizedHandler = handler;
+    },
+    getLibraryOverview: (signal?: AbortSignal) =>
+      request<LibraryOverviewResponse>('/api/library/overview', { signal }),
+    getLibraryTracks: (query: TrackListQuery = {}, signal?: AbortSignal) =>
+      request<PagedResponse<Track>>(
+        withQuery('/api/library/tracks', [
+          ['limit', query.limit],
+          ['offset', query.offset],
+          ['sort', query.sort],
+          ['order', query.order],
+          ['q', query.q],
+          ['source', query.source],
+          ['favorite', query.favorite],
+          ['offline', query.offline],
+          ['album', query.album],
+          ['artist', query.artist],
+        ]),
+        { signal },
+      ),
+    getLibraryTrack: (id: string, signal?: AbortSignal) =>
+      request<TrackResponse>(`/api/library/tracks/${encodeURIComponent(id)}`, { signal }),
+    setTrackFavorite: (
+      id: string,
+      body: TrackFavoriteRequest,
+      signal?: AbortSignal,
+    ) =>
+      sendJson<TrackFavoriteResponse>(
+        `/api/library/tracks/${encodeURIComponent(id)}/favorite`,
+        'PUT',
+        body,
+        { signal },
+      ),
+    getLibraryPlaylists: (query: PlaylistListQuery = {}, signal?: AbortSignal) =>
+      request<PagedResponse<Playlist>>(
+        withQuery('/api/library/playlists', [
+          ['limit', query.limit],
+          ['offset', query.offset],
+          ['sort', query.sort],
+          ['order', query.order],
+          ['q', query.q],
+        ]),
+        { signal },
+      ),
+    createPlaylist: (body: CreatePlaylistRequest, signal?: AbortSignal) =>
+      sendJson<PlaylistResponse>('/api/library/playlists', 'POST', body, { signal }),
+    getLibraryPlaylist: (id: string, query: PageQuery = {}, signal?: AbortSignal) =>
+      request<PlaylistDetailResponse>(
+        withQuery(`/api/library/playlists/${encodeURIComponent(id)}`, [
+          ['limit', query.limit],
+          ['offset', query.offset],
+        ]),
+        { signal },
+      ),
+    updatePlaylist: (id: string, body: UpdatePlaylistRequest, signal?: AbortSignal) =>
+      sendJson<PlaylistResponse>(
+        `/api/library/playlists/${encodeURIComponent(id)}`,
+        'PATCH',
+        body,
+        { signal },
+      ),
+    deletePlaylist: (id: string, signal?: AbortSignal) =>
+      request<OkResponse>(`/api/library/playlists/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        signal,
+      }),
+    addPlaylistTracks: (id: string, body: PlaylistTracksRequest, signal?: AbortSignal) =>
+      sendJson<PlaylistResponse>(
+        `/api/library/playlists/${encodeURIComponent(id)}/tracks`,
+        'POST',
+        body,
+        { signal },
+      ),
+    removePlaylistTracks: (id: string, body: PlaylistTracksRequest, signal?: AbortSignal) =>
+      sendJson<PlaylistResponse>(
+        `/api/library/playlists/${encodeURIComponent(id)}/tracks`,
+        'DELETE',
+        body,
+        { signal },
+      ),
+    reorderPlaylistTracks: (id: string, body: PlaylistOrderRequest, signal?: AbortSignal) =>
+      sendJson<PlaylistResponse>(
+        `/api/library/playlists/${encodeURIComponent(id)}/order`,
+        'PUT',
+        body,
+        { signal },
+      ),
+    getLibraryAlbums: (query: AlbumListQuery = {}, signal?: AbortSignal) =>
+      request<PagedResponse<Album>>(
+        withQuery('/api/library/albums', [
+          ['limit', query.limit],
+          ['offset', query.offset],
+          ['sort', query.sort],
+          ['order', query.order],
+          ['q', query.q],
+        ]),
+        { signal },
+      ),
+    getLibraryAlbum: (id: string, query: PageQuery = {}, signal?: AbortSignal) =>
+      request<AlbumDetailResponse>(
+        withQuery(`/api/library/albums/${encodeURIComponent(id)}`, [
+          ['limit', query.limit],
+          ['offset', query.offset],
+        ]),
+        { signal },
+      ),
+    updateAlbum: (id: string, body: UpdateAlbumRequest, signal?: AbortSignal) =>
+      sendJson<AlbumResponse>(`/api/library/albums/${encodeURIComponent(id)}`, 'PATCH', body, {
+        signal,
+      }),
+    getLibraryArtists: (query: ArtistListQuery = {}, signal?: AbortSignal) =>
+      request<PagedResponse<Artist>>(
+        withQuery('/api/library/artists', [
+          ['limit', query.limit],
+          ['offset', query.offset],
+          ['sort', query.sort],
+          ['order', query.order],
+          ['q', query.q],
+        ]),
+        { signal },
+      ),
+    getLibraryArtist: (id: string, query: PageQuery = {}, signal?: AbortSignal) =>
+      request<ArtistDetailResponse>(
+        withQuery(`/api/library/artists/${encodeURIComponent(id)}`, [
+          ['limit', query.limit],
+          ['offset', query.offset],
+        ]),
+        { signal },
+      ),
+    getLibrarySources: (signal?: AbortSignal) =>
+      request<LibrarySourcesResponse>('/api/library/sources', { signal }),
+    searchLibrary: (query: SearchQuery, signal?: AbortSignal) =>
+      request<LibrarySearchResponse>(
+        withQuery('/api/library/search', [
+          ['q', query.q],
+          ['limit', query.limit],
+        ]),
+        { signal },
+      ),
   };
 }
 
