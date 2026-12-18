@@ -1008,6 +1008,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                 val metadataOnly =
                     "profile_user=? AND liked=0 AND path='' AND id NOT IN(SELECT track FROM playlist_tracks) AND id NOT IN(SELECT track FROM album_tracks) AND id NOT IN(SELECT track FROM downloads) AND id NOT IN(SELECT track FROM playback_progress)"
                 val values = linkedMapOf<String, Any?>()
+                val affectedAlbums = linkedSetOf<String>()
                 for (id in old) {
                     val gone = mutableListOf<String>()
                     rawQuery("SELECT id FROM tracks WHERE $metadataOnly", arrayOf(id.toString()))
@@ -1020,8 +1021,11 @@ class Library(private val platform: Platform) : AutoCloseable {
                                 arrayOf(track),
                             )
                             .use { c ->
-                                while (c.moveToNext())
-                                    values["album/${c.getString(0)}/member/$track"] = false
+                                while (c.moveToNext()) {
+                                    val albumId = c.getString(0)
+                                    affectedAlbums += albumId
+                                    values["album/$albumId/member/$track"] = false
+                                }
                             }
                         delete("album_tracks", "track=?", arrayOf(track))
                         sync.descriptor(this, track)?.let {
@@ -1033,6 +1037,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                     delete("tracks", metadataOnly, arrayOf(id.toString()))
                     execSQL("UPDATE profiles SET loaded_at=0 WHERE id=?", arrayOf(id))
                 }
+                for (albumId in affectedAlbums) ensureAlbumMetadataSynced(this, albumId, values)
                 if (values.isNotEmpty()) sync.edit(this, values)
             }
             if (removed.isNotEmpty()) reload()
@@ -1221,7 +1226,9 @@ class Library(private val platform: Platform) : AutoCloseable {
             )
             .use { c ->
                 if (!c.moveToFirst()) null
-                else
+                else {
+                    val now = System.currentTimeMillis()
+                    val created = c.getLong(6).takeIf { it > 0L } ?: now
                     JSONObject()
                         .put("title", c.getString(0))
                         .put("artist", c.getString(1))
@@ -1229,9 +1236,59 @@ class Library(private val platform: Platform) : AutoCloseable {
                         .put("cover", c.getString(3))
                         .put("genre", c.getString(4))
                         .put("auto", c.getInt(5) == 1)
-                        .put("created", c.getLong(6))
-                        .put("updated", c.getLong(7))
+                        .put("created", created)
+                        .put("updated", c.getLong(7).takeIf { it > 0L } ?: created)
+                }
             }
+
+    private fun syncRecordExists(db: SqlDatabase, key: String): Boolean =
+        db.rawQuery(
+                "SELECT 1 FROM sync_values WHERE account=? AND key=?",
+                arrayOf(sync.account.toString(), key),
+            )
+            .use { it.moveToFirst() }
+
+    private fun syncRecordTombstoned(db: SqlDatabase, key: String): Boolean =
+        db.rawQuery(
+                "SELECT value FROM sync_values WHERE account=? AND key=?",
+                arrayOf(sync.account.toString(), key),
+            )
+            .use { c ->
+                if (!c.moveToFirst()) false
+                else
+                    runCatching { JSONObject(c.getString(0)).optBoolean("v") }
+                        .getOrDefault(false)
+            }
+
+    private fun ensureAlbumMetadataSynced(
+        db: SqlDatabase,
+        id: String,
+        values: MutableMap<String, Any?>,
+    ) {
+        val key = "album/$id/metadata"
+        if (key in values || syncRecordExists(db, key)) return
+        if (syncRecordTombstoned(db, "album/$id/deleted")) return
+        val metadata = albumMetadata(db, id) ?: return
+        values[key] = metadata
+    }
+
+    private fun ensurePlaylistMixSynced(
+        db: SqlDatabase,
+        playlistId: Long,
+        uid: String,
+        values: MutableMap<String, Any?>,
+    ) {
+        val key = "playlist/$uid/mix"
+        if (key in values || syncRecordExists(db, key)) return
+        if (syncRecordTombstoned(db, "playlist/$uid/deleted")) return
+        val enabled =
+            db.rawQuery(
+                    "SELECT mix_enabled FROM playlists WHERE id=? AND account=?",
+                    arrayOf(playlistId.toString(), sync.account.toString()),
+                )
+                .use { c -> if (c.moveToFirst()) c.getInt(0) == 1 else null } ?: return
+        values[key] = enabled
+    }
 
     suspend fun createOrUpdateAlbum(
         title: String,
@@ -1736,7 +1793,9 @@ class Library(private val platform: Platform) : AutoCloseable {
                     statement.bindString(1,id); statement.bindString(2,track); statement.bindLong(3,index.toLong()); statement.executeInsert()
                 }
             }
-            sync.edit(this,mapOf("album/$id/order" to JSONArray(merged)))
+            val values = linkedMapOf<String, Any?>("album/$id/order" to JSONArray(merged))
+            ensureAlbumMetadataSynced(this, id, values)
+            sync.edit(this, values)
         }
         reload()
     }
@@ -1895,6 +1954,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                 val values = linkedMapOf<String, Any?>("playlist/$uid/order" to JSONArray(ids))
                 for (track in tracks.filter { it in members }) values[
                     "playlist/$uid/member/$track"] = true
+                ensurePlaylistMixSynced(this, playlist, uid, values)
                 sync.references(this, tracks, values)
                 sync.edit(this, values)
             }
@@ -2104,6 +2164,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                         values["playlist/$uid/member/$oldId"] = false
                         if (newId != null) values["playlist/$uid/member/$newId"] = true
                     }
+                    ensurePlaylistMixSynced(this, playlistId, uid, values)
                 }
                 execSQL(
                     "UPDATE playlists SET updated_at=? WHERE id=?",
@@ -2126,6 +2187,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                     "UPDATE albums SET updated_at=? WHERE id=?",
                     arrayOf<Any>(System.currentTimeMillis(), albumId),
                 )
+                ensureAlbumMetadataSynced(this, albumId, values)
             }
             if (referencedTracks.isNotEmpty()) sync.references(this, referencedTracks, values)
             sync.edit(this, values)
@@ -2209,6 +2271,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                     values["playlist/$uid/member/$old"] = false
                     values["playlist/$uid/member/$new"] = true
                 }
+                ensurePlaylistMixSynced(this, playlistId, uid, values)
                 sync.references(this, replacements.map { it.second }, values)
                 sync.edit(this, values)
             }
@@ -2285,6 +2348,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                     values["album/$albumId/member/$old"] = false
                     values["album/$albumId/member/$new"] = true
                 }
+                ensureAlbumMetadataSynced(this, albumId, values)
                 sync.references(this, replacements.map { it.second }, values)
                 sync.edit(this, values)
             }
@@ -2428,6 +2492,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                             ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
                     values["playlist/$uid/order"] = JSONArray(order)
                     if (keeperId in present) values["playlist/$uid/member/$keeperId"] = true
+                    ensurePlaylistMixSynced(db, playlist, uid, values)
                 }
             }
         db.rawQuery(
@@ -2468,6 +2533,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                             ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
                     values["album/$albumId/order"] = JSONArray(order)
                     if (keeperId in present) values["album/$albumId/member/$keeperId"] = true
+                    ensureAlbumMetadataSynced(db, albumId, values)
                 }
             }
         val placeholders = ids.joinToString(",") { "?" }
@@ -2621,6 +2687,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                     "playlist/$uid/order" to JSONArray(remaining)
                 )
                 for (track in tracks) values["playlist/$uid/member/$track"] = false
+                ensurePlaylistMixSynced(this, playlist, uid, values)
                 sync.edit(this, values)
             }
             reload()
@@ -2732,10 +2799,10 @@ class Library(private val platform: Platform) : AutoCloseable {
                         }
                     }
                 execSQL("UPDATE playlists SET updated_at=? WHERE id=?", arrayOf<Any>(System.currentTimeMillis(), id))
-                sync.edit(
-                    this,
-                    mapOf("playlist/${sync.playlistId(this, id)}/order" to JSONArray(merged)),
-                )
+                val uid = sync.playlistId(this, id)
+                val values = linkedMapOf<String, Any?>("playlist/$uid/order" to JSONArray(merged))
+                ensurePlaylistMixSynced(this, id, uid, values)
+                sync.edit(this, values)
             }
             reload()
         }
@@ -3038,6 +3105,7 @@ class Library(private val platform: Platform) : AutoCloseable {
             removedPlaylistMembers[playlistId].orEmpty().forEach {
                 values["playlist/$syncId/member/$it"] = false
             }
+            ensurePlaylistMixSynced(db, playlistId, syncId, values)
         }
         for ((albumId, removed) in affectedAlbums) {
             val remaining =
@@ -3048,6 +3116,7 @@ class Library(private val platform: Platform) : AutoCloseable {
                     .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
             values["album/$albumId/order"] = JSONArray(remaining)
             removed.forEach { values["album/$albumId/member/$it"] = false }
+            ensureAlbumMetadataSynced(db, albumId, values)
         }
         val contentKeys = mutableSetOf<String>()
         for (chunk in ids.chunked(400)) {
@@ -3231,12 +3300,18 @@ class Library(private val platform: Platform) : AutoCloseable {
         withContext(Dispatchers.IO) {
             writableDatabase.transaction {
                 val albumChanges = linkedMapOf<String, Any?>()
+                val affectedAlbums = linkedSetOf<String>()
                 rawQuery(
                     "SELECT album_id,track FROM album_tracks WHERE track IN (SELECT id FROM tracks WHERE chat!=0 OR profile_user!=0)",
                     null,
                 ).use { c ->
-                    while (c.moveToNext()) albumChanges["album/" + c.getString(0) + "/member/" + c.getString(1)] = false
+                    while (c.moveToNext()) {
+                        val albumId = c.getString(0)
+                        affectedAlbums += albumId
+                        albumChanges["album/$albumId/member/${c.getString(1)}"] = false
+                    }
                 }
+                for (albumId in affectedAlbums) ensureAlbumMetadataSynced(this, albumId, albumChanges)
                 sync.edit(this, albumChanges)
                 execSQL("DELETE FROM album_tracks WHERE track IN (SELECT id FROM tracks WHERE chat!=0 OR profile_user!=0)")
                 execSQL(

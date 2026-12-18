@@ -1,18 +1,30 @@
 import { StrictMode } from 'react';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../../auth/AuthProvider';
 import { defaultSession } from '../../test/testUtils';
 import { createPlayerEngine, type PlayerEngine } from '../engine';
 import { PlayerProvider, usePlayer } from '../PlayerProvider';
-import { FakeDeckFactory, MemoryStorage } from './fakeDecks';
+import { FakeDeckFactory, MemoryStorage, makeTrack } from './fakeDecks';
 
 function Probe() {
   const { engine, snapshot } = usePlayer();
   return (
     <div data-testid="probe">
       {engine ? 'ready' : 'none'}:{snapshot.playbackState}
+    </div>
+  );
+}
+
+function QueueProbe() {
+  const { snapshot, actions } = usePlayer();
+  return (
+    <div>
+      <span data-testid="queue">{snapshot.queue.map((track) => track.id).join(',')}</span>
+      <button type="button" onClick={() => actions.removeTracks(['B'])}>
+        remove B
+      </button>
     </div>
   );
 }
@@ -87,6 +99,25 @@ describe('PlayerProvider lifecycle', () => {
 
     unmount();
     expect(destroySpies[destroySpies.length - 1]).toHaveBeenCalled();
+  });
+
+  it('exposes removeTracks through provider actions', () => {
+    const engine = makeEngine('profile-1');
+    engine.playQueue([makeTrack('A'), makeTrack('B'), makeTrack('C')], 0);
+    render(
+      <MemoryRouter>
+        <AuthProvider initialSession={defaultSession}>
+          <PlayerProvider engine={engine}>
+            <QueueProbe />
+          </PlayerProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId('queue')).toHaveTextContent('A,B,C');
+    fireEvent.click(screen.getByRole('button', { name: 'remove B' }));
+    expect(screen.getByTestId('queue')).toHaveTextContent('A,C');
+    expect(engine.getSnapshot().queue.map((track) => track.id)).toEqual(['A', 'C']);
+    expect(engine.getSnapshot().currentTrack?.id).toBe('A');
   });
 
   it('accepts an injected engine and destroys it on logout event', () => {

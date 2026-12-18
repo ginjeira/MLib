@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Modal } from './Modal';
 import { useI18n } from '../i18n/I18nProvider';
 
@@ -10,6 +11,8 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   destructive?: boolean;
   busy?: boolean;
+  className?: string;
+  children?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -23,16 +26,25 @@ export function ConfirmDialog({
   cancelLabel,
   destructive = false,
   busy = false,
+  className,
+  children,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
   const { t } = useI18n();
   return (
-    <Modal open={open} titleId={titleId} closeLabel={cancelLabel ?? t('admin.confirmRevokeCancel')} onClose={onCancel}>
+    <Modal
+      open={open}
+      titleId={titleId}
+      closeLabel={cancelLabel ?? t('admin.confirmRevokeCancel')}
+      onClose={onCancel}
+      className={className}
+    >
       <div className="modal-header">
         <h2 id={titleId}>{title}</h2>
         <p>{body}</p>
       </div>
+      {children}
       <div className="modal-actions">
         <button
           type="button"

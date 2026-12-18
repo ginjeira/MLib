@@ -553,9 +553,18 @@ class CloudSync(private val app: SpotygramApp) {
             }
         }
         quiet(room)
-        val now = System.currentTimeMillis()
-        store.meta("last_sync/${store.account}", now.toString())
-        state.value = SyncState("ready", now)
+        val remaining = runCatching { store.pendingCount() }.getOrDefault(0)
+        if (remaining > 0) {
+            // A bounded delta batch, a snapshot boundary or a concurrent local edit can
+            // leave outbound records behind. Keep syncing and schedule another pass
+            // instead of reporting ready/lastSync while work remains.
+            state.value = state.value.copy(phase = "syncing", error = "")
+            signal()
+        } else {
+            val now = System.currentTimeMillis()
+            store.meta("last_sync/${store.account}", now.toString())
+            state.value = SyncState("ready", now)
+        }
     }
 
     private suspend fun snapshot(room: Long) {

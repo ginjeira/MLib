@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApiClient } from '../api/client';
 import { ApiError } from '../api/types';
-import { libraryErrorKey } from '../utils/library';
+import { libraryErrorKey, removalReasonKey } from '../utils/library';
 import { jsonResponse } from './testUtils';
 
 describe('library API client contract', () => {
@@ -186,6 +186,96 @@ describe('library API client contract', () => {
       expect(call?.headers['X-CSRF-Token']).toBe('csrf-library');
       if (body !== null) expect(call?.headers['Content-Type']).toBe('application/json');
     });
+  });
+
+  it('sends CSRF-protected DELETE requests with JSON bodies for library track removal', async () => {
+    const calls: Array<{ url: string; method: string; body: unknown; headers: Record<string, string> }> = [];
+    const summary = {
+      libraryRemoved: 2,
+      importedDeleted: 0,
+      copiesRemoved: 0,
+      streamOnlyRemoved: 2,
+      telegramMessagesDeleted: 1,
+      profileAudioRemoved: 0,
+      removedTrackIds: ['t1', 't2'],
+      failed: [],
+      skipped: [],
+    };
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      calls.push({
+        url: String(input),
+        method: String(init?.method),
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+        headers,
+      });
+      return jsonResponse(summary);
+    });
+    const client = createApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    client.setCsrfToken('csrf-library');
+
+    const bulk = await client.deleteLibraryTracks({
+      trackIds: ['t1', 't2'],
+      deleteFromTelegram: true,
+    });
+    expect(bulk).toEqual(summary);
+    const single = await client.deleteLibraryTrack('track/1', { deleteFromTelegram: false });
+    expect(single).toEqual(summary);
+    await client.deleteLibraryTrack('track 2');
+
+    expect(calls).toEqual([
+      {
+        url: '/api/library/tracks',
+        method: 'DELETE',
+        body: { trackIds: ['t1', 't2'], deleteFromTelegram: true },
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': 'csrf-library',
+        }),
+      },
+      {
+        url: '/api/library/tracks/track%2F1',
+        method: 'DELETE',
+        body: { deleteFromTelegram: false },
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': 'csrf-library',
+        }),
+      },
+      {
+        url: '/api/library/tracks/track%202',
+        method: 'DELETE',
+        body: {},
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': 'csrf-library',
+        }),
+      },
+    ]);
+  });
+
+  it('maps removal failure reasons to translation keys', () => {
+    expect(removalReasonKey('telegram_permission')).toBe(
+      'library.removal.reason.telegramPermission',
+    );
+    expect(removalReasonKey('telegram_flood')).toBe('library.removal.reason.telegramFlood');
+    expect(removalReasonKey('telegram_offline')).toBe('library.removal.reason.telegramOffline');
+    expect(removalReasonKey('telegram_other')).toBe('library.removal.reason.telegramOther');
+    expect(removalReasonKey('permission')).toBe('library.removal.reason.permission');
+    expect(removalReasonKey('profile_not_owner')).toBe(
+      'library.removal.reason.profileNotOwner',
+    );
+    expect(removalReasonKey('stream_only')).toBe('library.removal.reason.streamOnly');
+    expect(removalReasonKey('path_outside_imports')).toBe(
+      'library.removal.reason.pathOutsideImports',
+    );
+    expect(removalReasonKey('audio_delete_failed')).toBe(
+      'library.removal.reason.audioDeleteFailed',
+    );
+    expect(removalReasonKey('file_delete_failed')).toBe(
+      'library.removal.reason.fileDeleteFailed',
+    );
+    expect(removalReasonKey('unknown_new_reason')).toBe('library.removal.reason.other');
   });
 
   it('maps server error envelopes and statuses to PT/EN error keys', async () => {

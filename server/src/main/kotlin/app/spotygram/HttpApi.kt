@@ -87,9 +87,13 @@ private class AppHttpState(private val app: SpotygramApp, private val cache: Med
         block: suspend (ServerLibraryAccess) -> T,
     ): T =
         block(
-            RealServerLibraryAccess(app.library) { trackId ->
-                prepareAppArtwork(app, trackId)
-            }
+            RealServerLibraryAccess(
+                app.library,
+                prepareArtwork = { trackId -> prepareAppArtwork(app, trackId) },
+                removeHandler = { tracks, deleteFromTelegram ->
+                    app.removeLibraryTracks(tracks, deleteFromTelegram)
+                },
+            )
         )
 }
 
@@ -134,9 +138,13 @@ class RuntimeHttpState(
                 ?: throw ApiError(503, "runtime_unavailable", "Profile runtime is unavailable.")
             real.app.awaitLibrary()
             block(
-                RealServerLibraryAccess(real.app.library) { trackId ->
-                    real.prepareTrackArtwork(trackId)
-                }
+                RealServerLibraryAccess(
+                    real.app.library,
+                    prepareArtwork = { trackId -> real.prepareTrackArtwork(trackId) },
+                    removeHandler = { tracks, deleteFromTelegram ->
+                        real.app.removeLibraryTracks(tracks, deleteFromTelegram)
+                    },
+                )
             )
         }
 
@@ -149,9 +157,13 @@ class RuntimeHttpState(
                 ?: throw ApiError(503, "runtime_unavailable", "Profile runtime is unavailable.")
             real.app.awaitLibrary()
             block(
-                RealServerLibraryAccess(real.app.library) { trackId ->
-                    real.prepareTrackArtwork(trackId)
-                }
+                RealServerLibraryAccess(
+                    real.app.library,
+                    prepareArtwork = { trackId -> real.prepareTrackArtwork(trackId) },
+                    removeHandler = { tracks, deleteFromTelegram ->
+                        real.app.removeLibraryTracks(tracks, deleteFromTelegram)
+                    },
+                )
             )
         }
 }
@@ -661,7 +673,21 @@ class HttpApi(
         }
 
         if (path == "/api/library/tracks") {
-            requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
+            requireMethod(exchange, setOf("GET", "HEAD", "DELETE"), "GET, HEAD, DELETE")
+            if (exchange.requestMethod == "DELETE") {
+                val session = authorizeLibraryWrite(exchange)
+                val body = readLibraryJson(exchange)
+                val trackIds = ServerLibrary.parseRemovalTrackIds(body.opt("trackIds"))
+                val deleteFromTelegram = parseDeleteFromTelegram(body)
+                val payload =
+                    mutateProfileLibrary(session.profile.id) { access ->
+                        val tracks = trackIds.map { ServerLibrary.requireTrack(access.state, it) }
+                        val summary = access.removeLibraryTracks(tracks, deleteFromTelegram)
+                        ServerLibrary.removalSummaryDto(summary)
+                    }
+                sendJson(exchange, 200, payload, noStore = true)
+                return
+            }
             val productAuth = authorizeProduct(exchange) ?: return
             val root = config.profileRoot(productAuth.profileId)
             val payload =
@@ -698,20 +724,37 @@ class HttpApi(
         }
 
         LIBRARY_TRACK.matchEntire(path)?.let { match ->
-            requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
-            val productAuth = authorizeProduct(exchange) ?: return
+            requireMethod(exchange, setOf("GET", "HEAD", "DELETE"), "GET, HEAD, DELETE")
             val id = match.groupValues[1]
-            val root = config.profileRoot(productAuth.profileId)
-            val payload =
-                readProfileLibrary(productAuth.profileId) { access ->
-                    ServerLibrary.trackDetail(
-                        access.state,
-                        root,
-                        id,
-                        access::telegramArtworkAvailable,
-                    )
+            when (exchange.requestMethod) {
+                "GET", "HEAD" -> {
+                    val productAuth = authorizeProduct(exchange) ?: return
+                    val root = config.profileRoot(productAuth.profileId)
+                    val payload =
+                        readProfileLibrary(productAuth.profileId) { access ->
+                            ServerLibrary.trackDetail(
+                                access.state,
+                                root,
+                                id,
+                                access::telegramArtworkAvailable,
+                            )
+                        }
+                    sendJson(exchange, 200, payload, noStore = true)
                 }
-            sendJson(exchange, 200, payload, noStore = true)
+                "DELETE" -> {
+                    val session = authorizeLibraryWrite(exchange)
+                    val body = readLibraryJson(exchange)
+                    val deleteFromTelegram = parseDeleteFromTelegram(body)
+                    val payload =
+                        mutateProfileLibrary(session.profile.id) { access ->
+                            val track = ServerLibrary.requireTrack(access.state, id)
+                            val summary =
+                                access.removeLibraryTracks(listOf(track), deleteFromTelegram)
+                            ServerLibrary.removalSummaryDto(summary)
+                        }
+                    sendJson(exchange, 200, payload, noStore = true)
+                }
+            }
             return
         }
 
@@ -1236,6 +1279,13 @@ class HttpApi(
 
         throw ApiError(404, "not_found", "Not found.")
     }
+
+    private fun parseDeleteFromTelegram(body: JSONObject): Boolean =
+        if (body.has("deleteFromTelegram")) {
+            ServerLibrary.parseBoolean(body.opt("deleteFromTelegram"), "deleteFromTelegram")
+        } else {
+            false
+        }
 
     private fun readLibraryJson(exchange: HttpExchange): JSONObject {
         val declared = exchange.requestHeaders.getFirst("Content-Length")?.toLongOrNull()

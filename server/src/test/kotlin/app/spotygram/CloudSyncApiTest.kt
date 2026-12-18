@@ -792,6 +792,40 @@ class CloudSyncApiTest {
     }
 
     @Test
+    fun retrySignalsReadyProfileWithPendingAndPreservesStatusCounts() {
+        val admin = bootstrap()
+        markProfile(admin.profileId)
+        val runtime = provider.runtime(admin.profileId)
+        setCloudRow(admin.profileId, "enabled", "enabled")
+        runtime.status =
+            CloudSyncStatus(
+                enabled = true,
+                keyConfigured = true,
+                phase = "ready",
+                lastSync = 1234L,
+                pending = 5,
+                restoreOnly = false,
+            )
+
+        val retried =
+            post("/api/library/cloud-sync/retry", JSONObject(), admin.cookie, admin.csrf)
+        assertEquals(200, retried.statusCode())
+        assertEquals(1, runtime.retryCalls.get())
+        val status = json(retried).getJSONObject("status")
+        assertTrue(status.getBoolean("enabled"))
+        assertTrue(status.getBoolean("keyConfigured"))
+        assertEquals("ready", status.getString("phase"))
+        assertEquals(1234L, status.getLong("lastSync"))
+        assertEquals(5, status.getInt("pending"))
+
+        val current = json(request("/api/library/cloud-sync/status", cookie = admin.cookie))
+        assertTrue(current.getBoolean("active"))
+        assertEquals("ready", current.getString("phase"))
+        assertEquals(5, current.getInt("pending"))
+        assertEquals(1234L, current.getLong("lastSync"))
+    }
+
+    @Test
     fun onboardingRestorePersistsRestoreOnlyAndEnableWorksWhilePendingSources() {
         val admin = bootstrap()
         markProfile(admin.profileId, state = ServerAuthSchema.STATE_PENDING_SOURCES, linked = true)

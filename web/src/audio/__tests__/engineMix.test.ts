@@ -412,6 +412,60 @@ describe('PlayerEngine MIX-04 queue blend', () => {
     expect(snapshot.crossfade.active).toBe(false);
   });
 
+  it('cancels an active queue blend cleanly when removing upcoming or current tracks', () => {
+    const first = createEngine();
+    const A = makeTrack('A', { duration: 100 });
+    const B = makeTrack('B', { duration: 100 });
+    const C = makeTrack('C', { duration: 100 });
+    first.engine.playQueue([A], 0);
+    expect(
+      first.engine.playQueue([B, C], 0, { mixEnabled: true, blendFromCurrent: true }),
+    ).toBe(true);
+    expect(first.engine.getSnapshot().crossfade.kind).toBe('blend');
+    expect(first.engine.removeFromQueue(1)).toBe(true);
+    let snapshot = first.engine.getSnapshot();
+    expect(snapshot.queue.map((track) => track.id)).toEqual(['B']);
+    expect(snapshot.currentTrack?.id).toBe('B');
+    expect(snapshot.currentIndex).toBe(0);
+    expect(snapshot.isPlaying).toBe(true);
+    expect(snapshot.crossfade.active).toBe(false);
+    expect(snapshot.interaction.status).toBe('IDLE');
+    expect(snapshot.cue.status).toBe('UNAVAILABLE');
+    expect(first.factory.deckFor('B')?.gain).toBe(1);
+
+    const second = createEngine();
+    second.engine.playQueue([A], 0);
+    second.engine.playQueue([B, C], 0, { mixEnabled: true, blendFromCurrent: true });
+    expect(second.engine.removeTracks(['B'])).toBe(true);
+    snapshot = second.engine.getSnapshot();
+    expect(snapshot.queue.map((track) => track.id)).toEqual(['C']);
+    expect(snapshot.currentTrack?.id).toBe('C');
+    expect(snapshot.isPlaying).toBe(true);
+    expect(snapshot.crossfade.active).toBe(false);
+    expect(snapshot.interaction.status).toBe('IDLE');
+    expect(second.factory.deckFor('C')?.playCalls).toBeGreaterThan(0);
+  });
+
+  it('cancels a pending queue blend when removing the pending incoming track', () => {
+    const { engine, factory } = createEngine({ autoReady: false, autoPlaying: false });
+    const A = makeTrack('A', { duration: 100 });
+    const B = makeTrack('B', { duration: 100 });
+    const C = makeTrack('C', { duration: 100 });
+    engine.playQueue([A], 0);
+    engine.playQueue([B, C], 0, { mixEnabled: true, blendFromCurrent: true });
+    expect(engine.getSnapshot().interaction.status).toBe('PENDING');
+    expect(engine.getSnapshot().interaction.kind).toBe('QUEUE_BLEND');
+    expect(engine.removeTracks(['B'])).toBe(true);
+    const snapshot = engine.getSnapshot();
+    expect(snapshot.queue.map((track) => track.id)).toEqual(['C']);
+    expect(snapshot.currentTrack?.id).toBe('C');
+    expect(snapshot.interaction.status).toBe('IDLE');
+    expect(snapshot.crossfade.active).toBe(false);
+    expect(factory.decks.some((deck) => deck.url === streamUrl('C'))).toBe(true);
+    vi.advanceTimersByTime(2_000);
+    expect(engine.getSnapshot().currentTrack?.id).toBe('C');
+  });
+
   it('falls back to a hard start when blending is requested without mixEnabled', () => {
     const { engine } = createEngine();
     const A = makeTrack('A');

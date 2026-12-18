@@ -2360,7 +2360,7 @@ class SpotygramApp(val platform: Platform) {
      */
     suspend fun removeLibraryTracks(
         tracks: List<Track>,
-        deleteFromTelegram: Boolean = true,
+        deleteFromTelegram: Boolean = false,
     ): LibraryRemovalSummary =
         deletionMutex.withLock {
             if (tracks.isEmpty()) return@withLock LibraryRemovalSummary.EMPTY

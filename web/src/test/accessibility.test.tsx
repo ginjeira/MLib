@@ -1,7 +1,8 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { renderApp } from './testUtils';
+import { makeTrack } from '../audio/__tests__/fakeDecks';
+import { jsonResponse, renderApp, stubFetchRoutes } from './testUtils';
 
 describe('accessibility basics', () => {
   it('provides skip link, landmarks, one h1 and labelled controls', () => {
@@ -55,5 +56,53 @@ describe('accessibility basics', () => {
 
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog', { name: 'Instalar o MLib' })).not.toBeInTheDocument();
+  });
+});
+
+
+describe('library selection and removal accessibility', () => {
+  it('exposes labelled selection controls and an accessible removal confirmation dialog', async () => {
+    const user = userEvent.setup();
+    const track = makeTrack('t1', { title: 'Canção' });
+    stubFetchRoutes({
+      'GET /api/library/sources': () => jsonResponse({ items: [], total: 0 }),
+      'GET /api/library/tracks?limit=20&offset=0&sort=date&order=desc': () =>
+        jsonResponse({ items: [track], total: 1, limit: 20, offset: 0, nextCursor: null }),
+    });
+    renderApp('/library');
+    const table = await screen.findByRole('table', { name: 'Faixas' });
+
+    const enter = screen.getByRole('button', { name: 'Selecionar' });
+    await user.click(enter);
+    const selectAll = within(table).getByRole('checkbox', {
+      name: 'Selecionar todas as faixas da página',
+    });
+    expect(selectAll).toBeEnabled();
+    const rowCheckbox = within(table).getByRole('checkbox', {
+      name: 'Selecionar faixa Canção',
+    });
+    expect(rowCheckbox.closest('label')).toHaveClass('row-select-target');
+    await user.click(rowCheckbox);
+    expect(within(table).getByText('Canção').closest('tr')).toHaveClass('track-selected');
+    const count = screen.getByText('1 selecionada(s)');
+    expect(count).toHaveAttribute('role', 'status');
+    expect(count).toHaveAttribute('aria-live', 'polite');
+
+    const deleteButton = screen.getByRole('button', { name: 'Eliminar selecionadas (1)' });
+    await user.click(deleteButton);
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Eliminar faixas da biblioteca',
+    });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    const telegram = within(dialog).getByRole('checkbox', {
+      name: 'Eliminar também do Telegram',
+    });
+    expect(telegram).toHaveAccessibleDescription(/Desmarcado:/);
+    expect(within(dialog).getByRole('button', { name: 'Eliminar' })).toBeEnabled();
+    expect(within(dialog).getAllByRole('button', { name: 'Cancelar' })).toHaveLength(2);
+    await user.keyboard('{Escape}');
+    expect(
+      screen.queryByRole('dialog', { name: 'Eliminar faixas da biblioteca' }),
+    ).not.toBeInTheDocument();
   });
 });

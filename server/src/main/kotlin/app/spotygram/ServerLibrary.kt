@@ -32,6 +32,22 @@ interface ServerLibraryAccess {
 
     suspend fun setFavorite(track: Track, liked: Boolean)
 
+    /**
+     * Full library removal callback. Real runtimes delegate to
+     * `SpotygramApp.removeLibraryTracks(tracks, deleteFromTelegram)`; read-only
+     * adapters and legacy fakes fall back to 503 runtime_unavailable.
+     */
+    suspend fun removeTracks(
+        tracks: List<Track>,
+        deleteFromTelegram: Boolean,
+    ): LibraryRemovalSummary =
+        throw ApiError(503, "runtime_unavailable", "Profile runtime is unavailable.")
+
+    suspend fun removeLibraryTracks(
+        tracks: List<Track>,
+        deleteFromTelegram: Boolean,
+    ): LibraryRemovalSummary = removeTracks(tracks, deleteFromTelegram)
+
     suspend fun createPlaylist(
         name: String,
         tracks: List<String> = emptyList(),
@@ -60,6 +76,7 @@ interface ServerLibraryAccess {
 internal class RealServerLibraryAccess(
     private val library: Library,
     private val prepareArtwork: (suspend (String) -> ArtworkFetchResult)? = null,
+    private val removeHandler: (suspend (List<Track>, Boolean) -> LibraryRemovalSummary)? = null,
 ) : ServerLibraryAccess {
     override val state: LibraryState
         get() = library.state.value
@@ -69,6 +86,22 @@ internal class RealServerLibraryAccess(
 
     override suspend fun prepareTrackArtwork(trackId: String): ArtworkFetchResult =
         prepareArtwork?.invoke(trackId) ?: ArtworkFetchResult.Unavailable
+
+    override suspend fun removeTracks(
+        tracks: List<Track>,
+        deleteFromTelegram: Boolean,
+    ): LibraryRemovalSummary = removeLibraryTracks(tracks, deleteFromTelegram)
+
+    override suspend fun removeLibraryTracks(
+        tracks: List<Track>,
+        deleteFromTelegram: Boolean,
+    ): LibraryRemovalSummary {
+        removeHandler?.let { return it(tracks, deleteFromTelegram) }
+        if (deleteFromTelegram) {
+            throw ApiError(503, "runtime_unavailable", "Profile runtime is unavailable.")
+        }
+        return library.removeLibraryBatch(tracks, reloadAfter = true)
+    }
 
     override suspend fun setFavorite(track: Track, liked: Boolean) {
         if (liked) {
@@ -163,6 +196,7 @@ object ServerLibrary {
     const val MAX_PLAYLIST_NAME = 80
     const val MAX_DESCRIPTION = 512
     const val MAX_COVER_URL = 40_000
+    const val MAX_REMOVAL_TRACK_IDS = 500
 
     private val IMAGE_MIME = Regex("^image/[a-z0-9.+-]+$")
     private val DATA_IMAGE_URI = Regex("^data:image/[a-z0-9.+-]+;base64,.+$", RegexOption.IGNORE_CASE)
@@ -289,6 +323,33 @@ object ServerLibrary {
         return ids
     }
 
+    fun parseRemovalTrackIds(value: Any?): List<String> {
+        if (value !is JSONArray) {
+            throw validationError("trackIds", "Field 'trackIds' must be a non-empty array of strings.")
+        }
+        if (value.length() == 0) {
+            throw validationError("trackIds", "Field 'trackIds' must be a non-empty array of strings.")
+        }
+        if (value.length() > MAX_REMOVAL_TRACK_IDS) {
+            throw validationError(
+                "trackIds",
+                "Field 'trackIds' must contain at most $MAX_REMOVAL_TRACK_IDS track ids.",
+            )
+        }
+        val unique = LinkedHashSet<String>(value.length())
+        for (index in 0 until value.length()) {
+            val item = value.opt(index)
+            if (item !is String) {
+                throw validationError("trackIds", "Field 'trackIds' must contain only strings.")
+            }
+            if (item.isBlank()) {
+                throw validationError("trackIds", "Field 'trackIds' must contain only non-empty strings.")
+            }
+            unique += item
+        }
+        return unique.toList()
+    }
+
     fun parseNonBlankString(value: Any?, field: String): String {
         if (value !is String) {
             throw validationError(field, "Field '$field' must be a non-empty string.")
@@ -400,6 +461,45 @@ object ServerLibrary {
         }
 
     // ---- DTOs ---------------------------------------------------------------
+
+    private fun stringArray(values: List<String>): JSONArray {
+        val array = JSONArray()
+        values.forEach { array.put(it) }
+        return array
+    }
+
+    private fun removalFailureDto(
+        trackIds: List<String>,
+        titles: List<String>,
+        reason: String,
+        message: String,
+    ): JSONObject =
+        JSONObject()
+            .put("trackIds", stringArray(trackIds))
+            .put("titles", stringArray(titles))
+            .put("reason", reason)
+            .put("message", message)
+
+    fun removalSummaryDto(summary: LibraryRemovalSummary): JSONObject {
+        val failed = JSONArray()
+        summary.failed.forEach {
+            failed.put(removalFailureDto(it.trackIds, it.titles, it.reason, it.message))
+        }
+        val skipped = JSONArray()
+        summary.skipped.forEach {
+            skipped.put(removalFailureDto(it.trackIds, it.titles, it.reason, it.message))
+        }
+        return JSONObject()
+            .put("libraryRemoved", summary.libraryRemoved)
+            .put("importedDeleted", summary.importedDeleted)
+            .put("copiesRemoved", summary.copiesRemoved)
+            .put("streamOnlyRemoved", summary.streamOnlyRemoved)
+            .put("telegramMessagesDeleted", summary.telegramMessagesDeleted)
+            .put("profileAudioRemoved", summary.profileAudioRemoved)
+            .put("removedTrackIds", stringArray(summary.removedTrackIds))
+            .put("failed", failed)
+            .put("skipped", skipped)
+    }
 
     fun trackDto(
         track: Track,

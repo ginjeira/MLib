@@ -537,6 +537,40 @@ export interface TrackFavoriteResponse {
 
 export type FavoriteResponse = TrackFavoriteResponse;
 
+export interface DeleteLibraryTracksRequest {
+  trackIds: string[];
+  deleteFromTelegram?: boolean;
+}
+
+export interface DeleteLibraryTrackRequest {
+  deleteFromTelegram?: boolean;
+}
+
+export interface LibraryRemovalEntry {
+  trackIds: string[];
+  titles?: string[];
+  reason: string;
+  message?: string;
+}
+
+export type LibraryRemovalFailure = LibraryRemovalEntry;
+export type LibraryRemovalSkip = LibraryRemovalEntry;
+
+export interface LibraryRemovalSummary {
+  libraryRemoved: number;
+  importedDeleted: number;
+  copiesRemoved: number;
+  streamOnlyRemoved: number;
+  telegramMessagesDeleted: number;
+  profileAudioRemoved: number;
+  removedTrackIds: string[];
+  failed: LibraryRemovalFailure[];
+  skipped: LibraryRemovalSkip[];
+}
+
+export type DeleteLibraryTracksResponse = LibraryRemovalSummary;
+export type LibraryRemovalRequest = DeleteLibraryTracksRequest;
+
 export interface CreatePlaylistRequest {
   name: string;
   description?: string;

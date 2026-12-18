@@ -51,6 +51,48 @@ export function libraryErrorMessage(t: Translate, error: ApiError): string {
   return t(libraryErrorKey(error));
 }
 
+export function removalReasonKey(reason: string): TranslationKey {
+  const code = reason.trim().toLowerCase();
+  if (!code) return 'library.removal.reason.other';
+  if (code === 'telegram_permission' || code.includes('telegram') && code.includes('permission')) {
+    return 'library.removal.reason.telegramPermission';
+  }
+  if (code === 'telegram_flood' || code.includes('telegram') && code.includes('flood')) {
+    return 'library.removal.reason.telegramFlood';
+  }
+  if (code === 'telegram_offline' || code.includes('telegram') && code.includes('offline')) {
+    return 'library.removal.reason.telegramOffline';
+  }
+  if (code.startsWith('telegram')) return 'library.removal.reason.telegramOther';
+  if (code === 'profile_not_owner' || code.includes('not_owner')) {
+    return 'library.removal.reason.profileNotOwner';
+  }
+  if (code === 'stream_only') return 'library.removal.reason.streamOnly';
+  if (code === 'invalid_track') return 'library.removal.reason.invalidTrack';
+  if (code === 'invalid_path') return 'library.removal.reason.invalidPath';
+  if (code === 'duplicate') return 'library.removal.reason.duplicate';
+  if (code === 'ghost_imported') return 'library.removal.reason.ghostImported';
+  if (code === 'path_outside_imports') return 'library.removal.reason.pathOutsideImports';
+  if (code === 'audio_delete_failed') return 'library.removal.reason.audioDeleteFailed';
+  if (code === 'file_delete_failed') return 'library.removal.reason.fileDeleteFailed';
+  if (code === 'file_in_use') return 'library.removal.reason.fileInUse';
+  if (code === 'library_delete_failed') return 'library.removal.reason.libraryDeleteFailed';
+  if (code === 'delete_failed') return 'library.removal.reason.deleteFailed';
+  if (code === 'unsupported') return 'library.removal.reason.unsupported';
+  if (code.includes('permission') || code.includes('forbidden')) {
+    return 'library.removal.reason.permission';
+  }
+  if (code.includes('flood') || code.includes('rate_limit')) {
+    return 'library.removal.reason.telegramFlood';
+  }
+  if (code.includes('offline')) return 'library.removal.reason.telegramOffline';
+  return 'library.removal.reason.other';
+}
+
+export function removalReasonLabel(t: Translate, reason: string): string {
+  return t(removalReasonKey(reason));
+}
+
 export type CoverValidationResult =
   | { ok: true; value: string }
   | { ok: false; key: TranslationKey };

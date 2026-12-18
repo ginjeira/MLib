@@ -260,6 +260,7 @@ export function OnboardingPage() {
   const cloudSyncPolling = Boolean(
     data &&
       (data.cloudsync.phase === 'syncing' ||
+        (data.cloudsync.pending ?? 0) > 0 ||
         (outboundEnablePolling &&
           data.cloudsync.enabled !== true &&
           data.cloudsync.phase !== 'error')),

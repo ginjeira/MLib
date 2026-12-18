@@ -10,6 +10,8 @@ import type {
 } from '../api/types';
 import { AddToPlaylistDialog } from '../components/library/AddToPlaylistDialog';
 import { I18nProvider } from '../i18n/I18nProvider';
+import { createPlayerEngine } from '../audio/engine';
+import { FakeDeckFactory, MemoryStorage } from '../audio/__tests__/fakeDecks';
 import { createDeferred, jsonResponse, renderApp } from './testUtils';
 
 const trackZ: Track = {
@@ -103,7 +105,12 @@ function installLibraryFetch(options: {
   sources?: LibrarySource[];
   onFavorite?: (url: string, init?: RequestInit) => Response | Promise<Response>;
   onPlaylistCreate?: (init?: RequestInit) => Response | Promise<Response>;
+  onPlaylistAdd?: (init?: RequestInit) => Response | Promise<Response>;
   onTrackDelete?: (init?: RequestInit) => Response | Promise<Response>;
+  onLibraryDelete?: (
+    url: string,
+    init?: RequestInit,
+  ) => Response | Promise<Response>;
 }) {
   const calls: Call[] = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -153,8 +160,33 @@ function installLibraryFetch(options: {
       return jsonResponse({ items, total: items.length, limit: 20, offset: 0, nextCursor: null });
     }
     if (url.startsWith('/api/library/playlists/') && url.endsWith('/tracks')) {
+      if (method === 'POST' && options.onPlaylistAdd) return options.onPlaylistAdd(init);
       if (method === 'DELETE' && options.onTrackDelete) return options.onTrackDelete(init);
       return jsonResponse({ playlist: { ...playlists[0], trackCount: 3 } });
+    }
+    if (
+      method === 'DELETE' &&
+      (url === '/api/library/tracks' || /^\/api\/library\/tracks\/[^/]+$/.test(url))
+    ) {
+      if (options.onLibraryDelete) return options.onLibraryDelete(url, init);
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as { trackIds?: string[] })
+        : {};
+      const ids =
+        url === '/api/library/tracks'
+          ? body.trackIds ?? []
+          : [decodeURIComponent(url.split('/').pop() ?? '')];
+      return jsonResponse({
+        libraryRemoved: ids.length,
+        importedDeleted: 0,
+        copiesRemoved: 0,
+        streamOnlyRemoved: ids.length,
+        telegramMessagesDeleted: 0,
+        profileAudioRemoved: 0,
+        removedTrackIds: ids,
+        failed: [],
+        skipped: [],
+      });
     }
     throw new Error(`Unexpected ${method} ${url}`);
   });
@@ -695,5 +727,361 @@ describe('library accessibility and i18n', () => {
     const dump = JSON.stringify(Object.entries(window.localStorage));
     expect(dump).not.toContain('csrf-default-token');
     expect(window.sessionStorage.length).toBe(0);
+  });
+});
+
+
+describe('library multi-select and bulk track deletion', () => {
+  function summary(overrides: Record<string, unknown> = {}) {
+    return {
+      libraryRemoved: 1,
+      importedDeleted: 0,
+      copiesRemoved: 0,
+      streamOnlyRemoved: 1,
+      telegramMessagesDeleted: 0,
+      profileAudioRemoved: 0,
+      removedTrackIds: ['t2'],
+      failed: [],
+      skipped: [],
+      ...overrides,
+    };
+  }
+
+  it('supports selection mode, select-all indeterminate state, live count and clearing on filter changes', async () => {
+    const user = userEvent.setup();
+    installLibraryFetch({});
+    renderApp('/library');
+    const table = await screen.findByRole('table', { name: 'Faixas' });
+    expect(within(table).queryAllByRole('checkbox')).toHaveLength(0);
+
+    await user.click(screen.getByRole('button', { name: 'Selecionar' }));
+    expect(within(table).getAllByRole('checkbox')).toHaveLength(3);
+    const selectAll = within(table).getByRole('checkbox', {
+      name: 'Selecionar todas as faixas da página',
+    }) as HTMLInputElement;
+    expect(selectAll.indeterminate).toBe(false);
+
+    await user.click(within(table).getByRole('checkbox', { name: 'Selecionar faixa Zulu' }));
+    expect(within(table).getByText('Zulu').closest('tr')).toHaveClass('track-selected');
+    expect(screen.getByText('1 selecionada(s)')).toBeInTheDocument();
+    expect(selectAll.indeterminate).toBe(true);
+
+    await user.click(selectAll);
+    expect(selectAll).toBeChecked();
+    expect(screen.getByText('2 selecionada(s)')).toBeInTheDocument();
+    expect(within(table).getByText('Alfa').closest('tr')).toHaveClass('track-selected');
+
+    await user.click(within(table).getByRole('checkbox', { name: 'Selecionar faixa Alfa' }));
+    expect(screen.getByText('1 selecionada(s)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Limpar seleção' }));
+    expect(screen.getByText('0 selecionada(s)')).toBeInTheDocument();
+    expect(within(table).queryByText('Zulu')?.closest('tr')).not.toHaveClass('track-selected');
+
+    await user.click(within(table).getByRole('checkbox', { name: 'Selecionar faixa Zulu' }));
+    await user.selectOptions(screen.getByLabelText('Ordenar por'), 'title');
+    await waitFor(() => {
+      expect(screen.getByText('0 selecionada(s)')).toBeInTheDocument();
+    });
+    const refreshedTable = await screen.findByRole('table', { name: 'Faixas' });
+    expect(within(refreshedTable).queryByText('Zulu')?.closest('tr')).not.toHaveClass(
+      'track-selected',
+    );
+    await user.click(screen.getByRole('button', { name: 'Cancelar seleção' }));
+    expect(screen.queryByRole('checkbox', { name: 'Selecionar faixa Zulu' })).not.toBeInTheDocument();
+  });
+
+  it('adds selected tracks to a playlist using the existing dialog with multiple ids', async () => {
+    const user = userEvent.setup();
+    let addBody: unknown = null;
+    let addHeaders: Record<string, string> = {};
+    installLibraryFetch({
+      onPlaylistAdd: (init) => {
+        addBody = JSON.parse(String(init?.body));
+        addHeaders = init?.headers as Record<string, string>;
+        return jsonResponse({ playlist: { ...playlists[0], trackCount: 4 } });
+      },
+    });
+    renderApp('/library');
+    const table = await screen.findByRole('table', { name: 'Faixas' });
+    await user.click(screen.getByRole('button', { name: 'Selecionar' }));
+    await user.click(screen.getByRole('button', { name: 'Selecionar página' }));
+    expect(screen.getByText('2 selecionada(s)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Adicionar à playlist (2)' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Adicionar a playlist' });
+    await user.selectOptions(within(dialog).getByLabelText('Playlist'), 'p1');
+    await user.click(within(dialog).getByRole('button', { name: 'Adicionar' }));
+    await waitFor(() => {
+      expect(addBody).toEqual({ trackIds: ['t2', 't1'] });
+    });
+    expect(addHeaders['X-CSRF-Token']).toBe('csrf-default-token');
+    expect(
+      await screen.findByText('2 faixas adicionadas à playlist «Playlist Um».'),
+    ).toBeInTheDocument();
+    void table;
+  });
+
+  it('adds selected tracks to the queue and play-next from the selection toolbar', async () => {
+    const user = userEvent.setup();
+    const engine = createPlayerEngine({
+      profileId: 'profile-1',
+      deckFactory: new FakeDeckFactory(),
+      storage: new MemoryStorage(),
+      mediaSession: null,
+    });
+    installLibraryFetch({});
+    renderApp('/library', { playerEngine: engine });
+    await screen.findByRole('table', { name: 'Faixas' });
+    await user.click(screen.getByRole('button', { name: 'Selecionar' }));
+    await user.click(screen.getByRole('button', { name: 'Selecionar página' }));
+    await user.click(screen.getByRole('button', { name: 'Tocar a seguir' }));
+    await waitFor(() => {
+      expect(engine.getSnapshot().queue.map((track) => track.id)).toEqual(['t2', 't1']);
+    });
+    expect(screen.getByText('2 faixa(s) serão tocadas a seguir.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Limpar seleção' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Selecionar faixa Zulu' }));
+    await user.click(screen.getByRole('button', { name: 'Adicionar à fila' }));
+    await waitFor(() => {
+      expect(engine.getSnapshot().queue.map((track) => track.id)).toEqual(['t2', 't1', 't2']);
+    });
+    expect(screen.getByText('1 faixa(s) adicionada(s) à fila.')).toBeInTheDocument();
+  });
+
+  it('confirms bulk deletion with default Telegram off, partial failure cleanup and retry selection', async () => {
+    const user = userEvent.setup();
+    let deleteBody: unknown = null;
+    let deleteHeaders: Record<string, string> = {};
+    let changedEvents = 0;
+    const changedListener = () => {
+      changedEvents += 1;
+    };
+    window.addEventListener('mlib:library-changed', changedListener);
+    const engine = createPlayerEngine({
+      profileId: 'profile-1',
+      deckFactory: new FakeDeckFactory(),
+      storage: new MemoryStorage(),
+      mediaSession: null,
+    });
+    engine.playQueue([trackZ, trackA], 0);
+    installLibraryFetch({
+      onLibraryDelete: (_url, init) => {
+        deleteBody = JSON.parse(String(init?.body));
+        deleteHeaders = init?.headers as Record<string, string>;
+        return jsonResponse(
+          summary({
+            libraryRemoved: 1,
+            streamOnlyRemoved: 1,
+            telegramMessagesDeleted: 2,
+            removedTrackIds: ['t2'],
+            failed: [
+              {
+                trackIds: ['t1'],
+                titles: ['Alfa'],
+                reason: 'telegram_permission',
+                message: 'Telegram denied message deletion',
+              },
+            ],
+            skipped: [],
+          }),
+        );
+      },
+    });
+    renderApp('/library', { playerEngine: engine });
+    const table = await screen.findByRole('table', { name: 'Faixas' });
+    await user.click(screen.getByRole('button', { name: 'Selecionar' }));
+    await user.click(screen.getByRole('button', { name: 'Selecionar página' }));
+    await user.click(screen.getByRole('button', { name: 'Eliminar selecionadas (2)' }));
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Eliminar faixas da biblioteca',
+    });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(
+      within(dialog).getByText(
+        'Vais eliminar 2 faixa(s) da biblioteca. Esta ação é irreversível e não pode ser anulada.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        'As faixas são removidas da biblioteca, favoritas, playlists, álbuns, fila e cópias descarregadas.',
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/tombstone permanente/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/noutros dispositivos/)).toBeInTheDocument();
+    const telegram = within(dialog).getByRole('checkbox', {
+      name: 'Eliminar também do Telegram',
+    });
+    expect(telegram).not.toBeChecked();
+    expect(within(dialog).getByText(/Desmarcado:/)).toBeInTheDocument();
+    await user.click(telegram);
+    expect(telegram).toBeChecked();
+    expect(within(dialog).getByText(/Marcado:/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Eliminar' }));
+
+    await waitFor(() => {
+      expect(deleteBody).toEqual({ trackIds: ['t2', 't1'], deleteFromTelegram: true });
+    });
+    expect(deleteHeaders['X-CSRF-Token']).toBe('csrf-default-token');
+    expect(deleteHeaders['Content-Type']).toBe('application/json');
+    expect(await screen.findByText(/Remoção concluída: 1 faixa\(s\) removida/)).toBeInTheDocument();
+    const failureAlert = await screen.findByRole('alert');
+    expect(failureAlert).toHaveTextContent('Alfa');
+    expect(failureAlert).toHaveTextContent('O Telegram recusou a eliminação da mensagem.');
+    await waitFor(() => {
+      expect(screen.queryByText('Zulu')).not.toBeInTheDocument();
+    });
+    const refreshedTable = await screen.findByRole('table', { name: 'Faixas' });
+    expect(within(refreshedTable).getByText('Alfa')).toBeInTheDocument();
+    expect(screen.getByText('1 selecionada(s)')).toBeInTheDocument();
+    expect(within(refreshedTable).getByText('Alfa').closest('tr')).toHaveClass(
+      'track-selected',
+    );
+    expect(engine.getSnapshot().queue.map((track) => track.id)).toEqual(['t1']);
+    await waitFor(() => expect(changedEvents).toBeGreaterThan(0));
+    window.removeEventListener('mlib:library-changed', changedListener);
+    void table;
+  });
+
+  it('disables double submits while deleting and keeps rows/selection on API error or 404', async () => {
+    const user = userEvent.setup();
+    const deferred = createDeferred<Response>();
+    let deleteCalls = 0;
+    const { calls } = installLibraryFetch({
+      onLibraryDelete: () => {
+        deleteCalls += 1;
+        return deferred.promise;
+      },
+    });
+    renderApp('/library');
+    const table = await screen.findByRole('table', { name: 'Faixas' });
+    await user.click(screen.getByRole('button', { name: 'Selecionar' }));
+    await user.click(screen.getByRole('button', { name: 'Selecionar página' }));
+    await user.click(screen.getByRole('button', { name: 'Eliminar selecionadas (2)' }));
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Eliminar faixas da biblioteca',
+    });
+    const confirm = within(dialog).getByRole('button', { name: 'Eliminar' });
+    await user.click(confirm);
+    await waitFor(() => {
+      expect(within(dialog).getByRole('button', { name: 'A eliminar…' })).toBeDisabled();
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'A eliminar…' }));
+    expect(deleteCalls).toBe(1);
+    await act(async () => {
+      deferred.resolve(
+        jsonResponse({ error: { code: 'conflict', message: 'Conflict' } }, { status: 409 }),
+      );
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Conflito com o estado atual.');
+    expect(within(table).getByText('Zulu')).toBeInTheDocument();
+    expect(within(table).getByText('Alfa')).toBeInTheDocument();
+    expect(screen.getByText('2 selecionada(s)')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Eliminar faixas da biblioteca' })).not.toBeInTheDocument();
+
+    expect(calls.length).toBeGreaterThan(0);
+    const { calls: notFoundCalls } = installLibraryFetch({
+      onLibraryDelete: () =>
+        jsonResponse({ error: { code: 'not_found', message: 'Missing' } }, { status: 404 }),
+    });
+    await user.click(screen.getByRole('button', { name: 'Eliminar selecionadas (2)' }));
+    const notFoundDialog = await screen.findByRole('dialog', {
+      name: 'Eliminar faixas da biblioteca',
+    });
+    await user.click(within(notFoundDialog).getByRole('button', { name: 'Eliminar' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Elemento não encontrado.');
+    await waitFor(() => {
+      expect(
+        notFoundCalls.some(
+          (call) =>
+            call.method === 'GET' && call.url.startsWith('/api/library/tracks?'),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it('deletes a single track with deleteFromTelegram false and clamps empty page offset', async () => {
+    const user = userEvent.setup();
+    let deleteBody: unknown = null;
+    const { calls } = installLibraryFetch({
+      tracks: [trackZ],
+      trackTotal: 21,
+      onLibraryDelete: (url, init) => {
+        expect(url).toBe('/api/library/tracks');
+        deleteBody = init?.body ? JSON.parse(String(init.body)) : {};
+        return jsonResponse(
+          summary({ libraryRemoved: 1, removedTrackIds: ['t2'] }),
+        );
+      },
+    });
+    renderApp('/library?offset=20');
+    const table = await screen.findByRole('table', { name: 'Faixas' });
+    await user.click(
+      within(table).getByRole('button', { name: 'Eliminar da biblioteca: Zulu' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Eliminar faixas da biblioteca',
+    });
+    expect(within(dialog).getByRole('checkbox', { name: 'Eliminar também do Telegram' })).not.toBeChecked();
+    await user.click(within(dialog).getByRole('button', { name: 'Eliminar' }));
+    await waitFor(() => {
+      expect(deleteBody).toEqual({ trackIds: ['t2'], deleteFromTelegram: false });
+    });
+    await waitFor(() => {
+      expect(calls.some((call) => call.url.includes('offset=0'))).toBe(true);
+    });
+  });
+
+  it('supports bulk deletion from the Favorites tab', async () => {
+    const user = userEvent.setup();
+    let deleteBody: unknown = null;
+    installLibraryFetch({
+      tracks: [{ ...trackZ, liked: true }, { ...trackA, liked: true }],
+      onLibraryDelete: (_url, init) => {
+        deleteBody = JSON.parse(String(init?.body));
+        return jsonResponse(
+          summary({ libraryRemoved: 2, removedTrackIds: ['t2', 't1'] }),
+        );
+      },
+    });
+    renderApp('/library?tab=favorites');
+    await screen.findByRole('table', { name: 'Faixas favoritas' });
+    await user.click(screen.getByRole('button', { name: 'Selecionar' }));
+    await user.click(screen.getByRole('button', { name: 'Selecionar página' }));
+    await user.click(screen.getByRole('button', { name: 'Eliminar selecionadas (2)' }));
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Eliminar faixas da biblioteca',
+    });
+    await user.click(within(dialog).getByRole('button', { name: 'Eliminar' }));
+    await waitFor(() => {
+      expect(deleteBody).toEqual({ trackIds: ['t2', 't1'], deleteFromTelegram: false });
+    });
+    expect(await screen.findByText('Ainda não tens faixas favoritas.')).toBeInTheDocument();
+  });
+
+  it('renders selection and deletion strings in English', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem('mlib.locale', 'en');
+    installLibraryFetch({});
+    renderApp('/library');
+    const table = await screen.findByRole('table', { name: 'Tracks' });
+    await user.click(screen.getByRole('button', { name: 'Select' }));
+    expect(
+      within(table).getByRole('checkbox', { name: 'Select all tracks on the page' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('0 selected')).toBeInTheDocument();
+    await user.click(
+      within(table).getByRole('button', { name: 'Delete from library: Zulu' }),
+    );
+    const dialog = await screen.findByRole('dialog', { name: 'Delete tracks from library' });
+    expect(within(dialog).getByRole('checkbox', { name: 'Also delete from Telegram' })).not.toBeChecked();
+    expect(within(dialog).getByText(/Unchecked:/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        'Tracks are removed from the library, favourites, playlists, albums, queue and downloaded copies.',
+      ),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Delete tracks from library' })).not.toBeInTheDocument();
+    });
   });
 });

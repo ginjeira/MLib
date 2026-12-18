@@ -2044,32 +2044,106 @@ export class PlayerEngine {
   removeFromQueue(index: number): boolean {
     if (this.destroyed) return false;
     if (!Number.isInteger(index) || index < 0 || index >= this.queue.length) return false;
-    const wasPlaying = this.playIntent;
-    const previousBase = this.currentQueueIndex();
-    const oldCursor = this.cursor;
-    this.abortTransitionsForQueueEdit();
-    const removedCurrent = previousBase === index;
-    const newQueue = this.queue.filter((_, itemIndex) => itemIndex !== index);
-    if (newQueue.length === 0) {
+    return this.removeQueueIndices(new Set([index]));
+  }
+
+  removeTracks(ids: string[]): boolean {
+    if (this.destroyed) return false;
+    if (!Array.isArray(ids) || ids.length === 0) return false;
+    const targets = new Set(
+      ids.filter((id): id is string => typeof id === 'string' && id.length > 0),
+    );
+    if (targets.size === 0) return false;
+    const removed = new Set<number>();
+    this.queue.forEach((track, index) => {
+      if (targets.has(track.id)) removed.add(index);
+    });
+    if (removed.size === 0) return false;
+    return this.removeQueueIndices(removed);
+  }
+
+  private removeQueueIndices(removedIndices: Set<number>): boolean {
+    if (this.destroyed || removedIndices.size === 0) return false;
+    const removedBases = new Set<number>();
+    for (const index of removedIndices) {
+      if (Number.isInteger(index) && index >= 0 && index < this.queue.length) {
+        removedBases.add(index);
+      }
+    }
+    if (removedBases.size === 0) return false;
+    const retainedOldBases: number[] = [];
+    for (let index = 0; index < this.queue.length; index += 1) {
+      if (!removedBases.has(index)) retainedOldBases.push(index);
+    }
+    if (retainedOldBases.length === 0) {
       this.clearQueue();
       return true;
     }
-    const newOrder = this.order
-      .filter((itemIndex) => itemIndex !== index)
-      .map((itemIndex) => (itemIndex > index ? itemIndex - 1 : itemIndex));
+    const wasPlaying = this.playIntent;
+    const previousBaseBefore = this.currentQueueIndex();
+    this.abortTransitionsForQueueEdit();
+    const orderBefore = this.order.slice();
+    const previousBase =
+      this.currentQueueIndex() >= 0 ? this.currentQueueIndex() : previousBaseBefore;
+    const oldToNew = new Map<number, number>();
+    retainedOldBases.forEach((oldBase, newBase) => oldToNew.set(oldBase, newBase));
+    const newQueue = retainedOldBases.map((index) => this.queue[index]!);
+    const newOrder = orderBefore
+      .filter((base) => !removedBases.has(base) && oldToNew.has(base))
+      .map((base) => oldToNew.get(base)!);
+    const seenOrder = new Set(newOrder);
+    for (let index = 0; index < newQueue.length; index += 1) {
+      if (!seenOrder.has(index)) {
+        newOrder.push(index);
+        seenOrder.add(index);
+      }
+    }
+    const currentRemoved = previousBase >= 0 && removedBases.has(previousBase);
     this.queue = newQueue;
     this.order = newOrder;
-    if (removedCurrent) {
-      this.cursor = Math.min(oldCursor, newOrder.length - 1);
-      const baseIndex = this.order[this.cursor];
-      const track = baseIndex === undefined ? undefined : this.queue[baseIndex];
-      if (track && baseIndex !== undefined) {
-        this.startTrack(track, baseIndex, { play: wasPlaying });
+    if (!currentRemoved) {
+      const mappedCurrent = previousBase >= 0 ? oldToNew.get(previousBase) : undefined;
+      if (mappedCurrent !== undefined) {
+        const position = this.order.indexOf(mappedCurrent);
+        this.cursor = position >= 0 ? position : 0;
+      } else if (this.cursor < 0 || this.cursor >= this.order.length) {
+        this.cursor = 0;
       }
+      this.refreshCueState({ reload: true, resetAttempt: true });
+      this.emit();
+      return true;
+    }
+    let replacementOldBase: number | undefined;
+    const startPosition =
+      previousBase >= 0 ? orderBefore.indexOf(previousBase) : -1;
+    if (startPosition >= 0) {
+      for (let position = startPosition + 1; position < orderBefore.length; position += 1) {
+        const base = orderBefore[position]!;
+        if (!removedBases.has(base) && oldToNew.has(base)) {
+          replacementOldBase = base;
+          break;
+        }
+      }
+    }
+    if (replacementOldBase === undefined) {
+      replacementOldBase = retainedOldBases.find((base) => oldToNew.has(base));
+    }
+    if (replacementOldBase === undefined) {
+      this.clearQueue();
+      return true;
+    }
+    const replacementNewBase = oldToNew.get(replacementOldBase);
+    if (replacementNewBase === undefined) {
+      this.clearQueue();
+      return true;
+    }
+    const replacementPosition = this.order.indexOf(replacementNewBase);
+    this.cursor = replacementPosition >= 0 ? replacementPosition : 0;
+    const baseIndex = this.order[this.cursor];
+    const track = baseIndex === undefined ? undefined : this.queue[baseIndex];
+    if (track && baseIndex !== undefined) {
+      this.startTrack(track, baseIndex, { play: wasPlaying });
     } else {
-      const adjustedCurrent = previousBase > index ? previousBase - 1 : previousBase;
-      const position = this.order.indexOf(adjustedCurrent);
-      this.cursor = position >= 0 ? position : 0;
       this.refreshCueState({ reload: true, resetAttempt: true });
       this.emit();
     }

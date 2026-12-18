@@ -26,6 +26,7 @@ export interface PlayerActions {
   ) => boolean;
   addToQueue: (tracks: Track | Track[], options?: AddToQueueOptions) => boolean;
   removeFromQueue: (index: number) => boolean;
+  removeTracks: (ids: string[]) => boolean;
   jumpTo: (index: number) => boolean;
   clearQueue: () => void;
   play: () => boolean;
@@ -224,6 +225,8 @@ export function PlayerProvider({
         withEngine(false, (current) => current.addToQueue(tracks, options)),
       removeFromQueue: (index) =>
         withEngine(false, (current) => current.removeFromQueue(index)),
+      removeTracks: (ids) =>
+        withEngine(false, (current) => current.removeTracks(ids)),
       jumpTo: (index) => withEngine(false, (current) => current.jumpTo(index)),
       clearQueue: () => withEngine(undefined, (current) => current.clearQueue()),
       play: () => withEngine(false, (current) => current.play()),

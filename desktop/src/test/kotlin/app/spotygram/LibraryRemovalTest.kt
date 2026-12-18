@@ -352,7 +352,7 @@ class LibraryRemovalTest {
                     "year",
                 )
 
-                val summary = app.removeLibraryTracks(listOf(stored))
+                val summary = app.removeLibraryTracks(listOf(stored), deleteFromTelegram = true)
                 assertEquals(1, summary.libraryRemoved)
                 assertEquals(1, summary.streamOnlyRemoved)
                 assertEquals(0, summary.importedDeleted)
@@ -459,7 +459,7 @@ class LibraryRemovalTest {
                 app.library.upsert(tracks)
                 app.library.reload()
 
-                val summary = app.removeLibraryTracks(tracks)
+                val summary = app.removeLibraryTracks(tracks, deleteFromTelegram = true)
                 assertEquals(7, summary.libraryRemoved)
                 assertEquals(7, summary.streamOnlyRemoved)
                 assertTrue(summary.failed.isEmpty())
@@ -546,7 +546,7 @@ class LibraryRemovalTest {
                 app.library.upsert(tracks)
                 app.library.reload()
 
-                val first = app.removeLibraryTracks(tracks)
+                val first = app.removeLibraryTracks(tracks, deleteFromTelegram = true)
                 assertEquals(2, first.libraryRemoved)
                 assertEquals(2, first.streamOnlyRemoved)
                 assertEquals(1, first.telegramMessagesDeleted)
@@ -580,7 +580,7 @@ class LibraryRemovalTest {
                 preflightDenied.clear()
                 deleteErrors.clear()
                 preflightErrors[505L to 1L] = 400 to "Message not found"
-                val retry = app.removeLibraryTracks(listOf(denied, flooded, offline, deleted))
+                val retry = app.removeLibraryTracks(listOf(denied, flooded, offline, deleted), deleteFromTelegram = true)
                 assertEquals(4, retry.libraryRemoved)
                 assertEquals(4, retry.streamOnlyRemoved)
                 assertEquals(3, retry.telegramMessagesDeleted)
@@ -655,7 +655,8 @@ class LibraryRemovalTest {
                             app.library.state.value.byId.getValue(copy.id),
                             app.library.state.value.byId.getValue(stream.id),
                             app.library.state.value.byId.getValue(own.id),
-                        )
+                        ),
+                        deleteFromTelegram = true,
                     )
                 assertEquals(5, summary.libraryRemoved)
                 assertEquals(2, summary.importedDeleted)
@@ -726,7 +727,8 @@ class LibraryRemovalTest {
                 app.library.reload()
                 val summary =
                     app.removeLibraryTracks(
-                        listOf(app.library.state.value.byId.getValue(locked.id), app.library.state.value.byId.getValue(copy.id))
+                        listOf(app.library.state.value.byId.getValue(locked.id), app.library.state.value.byId.getValue(copy.id)),
+                        deleteFromTelegram = true,
                     )
                 assertEquals(0, summary.libraryRemoved)
                 assertEquals(0, summary.importedDeleted)
@@ -761,7 +763,8 @@ class LibraryRemovalTest {
                 File(lockedCopy, "child").delete()
                 val retry =
                     app.removeLibraryTracks(
-                        listOf(app.library.state.value.byId.getValue(locked.id), app.library.state.value.byId.getValue(copy.id))
+                        listOf(app.library.state.value.byId.getValue(locked.id), app.library.state.value.byId.getValue(copy.id)),
+                        deleteFromTelegram = true,
                     )
                 assertEquals(2, retry.libraryRemoved)
                 assertEquals(1, retry.importedDeleted)
@@ -794,7 +797,7 @@ class LibraryRemovalTest {
                 val stored = app.library.state.value.byId.getValue(foreign.id)
                 platform.td.requests.clear()
 
-                val blocked = app.removeLibraryTracks(listOf(stored))
+                val blocked = app.removeLibraryTracks(listOf(stored), deleteFromTelegram = true)
                 assertEquals(0, blocked.libraryRemoved)
                 assertEquals(1, blocked.failed.size)
                 assertEquals(LocalRemovalReason.PROFILE_NOT_OWNER, blocked.failed.single().reason)
@@ -875,7 +878,8 @@ class LibraryRemovalTest {
 
                 val summary =
                     app.removeLibraryTracks(
-                        listOf(app.library.state.value.byId.getValue(own.id))
+                        listOf(app.library.state.value.byId.getValue(own.id)),
+                        deleteFromTelegram = true,
                     )
                 assertEquals(1, summary.libraryRemoved)
                 assertEquals(1, summary.profileAudioRemoved)
@@ -1003,7 +1007,8 @@ class LibraryRemovalTest {
                         listOf(
                             app.library.state.value.byId.getValue(failed.id),
                             app.library.state.value.byId.getValue(selected.id),
-                        )
+                        ),
+                        deleteFromTelegram = true,
                     )
                 assertEquals(1, summary.libraryRemoved)
                 assertEquals(1, summary.copiesRemoved)
@@ -1076,7 +1081,7 @@ class LibraryRemovalTest {
                 app.library.upsert(tracks)
                 app.library.reload()
 
-                val summary = app.removeLibraryTracks(tracks)
+                val summary = app.removeLibraryTracks(tracks, deleteFromTelegram = true)
                 assertEquals(3, summary.libraryRemoved)
                 assertEquals(2, summary.telegramMessagesDeleted)
                 assertTrue(summary.failed.isEmpty())
@@ -1156,7 +1161,7 @@ class LibraryRemovalTest {
                 val tracks = (1..420).map { streamTrack(700, it.toLong(), "Chunk $it") }
                 app.library.upsert(tracks)
                 app.library.reload()
-                val summary = app.removeLibraryTracks(tracks)
+                val summary = app.removeLibraryTracks(tracks, deleteFromTelegram = true)
                 assertEquals(420, summary.libraryRemoved)
                 assertEquals(420, summary.streamOnlyRemoved)
                 assertEquals(420, summary.telegramMessagesDeleted)
@@ -1178,6 +1183,38 @@ class LibraryRemovalTest {
                         "SELECT COUNT(*) FROM tracks WHERE chat=700",
                     ),
                 )
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun defaultRemovalKeepsTelegramMessagesWhenFlagIsOmitted() {
+        val root = tempRoot("lib-remove-default-local")
+        try {
+            withApp(root) { app, platform ->
+                app.library.sync.bind(1L)
+                app.library.reload()
+                ensureSource(app, 500)
+                val target =
+                    streamTrack(500, 30, "Default Local").copy(
+                        fileKey = "fk-default-local",
+                        originChatId = -1_000_000_000_500L,
+                        originMessageId = 31L,
+                    )
+                app.library.upsert(listOf(target))
+                app.library.reload()
+                val stored = app.library.state.value.byId.getValue(target.id)
+                platform.td.requests.clear()
+
+                val summary = app.removeLibraryTracks(listOf(stored))
+                assertEquals(1, summary.libraryRemoved)
+                assertEquals(1, summary.streamOnlyRemoved)
+                assertEquals(0, summary.telegramMessagesDeleted)
+                assertTrue(summary.failed.isEmpty())
+                assertTrue(deletedMessages(platform).first.isEmpty())
+                assertNull(app.library.state.value.byId[target.id])
             }
         } finally {
             root.deleteRecursively()

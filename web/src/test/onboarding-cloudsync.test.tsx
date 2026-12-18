@@ -143,6 +143,49 @@ describe('onboarding restore-only CloudSync', () => {
     }
   });
 
+  it('keeps polling onboarding status while ready with pending changes', async () => {
+    vi.useFakeTimers();
+    let statusCalls = 0;
+    const pendingReady = onboardingStatus({
+      available: true,
+      state: 'enabled',
+      message: null,
+      enabled: true,
+      keyConfigured: true,
+      phase: 'ready',
+      lastSync: 111_000,
+      pending: 2,
+      error: null,
+      restoreOnly: false,
+    });
+    const drainedReady = onboardingStatus({
+      available: true,
+      state: 'enabled',
+      message: null,
+      enabled: true,
+      keyConfigured: true,
+      phase: 'ready',
+      lastSync: 222_000,
+      pending: 0,
+      error: null,
+      restoreOnly: false,
+    });
+    stubFetchRoutes({
+      'GET /api/onboarding/status': () => {
+        statusCalls += 1;
+        return jsonResponse(statusCalls === 1 ? pendingReady : drainedReady);
+      },
+      'GET /api/onboarding/chats?role=source&query=': () => jsonResponse({ items: [] }),
+    });
+    renderApp('/onboarding', { session: onboardingSession });
+    await flushTimers(0);
+    expect(statusCalls).toBe(1);
+    await flushTimers(2000);
+    expect(statusCalls).toBe(2);
+    await flushTimers(6000);
+    expect(statusCalls).toBe(2);
+  });
+
   it('maps telegram_required errors when enabling outbound sync', async () => {
     vi.useFakeTimers();
     const restoreOnlyState = onboardingStatus({

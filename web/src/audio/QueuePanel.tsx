@@ -67,7 +67,11 @@ export function QueuePanel({ open, onClose }: QueuePanelProps) {
         {snapshot.queue.length === 0 ? (
           <p className="muted">{t('player.queue.empty')}</p>
         ) : (
-          <ol className="queue-list" aria-label={t('player.queue.title')}>
+          <ol
+            className="queue-list"
+            aria-label={t('player.queue.title')}
+            tabIndex={0}
+          >
             {snapshot.queue.map((track, index) => {
               const title = track.title || track.id;
               const isCurrent =
@@ -110,17 +114,15 @@ export function QueuePanel({ open, onClose }: QueuePanelProps) {
                     >
                       <Play size={18} aria-hidden="true" />
                     </button>
-                    {!isCurrent && (
-                      <button
-                        type="button"
-                        className="icon-button"
-                        aria-label={t('player.queue.remove', { title })}
-                        title={t('player.queue.remove', { title })}
-                        onClick={() => actions.removeFromQueue(index)}
-                      >
-                        <Trash2 size={18} aria-hidden="true" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={t('player.queue.remove', { title })}
+                      title={t('player.queue.remove', { title })}
+                      onClick={() => actions.removeFromQueue(index)}
+                    >
+                      <Trash2 size={18} aria-hidden="true" />
+                    </button>
                   </div>
                 </li>
               );

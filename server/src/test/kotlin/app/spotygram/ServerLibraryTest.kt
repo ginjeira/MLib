@@ -3,6 +3,7 @@ package app.spotygram
 import java.io.File
 import java.nio.file.Files
 import java.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -769,5 +770,86 @@ class ServerLibraryTest {
         assertEquals(404, expectError { ServerLibrary.resolveArtwork(malformed, root, "track", "bad") }.status)
         assertNull(ServerLibrary.localArtFile("", root))
         assertNotNull(ServerLibrary.localArtFile(inside.absolutePath, root))
+    }
+
+    @Test
+    fun removalValidationDedupesAndSerializesSummaryContract() {
+        val parsed =
+            ServerLibrary.parseRemovalTrackIds(
+                JSONArray().put("1:2").put("1:1").put("1:2").put("local:x")
+            )
+        assertEquals(listOf("1:2", "1:1", "local:x"), parsed)
+        for (bad in listOf<Any?>(
+            null,
+            "1:1",
+            JSONArray(),
+            JSONArray().put(1),
+            JSONArray().put("   "),
+            JSONArray().apply { for (i in 0..ServerLibrary.MAX_REMOVAL_TRACK_IDS) put("x$i") },
+        )) {
+            val error = expectError { ServerLibrary.parseRemovalTrackIds(bad) }
+            assertEquals(400, error.status)
+            assertEquals("validation_error", error.code)
+            assertEquals("trackIds", error.field)
+        }
+
+        val summary =
+            LibraryRemovalSummary(
+                libraryRemoved = 2,
+                importedDeleted = 1,
+                copiesRemoved = 1,
+                streamOnlyRemoved = 0,
+                telegramMessagesDeleted = 3,
+                profileAudioRemoved = 1,
+                removedTrackIds = listOf("1:1", "local:x"),
+                failed =
+                    listOf(
+                        LibraryRemovalFailure(
+                            trackIds = listOf("1:2"),
+                            titles = listOf("Two"),
+                            reason = LocalRemovalReason.TELEGRAM_PERMISSION,
+                            message = "denied",
+                        )
+                    ),
+                skipped =
+                    listOf(
+                        LibraryRemovalSkip(
+                            trackIds = listOf("empty"),
+                            titles = listOf("Empty"),
+                            reason = LocalRemovalReason.STREAM_ONLY,
+                            message = "stream only",
+                        )
+                    ),
+            )
+        val dto = ServerLibrary.removalSummaryDto(summary)
+        assertEquals(
+            setOf(
+                "libraryRemoved",
+                "importedDeleted",
+                "copiesRemoved",
+                "streamOnlyRemoved",
+                "telegramMessagesDeleted",
+                "profileAudioRemoved",
+                "removedTrackIds",
+                "failed",
+                "skipped",
+            ),
+            dto.keySet(),
+        )
+        assertEquals(2, dto.getInt("libraryRemoved"))
+        assertEquals(1, dto.getInt("importedDeleted"))
+        assertEquals(1, dto.getInt("copiesRemoved"))
+        assertEquals(0, dto.getInt("streamOnlyRemoved"))
+        assertEquals(3, dto.getInt("telegramMessagesDeleted"))
+        assertEquals(1, dto.getInt("profileAudioRemoved"))
+        assertEquals("1:1", dto.getJSONArray("removedTrackIds").getString(0))
+        val failure = dto.getJSONArray("failed").getJSONObject(0)
+        assertEquals("1:2", failure.getJSONArray("trackIds").getString(0))
+        assertEquals("Two", failure.getJSONArray("titles").getString(0))
+        assertEquals("telegram_permission", failure.getString("reason"))
+        assertEquals("denied", failure.getString("message"))
+        val skipped = dto.getJSONArray("skipped").getJSONObject(0)
+        assertEquals("empty", skipped.getJSONArray("trackIds").getString(0))
+        assertEquals("stream_only", skipped.getString("reason"))
     }
 }

@@ -99,6 +99,8 @@ class LibraryApiTest {
         var stateWrites = AtomicInteger()
         val prepareCalls = AtomicInteger()
         var artworkHandler: (suspend (String) -> ArtworkFetchResult)? = null
+        var removalHandler: (suspend (List<Track>, Boolean) -> LibraryRemovalSummary)? = null
+        val removalCalls = mutableListOf<Pair<List<String>, Boolean>>()
 
         override val state: LibraryState
             get() = current
@@ -124,6 +126,30 @@ class LibraryApiTest {
         private fun now(): Long {
             clock += 1000L
             return clock
+        }
+
+        override suspend fun removeLibraryTracks(
+            tracks: List<Track>,
+            deleteFromTelegram: Boolean,
+        ): LibraryRemovalSummary {
+            removalCalls += tracks.map { it.id } to deleteFromTelegram
+            val handler =
+                removalHandler
+                    ?: throw ApiError(503, "runtime_unavailable", "Profile runtime is unavailable.")
+            val summary = handler(tracks, deleteFromTelegram)
+            val removed = summary.removedTrackIds.toSet()
+            if (removed.isNotEmpty()) {
+                current =
+                    current.copy(
+                        tracks = current.tracks.filterNot { it.id in removed },
+                        playlists =
+                            current.playlists.map { playlist ->
+                                playlist.copy(tracks = playlist.tracks.filterNot { it in removed })
+                            },
+                    )
+                stateWrites.incrementAndGet()
+            }
+            return summary
         }
 
         override suspend fun setFavorite(track: Track, liked: Boolean) {
@@ -616,7 +642,8 @@ class LibraryApiTest {
 
         val methodChecks =
             listOf(
-                Triple("/api/library/tracks", "POST", "GET, HEAD"),
+                Triple("/api/library/tracks", "POST", "GET, HEAD, DELETE"),
+                Triple("/api/library/tracks/1:1", "POST", "GET, HEAD, DELETE"),
                 Triple("/api/library/overview", "DELETE", "GET, HEAD"),
                 Triple("/api/library/playlists", "PATCH", "GET, HEAD, POST"),
                 Triple("/api/library/tracks/1:1/favorite", "GET", "PUT"),
@@ -1817,5 +1844,460 @@ class LibraryApiTest {
         assertEquals(1, json(request("/api/library/tracks?favorite=true", cookie = admin.cookie)).getInt("total"))
         api.stop()
         reopenedAgain.close()
+    }
+
+    @Test
+    fun deleteTracksRequiresWriteGatesAndValidatesInput() {
+        val library = state.install(1, LibraryState(tracks = listOf(track("1:1"), track("1:2"))))
+        val admin = bootstrap()
+        markReady(admin.profileId)
+        val incomplete = createListener(admin, "delete-incomplete")
+        val validBody = JSONObject().put("trackIds", JSONArray().put("1:1"))
+        val incompleteBefore = state.calls(incomplete.profileId)
+        for ((path, body) in listOf(
+            "/api/library/tracks" to validBody,
+            "/api/library/tracks/1:1" to JSONObject().put("deleteFromTelegram", true),
+        )) {
+            val bearerOnly =
+                request(
+                    path,
+                    method = "DELETE",
+                    body = body.toString(),
+                    authorization = "Bearer $streamToken",
+                    csrf = "anything",
+                )
+            error(bearerOnly, 401, "unauthenticated")
+            val missingCsrf =
+                request(path, method = "DELETE", body = body.toString(), cookie = admin.cookie)
+            error(missingCsrf, 403, "csrf_invalid")
+            val wrongCsrf =
+                request(
+                    path,
+                    method = "DELETE",
+                    body = body.toString(),
+                    cookie = admin.cookie,
+                    csrf = "wrong",
+                )
+            error(wrongCsrf, 403, "csrf_invalid")
+            val gate =
+                request(
+                    path,
+                    method = "DELETE",
+                    body = body.toString(),
+                    cookie = incomplete.cookie,
+                    csrf = incomplete.csrf,
+                )
+            error(gate, 403, "setup_required")
+        }
+        assertEquals(incompleteBefore, state.calls(incomplete.profileId))
+        assertEquals(0, library.stateWrites.get())
+        assertTrue(library.removalCalls.isEmpty())
+
+        library.removalHandler = { tracks, _ ->
+            LibraryRemovalSummary(
+                libraryRemoved = tracks.size,
+                streamOnlyRemoved = tracks.size,
+                removedTrackIds = tracks.map { it.id },
+            )
+        }
+        val invalidBodies =
+            listOf(
+                JSONObject(),
+                JSONObject().put("trackIds", "1:1"),
+                JSONObject().put("trackIds", JSONArray()),
+                JSONObject().put("trackIds", JSONArray().put(3)),
+                JSONObject().put("trackIds", JSONArray().put("   ")),
+                JSONObject().put("trackIds", JSONArray().put("1:1").put("1:1")).put("deleteFromTelegram", "yes"),
+                JSONObject().put("trackIds", JSONArray().put("1:1")).put("deleteFromTelegram", JSONObject.NULL),
+                JSONObject().put("trackIds", JSONArray().apply { for (i in 0..500) put("id-$i") }),
+            )
+        for (body in invalidBodies) {
+            error(send("/api/library/tracks", "DELETE", body, admin), 400, "validation_error")
+        }
+        error(
+            send("/api/library/tracks", "DELETE", JSONObject(), admin),
+            400,
+            "validation_error",
+            "trackIds",
+        )
+        error(
+            send(
+                "/api/library/tracks",
+                "DELETE",
+                JSONObject().put("trackIds", JSONArray().put("1:1")).put("deleteFromTelegram", "yes"),
+                admin,
+            ),
+            400,
+            "validation_error",
+            "deleteFromTelegram",
+        )
+        val malformed =
+            request(
+                "/api/library/tracks",
+                method = "DELETE",
+                body = "{bad",
+                cookie = admin.cookie,
+                csrf = admin.csrf,
+            )
+        error(malformed, 400, "validation_error")
+        val wrongType =
+            request(
+                "/api/library/tracks",
+                method = "DELETE",
+                body = validBody.toString(),
+                cookie = admin.cookie,
+                csrf = admin.csrf,
+                contentType = "text/plain",
+            )
+        error(wrongType, 400, "validation_error")
+        assertTrue(library.removalCalls.isEmpty())
+        assertEquals(2, library.state.tracks.size)
+
+        // Dedupe preserves request order and defaults deleteFromTelegram to false.
+        val first =
+            send(
+                "/api/library/tracks",
+                "DELETE",
+                JSONObject().put("trackIds", JSONArray().put("1:2").put("1:1").put("1:2")),
+                admin,
+            )
+        assertEquals(String(first.body()), 200, first.statusCode())
+        val firstJson = json(first)
+        assertEquals(listOf("1:2", "1:1"), library.removalCalls.last().first)
+        assertEquals(false, library.removalCalls.last().second)
+        assertEquals(2, firstJson.getInt("libraryRemoved"))
+        assertEquals(2, firstJson.getInt("streamOnlyRemoved"))
+        assertEquals(listOf("1:2", "1:1"), firstJson.getJSONArray("removedTrackIds").let { arr ->
+            (0 until arr.length()).map { arr.getString(it) }
+        })
+        assertTrue(library.state.tracks.isEmpty())
+        assertEquals(0, json(request("/api/library/tracks", cookie = admin.cookie)).getInt("total"))
+
+        // Single endpoint defaults false, accepts an explicit true flag, and no body is valid.
+        val singleLibrary =
+            state.install(
+                1,
+                LibraryState(tracks = listOf(track("1:3"), track("1:4"), track("1:5"))),
+            )
+        singleLibrary.removalHandler = { tracks, _ ->
+            LibraryRemovalSummary(
+                libraryRemoved = tracks.size,
+                streamOnlyRemoved = tracks.size,
+                removedTrackIds = tracks.map { it.id },
+            )
+        }
+        val singleTrue =
+            send(
+                "/api/library/tracks/1:3",
+                "DELETE",
+                JSONObject().put("deleteFromTelegram", true),
+                admin,
+            )
+        assertEquals(200, singleTrue.statusCode())
+        assertEquals(listOf("1:3"), singleLibrary.removalCalls.last().first)
+        assertEquals(true, singleLibrary.removalCalls.last().second)
+        val singleNoBody =
+            request(
+                "/api/library/tracks/1:4",
+                method = "DELETE",
+                cookie = admin.cookie,
+                csrf = admin.csrf,
+            )
+        assertEquals(String(singleNoBody.body()), 200, singleNoBody.statusCode())
+        assertEquals(listOf("1:4"), singleLibrary.removalCalls.last().first)
+        assertEquals(false, singleLibrary.removalCalls.last().second)
+        error(
+            send(
+                "/api/library/tracks/1:5",
+                "DELETE",
+                JSONObject().put("deleteFromTelegram", "true"),
+                admin,
+            ),
+            400,
+            "validation_error",
+            "deleteFromTelegram",
+        )
+
+        // Unknown, hidden and cross-profile ids fail 404 before any removal/mutation.
+        val protectedLibrary =
+            state.install(
+                1,
+                LibraryState(
+                    tracks = listOf(track("1:6"), track("hidden", inLibrary = false)),
+                ),
+            )
+        protectedLibrary.removalHandler = { tracks, _ ->
+            LibraryRemovalSummary(removedTrackIds = tracks.map { it.id })
+        }
+        val listener = readyListener(admin, "delete-listener")
+        val listenerLibrary =
+            state.install(2, LibraryState(tracks = listOf(track("2:1", chatId = 2))))
+        listenerLibrary.removalHandler = { tracks, _ ->
+            LibraryRemovalSummary(removedTrackIds = tracks.map { it.id })
+        }
+        val rejects =
+            listOf(
+                Triple(
+                    "/api/library/tracks",
+                    JSONObject().put("trackIds", JSONArray().put("1:6").put("missing")),
+                    admin,
+                ),
+                Triple(
+                    "/api/library/tracks",
+                    JSONObject().put("trackIds", JSONArray().put("hidden")),
+                    admin,
+                ),
+                Triple(
+                    "/api/library/tracks",
+                    JSONObject().put("trackIds", JSONArray().put("2:1")),
+                    admin,
+                ),
+                Triple(
+                    "/api/library/tracks/1:6",
+                    JSONObject().put("deleteFromTelegram", false),
+                    listener,
+                ),
+            )
+        for ((path, body, session) in rejects) {
+            error(send(path, "DELETE", body, session), 404, "not_found")
+        }
+        error(
+            send("/api/library/tracks/hidden", "DELETE", JSONObject(), admin),
+            404,
+            "not_found",
+        )
+        error(
+            send("/api/library/tracks/missing", "DELETE", JSONObject(), admin),
+            404,
+            "not_found",
+        )
+        assertTrue(protectedLibrary.removalCalls.isEmpty())
+        assertTrue(listenerLibrary.removalCalls.isEmpty())
+        assertEquals(0, protectedLibrary.stateWrites.get())
+        assertEquals(listOf("1:6", "hidden"), protectedLibrary.state.tracks.map { it.id })
+    }
+
+    @Test
+    fun deleteTracksAcceptsPartialFailureAndRejectsReadOnlyAccess() {
+        val library =
+            state.install(
+                1,
+                LibraryState(
+                    tracks = listOf(track("1:1", title = "One"), track("1:2", title = "Two"), track("1:3", title = "Three")),
+                ),
+            )
+        library.removalHandler = { _, _ ->
+            LibraryRemovalSummary(
+                libraryRemoved = 1,
+                importedDeleted = 0,
+                copiesRemoved = 1,
+                streamOnlyRemoved = 0,
+                telegramMessagesDeleted = 2,
+                profileAudioRemoved = 0,
+                removedTrackIds = listOf("1:1"),
+                failed =
+                    listOf(
+                        LibraryRemovalFailure(
+                            trackIds = listOf("1:2"),
+                            titles = listOf("Two"),
+                            reason = LocalRemovalReason.TELEGRAM_PERMISSION,
+                            message = "Telegram denied message deletion",
+                        )
+                    ),
+                skipped =
+                    listOf(
+                        LibraryRemovalSkip(
+                            trackIds = listOf("1:3"),
+                            titles = listOf("Three"),
+                            reason = LocalRemovalReason.STREAM_ONLY,
+                            message = "Stream-only track",
+                        )
+                    ),
+            )
+        }
+        val admin = bootstrap()
+        markReady(admin.profileId)
+        val response =
+            send(
+                "/api/library/tracks",
+                "DELETE",
+                JSONObject().put("trackIds", JSONArray().put("1:1").put("1:2").put("1:3")),
+                admin,
+            )
+        assertEquals(String(response.body()), 200, response.statusCode())
+        val payload = json(response)
+        assertEquals(
+            setOf(
+                "libraryRemoved",
+                "importedDeleted",
+                "copiesRemoved",
+                "streamOnlyRemoved",
+                "telegramMessagesDeleted",
+                "profileAudioRemoved",
+                "removedTrackIds",
+                "failed",
+                "skipped",
+            ),
+            payload.keySet(),
+        )
+        assertEquals(1, payload.getInt("libraryRemoved"))
+        assertEquals(0, payload.getInt("importedDeleted"))
+        assertEquals(1, payload.getInt("copiesRemoved"))
+        assertEquals(0, payload.getInt("streamOnlyRemoved"))
+        assertEquals(2, payload.getInt("telegramMessagesDeleted"))
+        assertEquals(0, payload.getInt("profileAudioRemoved"))
+        assertEquals("1:1", payload.getJSONArray("removedTrackIds").getString(0))
+        val failed = payload.getJSONArray("failed").getJSONObject(0)
+        assertEquals("1:2", failed.getJSONArray("trackIds").getString(0))
+        assertEquals("Two", failed.getJSONArray("titles").getString(0))
+        assertEquals(LocalRemovalReason.TELEGRAM_PERMISSION, failed.getString("reason"))
+        assertEquals("Telegram denied message deletion", failed.getString("message"))
+        val skipped = payload.getJSONArray("skipped").getJSONObject(0)
+        assertEquals("1:3", skipped.getJSONArray("trackIds").getString(0))
+        assertEquals(LocalRemovalReason.STREAM_ONLY, skipped.getString("reason"))
+        assertEquals(listOf("1:2", "1:3"), library.state.tracks.map { it.id })
+        assertEquals(2, json(request("/api/library/tracks", cookie = admin.cookie)).getInt("total"))
+
+        val readOnly = state.install(1, LibraryState(tracks = listOf(track("1:9"))))
+        error(
+            send(
+                "/api/library/tracks",
+                "DELETE",
+                JSONObject().put("trackIds", JSONArray().put("1:9")),
+                admin,
+            ),
+            503,
+            "runtime_unavailable",
+        )
+        error(
+            send("/api/library/tracks/1:9", "DELETE", JSONObject(), admin),
+            503,
+            "runtime_unavailable",
+        )
+        assertEquals(0, readOnly.stateWrites.get())
+        assertEquals(listOf("1:9"), readOnly.state.tracks.map { it.id })
+    }
+
+    @Test
+    fun deleteTracksPersistsThroughRealLibraryWithTombstones() {
+        api.stop()
+        val realState = RealLibraryHttpState(config)
+        api = HttpApi(config, realState)
+        api.start()
+        val admin = bootstrap()
+        markReady(admin.profileId)
+        val seeded =
+            runBlocking {
+                val library = realState.library(1)
+                library.reload()
+                library.source(ChatChoice(10L, "Archive", canPost = true, groupOrChannel = true), true)
+                library.upsert(
+                    listOf(
+                        track(
+                            id = "1:100",
+                            title = "One Hundred",
+                            artist = "Band",
+                            chatId = 10L,
+                            messageId = 100L,
+                            source = "Archive",
+                            date = 1000L,
+                            liked = true,
+                        ),
+                        track(
+                            id = "1:101",
+                            title = "One Hundred One",
+                            artist = "Band",
+                            chatId = 10L,
+                            messageId = 101L,
+                            source = "Archive",
+                            date = 2000L,
+                        ),
+                    ),
+                )
+                library.reload()
+                library.createOrUpdateAlbum(
+                    title = "Persisted Album",
+                    artist = "Band",
+                    tracks = listOf("1:100", "1:101"),
+                    year = "2020",
+                )
+                library.restoreLikes(listOf("1:100"))
+                true
+            }
+        assertTrue(seeded)
+        val created =
+            send(
+                "/api/library/playlists",
+                "POST",
+                JSONObject()
+                    .put("name", "Removal List")
+                    .put("trackIds", JSONArray().put("1:100").put("1:101")),
+                admin,
+            )
+        assertEquals(201, created.statusCode())
+        val playlistId = json(created).getJSONObject("playlist").getString("id")
+
+        val single =
+            request(
+                "/api/library/tracks/1:100",
+                method = "DELETE",
+                cookie = admin.cookie,
+                csrf = admin.csrf,
+            )
+        assertEquals(String(single.body()), 200, single.statusCode())
+        val singleJson = json(single)
+        assertEquals(1, singleJson.getInt("libraryRemoved"))
+        assertEquals(0, singleJson.getInt("telegramMessagesDeleted"))
+        assertEquals("1:100", singleJson.getJSONArray("removedTrackIds").getString(0))
+        error(request("/api/library/tracks/1:100", cookie = admin.cookie), 404, "not_found")
+
+        val bulk =
+            send(
+                "/api/library/tracks",
+                "DELETE",
+                JSONObject()
+                    .put("trackIds", JSONArray().put("1:101"))
+                    .put("deleteFromTelegram", false),
+                admin,
+            )
+        assertEquals(200, bulk.statusCode())
+        val bulkJson = json(bulk)
+        assertEquals(1, bulkJson.getInt("libraryRemoved"))
+        assertEquals(listOf("1:101"), bulkJson.getJSONArray("removedTrackIds").let { arr ->
+            (0 until arr.length()).map { arr.getString(it) }
+        })
+        assertEquals(0, json(request("/api/library/tracks", cookie = admin.cookie)).getInt("total"))
+        val playlistAfter = json(request("/api/library/playlists/$playlistId", cookie = admin.cookie))
+        assertEquals(0, playlistAfter.getJSONObject("tracks").getInt("total"))
+
+        // Tombstones win over a later rescan/upsert of the same Telegram row.
+        runBlocking {
+            val library = realState.library(1)
+            library.upsert(
+                listOf(
+                    track(
+                        id = "1:100",
+                        title = "One Hundred",
+                        artist = "Band",
+                        chatId = 10L,
+                        messageId = 100L,
+                        source = "Archive",
+                        date = 1000L,
+                    ),
+                ),
+            )
+            library.reload()
+        }
+        error(request("/api/library/tracks/1:100", cookie = admin.cookie), 404, "not_found")
+
+        api.stop()
+        realState.close()
+        val reopened = RealLibraryHttpState(ServerConfig())
+        api = HttpApi(ServerConfig(), reopened)
+        api.start()
+        error(request("/api/library/tracks/1:100", cookie = admin.cookie), 404, "not_found")
+        error(request("/api/library/tracks/1:101", cookie = admin.cookie), 404, "not_found")
+        api.stop()
+        reopened.close()
     }
 }

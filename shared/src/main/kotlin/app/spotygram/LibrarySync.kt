@@ -408,6 +408,99 @@ class LibrarySync(
         if (values.isNotEmpty()) edit(db, values)
     }
 
+    private fun albumMetadataValue(
+        title: String,
+        artist: String,
+        year: String,
+        cover: String,
+        genre: String,
+        auto: Boolean,
+        created: Long,
+        updated: Long,
+        now: Long,
+    ): JSONObject {
+        val createdAt = if (created > 0L) created else now
+        val updatedAt = if (updated > 0L) updated else createdAt
+        return JSONObject()
+            .put("title", title)
+            .put("artist", artist)
+            .put("year", year)
+            .put("cover", cover)
+            .put("genre", genre)
+            .put("auto", auto)
+            .put("created", createdAt)
+            .put("updated", updatedAt)
+    }
+
+    /**
+     * Legacy databases can contain albums and pre-Mix playlists that were never written to
+     * sync_values. Return the missing metadata/mix values without touching existing records
+     * or collection tombstones.
+     */
+    private fun missingCollectionRecords(db: SqlDatabase, user: Long): List<Pair<String, Any>> {
+        val existing = HashMap<String, String>()
+        db.rawQuery(
+                "SELECT key,value FROM sync_values WHERE account=? AND (" +
+                    "key LIKE 'album/%/metadata' OR key LIKE 'album/%/deleted' OR " +
+                    "key LIKE 'playlist/%/mix' OR key LIKE 'playlist/%/deleted')",
+                arrayOf(user.toString()),
+            )
+            .use { c ->
+                while (c.moveToNext()) existing[c.getString(0)] = c.getString(1)
+            }
+        fun tombstoned(key: String): Boolean {
+            val raw = existing[key] ?: return false
+            return runCatching { JSONObject(raw).optBoolean("v") }.getOrDefault(false)
+        }
+        val now = System.currentTimeMillis()
+        val missing = mutableListOf<Pair<String, Any>>()
+        db.rawQuery(
+                "SELECT id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at FROM albums WHERE account=?",
+                arrayOf(user.toString()),
+            )
+            .use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0)
+                    val key = "album/$id/metadata"
+                    if (key in existing || tombstoned("album/$id/deleted")) continue
+                    missing +=
+                        key to
+                            albumMetadataValue(
+                                c.getString(1),
+                                c.getString(2),
+                                c.getString(3),
+                                c.getString(4),
+                                c.getString(5),
+                                c.getInt(6) == 1,
+                                c.getLong(7),
+                                c.getLong(8),
+                                now,
+                            )
+                }
+            }
+        db.rawQuery(
+                "SELECT sync_id,mix_enabled FROM playlists WHERE account=? AND sync_id IS NOT NULL AND TRIM(sync_id)<>''",
+                arrayOf(user.toString()),
+            )
+            .use { c ->
+                while (c.moveToNext()) {
+                    val uid = c.getString(0)
+                    val key = "playlist/$uid/mix"
+                    if (key in existing || tombstoned("playlist/$uid/deleted")) continue
+                    missing += key to (c.getInt(1) == 1)
+                }
+            }
+        return missing
+    }
+
+    fun backfillMissingCollectionMetadata(db: SqlDatabase) {
+        val missing = missingCollectionRecords(db, account)
+        if (missing.isEmpty()) return
+        val values = linkedMapOf<String, Any?>()
+        for ((key, value) in missing) values[key] = value
+        edit(db, values)
+    }
+
     fun install(db: SqlDatabase) {
         db.execSQL("CREATE TABLE sync_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
         db.execSQL(
@@ -468,6 +561,7 @@ class LibrarySync(
             "DELETE FROM sync_values WHERE key IN('setting/speed','setting/order','setting/repeat')"
         )
         account = meta(db, "account").toLongOrNull() ?: 0L
+        backfillMissingCollectionMetadata(db)
     }
 
     private fun meta(db: SqlDatabase, key: String): String =
@@ -578,7 +672,26 @@ class LibrarySync(
     suspend fun snapshotRecords(): List<Record> =
         withContext(Dispatchers.IO) {
             database().transaction {
-                sanitizeRecords(portable(this, records(this, false), account))
+                val stored = portable(this, records(this, false), account)
+                val combined = LinkedHashMap<String, Record>()
+                for (record in stored) combined[record.key] = record
+                val missing = missingCollectionRecords(this, account)
+                if (missing.isNotEmpty()) {
+                    val clock =
+                        maxOf(
+                            1L,
+                            meta(this, "clock").toLongOrNull() ?: 0L,
+                            stored.maxOfOrNull { it.clock } ?: 0L,
+                        )
+                    val writer =
+                        meta(this, "device").takeIf { uuid.matches(it) }
+                            ?: "00000000-0000-0000-0000-000000000000"
+                    for ((key, value) in missing) {
+                        if (key in combined) continue
+                        combined[key] = Record(key, clock, writer, wrapped(value))
+                    }
+                }
+                sanitizeRecords(combined.values.toList())
             }
         }
 

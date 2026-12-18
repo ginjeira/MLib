@@ -242,6 +242,8 @@ export const ptPT = {
   'cloudSync.errorTitle': 'Erro de sincronização',
   'cloudSync.retry': 'Tentar novamente',
   'cloudSync.retrying': 'A tentar novamente…',
+  'cloudSync.syncNow': 'Sincronizar agora',
+  'cloudSync.syncingNow': 'A sincronizar…',
   'cloudSync.setupTitle': 'Configurar sincronização',
   'cloudSync.setupBody':
     'Cria um novo código de recuperação neste dispositivo ou importa o código gerado na aplicação Android.',
@@ -875,6 +877,65 @@ export const ptPT = {
   'library.source.partiallyIndexed': 'Parcialmente indexada',
   'library.source.reconfigure': 'Reconfigurar fontes',
 
+
+  'library.selection.enter': 'Selecionar',
+  'library.selection.exit': 'Cancelar seleção',
+  'library.selection.count': '{count} selecionada(s)',
+  'library.selection.selectPage': 'Selecionar página',
+  'library.selection.clear': 'Limpar seleção',
+  'library.selection.addToPlaylist': 'Adicionar à playlist ({count})',
+  'library.selection.addToQueue': 'Adicionar à fila',
+  'library.selection.playNext': 'Tocar a seguir',
+  'library.selection.delete': 'Eliminar selecionadas ({count})',
+  'library.selection.addedToQueue': '{count} faixa(s) adicionada(s) à fila.',
+  'library.selection.playNextAdded': '{count} faixa(s) serão tocadas a seguir.',
+  'library.track.selectAll': 'Selecionar todas as faixas da página',
+  'library.track.delete': 'Eliminar da biblioteca: {title}',
+  'library.addToPlaylist.bulkSuccess': '{count} faixas adicionadas à playlist «{name}».',
+  'library.removal.title': 'Eliminar faixas da biblioteca',
+  'library.removal.body':
+    'Vais eliminar {count} faixa(s) da biblioteca. Esta ação é irreversível e não pode ser anulada.',
+  'library.removal.warning.library':
+    'As faixas são removidas da biblioteca, favoritas, playlists, álbuns, fila e cópias descarregadas.',
+  'library.removal.warning.sync':
+    'É criado um tombstone permanente de sincronização e a remoção propaga-se a outros dispositivos.',
+  'library.removal.warning.otherDevices':
+    'Cópias locais noutros dispositivos seguem a política de sincronização e podem ser retidas.',
+  'library.removal.telegramLabel': 'Eliminar também do Telegram',
+  'library.removal.telegramOff':
+    'Desmarcado: remove apenas a biblioteca e as cópias da aplicação; as mensagens e o áudio do perfil no Telegram não são alterados.',
+  'library.removal.telegramOn':
+    'Marcado: tenta também eliminar as mensagens de origem/destino no Telegram e o áudio do próprio perfil, quando disponível. O chat do bot e as mensagens originais nunca são eliminados; falhas mantêm a faixa.',
+  'library.removal.confirm': 'Eliminar',
+  'library.removal.confirming': 'A eliminar…',
+  'library.removal.summary':
+    'Remoção concluída: {removed} faixa(s) removida(s) da biblioteca, {telegram} mensagem(ns) do Telegram eliminada(s).',
+  'library.removal.failedTitle': 'Algumas faixas não foram eliminadas:',
+  'library.removal.skippedTitle': 'Faixas ignoradas:',
+  'library.removal.item': '{title}: {reason}',
+  'library.removal.reason.telegramPermission': 'O Telegram recusou a eliminação da mensagem.',
+  'library.removal.reason.telegramFlood':
+    'Limite de pedidos do Telegram atingido. Tenta novamente.',
+  'library.removal.reason.telegramOffline': 'O Telegram está offline.',
+  'library.removal.reason.telegramOther': 'Falha ao eliminar a mensagem no Telegram.',
+  'library.removal.reason.permission': 'Sem permissão para eliminar a faixa.',
+  'library.removal.reason.profileNotOwner': 'O áudio do perfil pertence a outro utilizador.',
+  'library.removal.reason.streamOnly': 'Faixa apenas em streaming (sem cópia local).',
+  'library.removal.reason.invalidTrack': 'Faixa inválida.',
+  'library.removal.reason.invalidPath': 'Caminho da faixa inválido.',
+  'library.removal.reason.duplicate': 'Faixa duplicada no pedido.',
+  'library.removal.reason.ghostImported': 'Faixa importada sem áudio local.',
+  'library.removal.reason.pathOutsideImports':
+    'O caminho da faixa importada está fora da pasta de importações.',
+  'library.removal.reason.audioDeleteFailed': 'Não foi possível eliminar o áudio importado.',
+  'library.removal.reason.fileDeleteFailed': 'Não foi possível eliminar a cópia local.',
+  'library.removal.reason.fileInUse': 'A cópia local está em uso.',
+  'library.removal.reason.libraryDeleteFailed':
+    'Não foi possível eliminar a faixa da biblioteca.',
+  'library.removal.reason.deleteFailed': 'Não foi possível eliminar a faixa.',
+  'library.removal.reason.unsupported': 'Operação não suportada para esta faixa.',
+  'library.removal.reason.other': 'Não foi possível eliminar a faixa.',
+
   'search.inputLabel': 'Termo de pesquisa',
   'search.submit': 'Procurar',
   'search.loading': 'A procurar…',
@@ -1135,6 +1196,8 @@ export const en: Record<TranslationKey, string> = {
   'cloudSync.errorTitle': 'Sync error',
   'cloudSync.retry': 'Try again',
   'cloudSync.retrying': 'Retrying…',
+  'cloudSync.syncNow': 'Sync now',
+  'cloudSync.syncingNow': 'Syncing…',
   'cloudSync.setupTitle': 'Set up sync',
   'cloudSync.setupBody':
     'Create a new recovery code on this device or import the code generated in the Android app.',
@@ -1762,6 +1825,64 @@ export const en: Record<TranslationKey, string> = {
   'library.source.fullyIndexed': 'Fully indexed',
   'library.source.partiallyIndexed': 'Partially indexed',
   'library.source.reconfigure': 'Reconfigure sources',
+
+
+  'library.selection.enter': 'Select',
+  'library.selection.exit': 'Cancel selection',
+  'library.selection.count': '{count} selected',
+  'library.selection.selectPage': 'Select page',
+  'library.selection.clear': 'Clear selection',
+  'library.selection.addToPlaylist': 'Add to playlist ({count})',
+  'library.selection.addToQueue': 'Add to queue',
+  'library.selection.playNext': 'Play next',
+  'library.selection.delete': 'Delete selected ({count})',
+  'library.selection.addedToQueue': '{count} track(s) added to queue.',
+  'library.selection.playNextAdded': '{count} track(s) will play next.',
+  'library.track.selectAll': 'Select all tracks on the page',
+  'library.track.delete': 'Delete from library: {title}',
+  'library.addToPlaylist.bulkSuccess': '{count} tracks added to playlist “{name}”.',
+  'library.removal.title': 'Delete tracks from library',
+  'library.removal.body':
+    'You are about to delete {count} track(s) from the library. This action is permanent and cannot be undone.',
+  'library.removal.warning.library':
+    'Tracks are removed from the library, favourites, playlists, albums, queue and downloaded copies.',
+  'library.removal.warning.sync':
+    'A permanent sync tombstone is created and the removal propagates to other devices.',
+  'library.removal.warning.otherDevices':
+    'Local copies on other devices follow the sync policy and may be retained.',
+  'library.removal.telegramLabel': 'Also delete from Telegram',
+  'library.removal.telegramOff':
+    'Unchecked: removes only the library and app copies; Telegram messages and profile audio remain untouched.',
+  'library.removal.telegramOn':
+    'Checked: also attempts to delete origin/destination Telegram messages and own profile audio when available. The bot chat and original messages are never deleted; failures keep the track.',
+  'library.removal.confirm': 'Delete',
+  'library.removal.confirming': 'Deleting…',
+  'library.removal.summary':
+    'Removal complete: {removed} track(s) removed from the library, {telegram} Telegram message(s) deleted.',
+  'library.removal.failedTitle': 'Some tracks were not deleted:',
+  'library.removal.skippedTitle': 'Skipped tracks:',
+  'library.removal.item': '{title}: {reason}',
+  'library.removal.reason.telegramPermission': 'Telegram denied message deletion.',
+  'library.removal.reason.telegramFlood':
+    'Telegram rate limit prevented deletion. Try again.',
+  'library.removal.reason.telegramOffline': 'Telegram is offline.',
+  'library.removal.reason.telegramOther': 'Telegram message deletion failed.',
+  'library.removal.reason.permission': 'No permission to delete this track.',
+  'library.removal.reason.profileNotOwner': 'Profile audio belongs to another user.',
+  'library.removal.reason.streamOnly': 'Stream-only track (no local copy).',
+  'library.removal.reason.invalidTrack': 'Invalid track.',
+  'library.removal.reason.invalidPath': 'Invalid track path.',
+  'library.removal.reason.duplicate': 'Duplicate track in the request.',
+  'library.removal.reason.ghostImported': 'Imported track has no local audio.',
+  'library.removal.reason.pathOutsideImports':
+    'Imported audio path is outside the app imports directory.',
+  'library.removal.reason.audioDeleteFailed': 'Imported audio could not be deleted.',
+  'library.removal.reason.fileDeleteFailed': 'Local copy could not be deleted.',
+  'library.removal.reason.fileInUse': 'Local copy is in use.',
+  'library.removal.reason.libraryDeleteFailed': 'Library row could not be deleted.',
+  'library.removal.reason.deleteFailed': 'Library removal failed.',
+  'library.removal.reason.unsupported': 'Operation not supported for this track.',
+  'library.removal.reason.other': 'Could not delete the track.',
 
   'search.inputLabel': 'Search term',
   'search.submit': 'Search',

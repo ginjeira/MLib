@@ -8,7 +8,10 @@ import {
   type ArtistDetailResponse,
   type ArtistListQuery,
   type CreatePlaylistRequest,
+  type DeleteLibraryTrackRequest,
+  type DeleteLibraryTracksRequest,
   type LibraryOverviewResponse,
+  type LibraryRemovalSummary,
   type LibrarySearchResponse,
   type LibrarySourcesResponse,
   type PlaylistDetailResponse,
@@ -147,6 +150,15 @@ export interface ApiClient {
     body: TrackFavoriteRequest,
     signal?: AbortSignal,
   ): Promise<TrackFavoriteResponse>;
+  deleteLibraryTracks(
+    body: DeleteLibraryTracksRequest,
+    signal?: AbortSignal,
+  ): Promise<LibraryRemovalSummary>;
+  deleteLibraryTrack(
+    id: string,
+    body?: DeleteLibraryTrackRequest,
+    signal?: AbortSignal,
+  ): Promise<LibraryRemovalSummary>;
   getLibraryPlaylists(
     query?: PlaylistListQuery,
     signal?: AbortSignal,
@@ -583,6 +595,22 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       sendJson<TrackFavoriteResponse>(
         `/api/library/tracks/${encodeURIComponent(id)}/favorite`,
         'PUT',
+        body,
+        { signal },
+      ),
+    deleteLibraryTracks: (
+      body: DeleteLibraryTracksRequest,
+      signal?: AbortSignal,
+    ) =>
+      sendJson<LibraryRemovalSummary>('/api/library/tracks', 'DELETE', body, { signal }),
+    deleteLibraryTrack: (
+      id: string,
+      body: DeleteLibraryTrackRequest = {},
+      signal?: AbortSignal,
+    ) =>
+      sendJson<LibraryRemovalSummary>(
+        `/api/library/tracks/${encodeURIComponent(id)}`,
+        'DELETE',
         body,
         { signal },
       ),

@@ -864,6 +864,8 @@ h3 {
   z-index: 100;
   display: grid;
   place-items: center;
+  height: 100vh;
+  height: 100dvh;
   padding: var(--space-4);
   background: rgb(8 11 28 / 62%);
 }
@@ -871,6 +873,8 @@ h3 {
 .modal {
   position: relative;
   width: min(520px, 100%);
+  max-height: calc(100vh - (var(--space-4) * 2));
+  max-height: min(86vh, 720px);
   max-height: min(86dvh, 720px);
   padding: clamp(var(--space-5), 4vw, var(--space-8));
   border: 1px solid var(--color-border);
@@ -878,6 +882,7 @@ h3 {
   background: var(--color-surface);
   box-shadow: var(--shadow-md);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .modal-close {
@@ -903,6 +908,39 @@ h3 {
   flex-wrap: wrap;
   gap: var(--space-3);
   margin-top: var(--space-6);
+}
+
+.removal-dialog-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+.removal-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding-left: 1.2rem;
+  color: var(--color-text-muted);
+}
+
+.removal-telegram-option {
+  font-weight: 700;
+}
+
+.removal-telegram-note {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.removal-reason-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding-left: 1.2rem;
 }
 
 .settings-section {
@@ -1860,10 +1898,68 @@ h3 {
   accent-color: var(--color-accent);
 }
 
+.track-table th.track-select-cell,
+.track-table td.track-select-cell {
+  width: var(--target-min);
+  padding: 0 var(--space-2);
+}
+
+.row-select-target {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--target-min);
+  height: var(--target-min);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.track-selected {
+  background: color-mix(in srgb, var(--color-accent-soft) 70%, var(--color-surface));
+}
+
+.track-selected > th,
+.track-selected > td {
+  border-bottom-color: var(--color-accent);
+}
+
 .track-table {
   width: 100%;
   min-width: 760px;
   border-collapse: collapse;
+}
+
+.library-selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.selection-toolbar {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.selection-count {
+  margin: 0;
+  font-weight: 700;
+  color: var(--color-text-muted);
+}
+
+.selection-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .track-table th,
@@ -2287,10 +2383,23 @@ a.player-track-title:hover {
   width: min(760px, 100%);
 }
 
-.player-panel {
+.modal.player-panel-modal {
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  max-height: calc(100vh - (var(--space-4) * 2));
+  max-height: min(86vh, 720px);
+  max-height: min(86dvh, 720px);
+}
+
+.player-panel {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   gap: var(--space-4);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .player-panel-hero {
@@ -2432,10 +2541,28 @@ a.player-track-title:hover {
   width: min(640px, 100%);
 }
 
-.queue-panel {
+.modal.queue-panel-modal {
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  max-height: calc(100vh - (var(--space-4) * 2));
+  max-height: min(86vh, 720px);
+  max-height: min(86dvh, 720px);
+}
+
+.queue-panel {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   gap: var(--space-4);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.queue-panel > .modal-header,
+.queue-panel-controls,
+.queue-panel-footer {
+  flex: 0 0 auto;
 }
 
 .queue-panel-controls {
@@ -2447,15 +2574,21 @@ a.player-track-title:hover {
 
 .queue-list {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: var(--space-2);
+  min-height: 0;
   margin: 0;
   padding: 0;
+  padding-right: 2px;
   list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .queue-item {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-2);
@@ -2606,6 +2739,18 @@ a.player-track-title:hover {
   .queue-item-actions {
     width: 100%;
     justify-content: flex-end;
+  }
+
+  .selection-toolbar {
+    align-items: stretch;
+  }
+
+  .selection-toolbar-actions {
+    width: 100%;
+  }
+
+  .selection-toolbar-actions .button {
+    flex: 1 1 auto;
   }
 }
 

@@ -461,3 +461,357 @@ describe('PlayerEngine destroy', () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('PlayerEngine removeFromQueue cleanup', () => {
+  it('removes the current playing track and starts the next retained track with a refreshed cue', () => {
+    const { engine, factory } = createEngine();
+    const A = makeTrack('A');
+    const B = makeTrack('B');
+    const C = makeTrack('C');
+    engine.playQueue([A, B, C], 0);
+    const aDeck = factory.deckFor('A')!;
+    expect(engine.removeFromQueue(0)).toBe(true);
+    const snapshot = engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['B', 'C']);
+    expect(snapshot.currentIndex).toBe(0);
+    expect(snapshot.currentTrack?.id).toBe('B');
+    expect(snapshot.isPlaying).toBe(true);
+    expect(snapshot.nextTrack?.id).toBe('C');
+    expect(snapshot.cue.nextTrackId).toBe('C');
+    expect(snapshot.cue.status).toBe('READY');
+    expect(factory.deckFor('B')?.playCalls).toBeGreaterThan(0);
+    expect(aDeck.pauseCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it('replaces a removed current track with the next track in play order, wrapping to first retained', () => {
+    const { engine } = createEngine();
+    const A = makeTrack('A');
+    const B = makeTrack('B');
+    const C = makeTrack('C');
+    engine.playQueue([A, B, C], 2);
+    expect(engine.removeFromQueue(2)).toBe(true);
+    let snapshot = engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['A', 'B']);
+    expect(snapshot.currentTrack?.id).toBe('A');
+    expect(snapshot.currentIndex).toBe(0);
+    expect(snapshot.nextTrack?.id).toBe('B');
+    expect(snapshot.isPlaying).toBe(true);
+
+    engine.jumpTo(1);
+    expect(engine.removeFromQueue(1)).toBe(true);
+    snapshot = engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['A']);
+    expect(snapshot.currentTrack?.id).toBe('A');
+    expect(snapshot.cue.status).toBe('UNAVAILABLE');
+    expect(snapshot.cue.nextTrackId).toBeNull();
+  });
+
+  it('keeps a removed-current replacement paused when playback was paused', () => {
+    const { engine, factory } = createEngine();
+    const A = makeTrack('A');
+    const B = makeTrack('B');
+    engine.playQueue([A, B], 0);
+    engine.pause();
+    expect(engine.removeFromQueue(0)).toBe(true);
+    const snapshot = engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['B']);
+    expect(snapshot.currentTrack?.id).toBe('B');
+    expect(snapshot.isPlaying).toBe(false);
+    expect(factory.deckFor('B')?.playCalls ?? 0).toBe(0);
+    expect(snapshot.cue.status).toBe('UNAVAILABLE');
+  });
+
+  it('removes upcoming tracks without interrupting current playback and updates cue/preload', () => {
+    const { engine, factory } = createEngine();
+    const A = makeTrack('A');
+    const B = makeTrack('B');
+    const C = makeTrack('C');
+    engine.playQueue([A, B, C], 0);
+    expect(engine.removeFromQueue(1)).toBe(true);
+    let snapshot = engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['A', 'C']);
+    expect(snapshot.currentTrack?.id).toBe('A');
+    expect(snapshot.isPlaying).toBe(true);
+    expect(snapshot.nextTrack?.id).toBe('C');
+    expect(snapshot.cue.nextTrackId).toBe('C');
+    expect(snapshot.cue.status).toBe('READY');
+    expect(factory.deckFor('C')?.loadCalls).toBeGreaterThan(0);
+
+    expect(engine.removeFromQueue(1)).toBe(true);
+    snapshot = engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['A']);
+    expect(snapshot.currentTrack?.id).toBe('A');
+    expect(snapshot.isPlaying).toBe(true);
+    expect(snapshot.nextTrack).toBeNull();
+    expect(snapshot.cue.status).toBe('UNAVAILABLE');
+    expect(snapshot.cue.nextTrackId).toBeNull();
+    expect(factory.deckFor('C')?.playCalls ?? 0).toBe(0);
+  });
+
+  it('removes a track before current while keeping the current track and position', () => {
+    const { engine, factory } = createEngine();
+    const A = makeTrack('A');
+    const B = makeTrack('B');
+    const C = makeTrack('C');
+    engine.playQueue([A, B, C], 1);
+    const playCallsBefore = factory.deckFor('B')?.playCalls ?? 0;
+    expect(engine.removeFromQueue(0)).toBe(true);
+    const snapshot = engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['B', 'C']);
+    expect(snapshot.currentTrack?.id).toBe('B');
+    expect(snapshot.currentIndex).toBe(0);
+    expect(snapshot.nextTrack?.id).toBe('C');
+    expect(snapshot.cue.nextTrackId).toBe('C');
+    expect(factory.deckFor('B')?.playCalls).toBe(playCallsBefore);
+  });
+
+  it('keeps shuffle order and picks the next retained play-order track when current is removed', () => {
+    const { engine } = createEngine();
+    const A = makeTrack('A');
+    const B = makeTrack('B');
+    const C = makeTrack('C');
+    const D = makeTrack('D');
+    engine.playQueue([A, B, C, D], 0);
+    engine.setShuffle(true);
+    const before = engine.getSnapshot();
+    const expectedNextId = before.playOrder[1]?.id;
+    const upcomingId = before.playOrder[2]?.id;
+    expect(engine.removeTracks(['A'])).toBe(true);
+    let snapshot = engine.getSnapshot();
+    expect(snapshot.queue.some((t) => t.id === 'A')).toBe(false);
+    expect(snapshot.currentTrack?.id).toBe(expectedNextId);
+    expect(snapshot.playOrder.map((t) => t.id)).not.toContain('A');
+
+    const nextBefore = snapshot.playOrder.map((t) => t.id);
+    expect(nextBefore).not.toContain('A');
+    const upcomingIndex = engine.getSnapshot().queue.findIndex((t) => t.id === upcomingId);
+    if (upcomingIndex >= 0) {
+      expect(engine.removeFromQueue(upcomingIndex)).toBe(true);
+      snapshot = engine.getSnapshot();
+      expect(snapshot.queue.some((t) => t.id === upcomingId)).toBe(false);
+      expect(snapshot.currentTrack?.id).toBe(expectedNextId);
+    }
+  });
+
+  it('handles repeat one/all, empty queue and cue timers cleanly on removal', () => {
+    const { engine } = createEngine();
+    const A = makeTrack('A');
+    const B = makeTrack('B');
+    engine.playQueue([A, B], 0);
+    engine.setRepeatMode('one');
+    expect(engine.removeFromQueue(0)).toBe(true);
+    let snapshot = engine.getSnapshot();
+    expect(snapshot.currentTrack?.id).toBe('B');
+    expect(snapshot.repeat).toBe('one');
+    expect(snapshot.cue.status).toBe('UNAVAILABLE');
+    expect(engine.removeFromQueue(0)).toBe(true);
+    snapshot = engine.getSnapshot();
+    expect(snapshot.queue).toEqual([]);
+    expect(snapshot.currentIndex).toBe(-1);
+    expect(snapshot.currentTrack).toBeNull();
+    expect(snapshot.isPlaying).toBe(false);
+    expect(snapshot.cue.status).toBe('UNAVAILABLE');
+
+    const other = createEngine();
+    other.engine.playQueue([makeTrack('A'), makeTrack('B'), makeTrack('C')], 0);
+    other.engine.setRepeatMode('all');
+    expect(other.engine.removeFromQueue(0)).toBe(true);
+    expect(other.engine.getSnapshot().queue.map((t) => t.id)).toEqual(['B', 'C']);
+    expect(other.engine.getSnapshot().currentTrack?.id).toBe('B');
+    expect(other.engine.removeFromQueue(0)).toBe(true);
+    expect(other.engine.removeFromQueue(0)).toBe(true);
+    expect(other.engine.getSnapshot().queue).toEqual([]);
+  });
+
+  it('clears failed cue state and stale cue timers when removing the preloaded next track', () => {
+    const { engine, factory } = createEngine({ autoReady: false });
+    const A = makeTrack('A');
+    const B = makeTrack('B');
+    const C = makeTrack('C');
+    engine.playQueue([A, B, C], 0);
+    const bDeck = factory.decks.find((deck) => deck.url === streamUrl('B'))!;
+    bDeck.emitError();
+    expect(engine.getSnapshot().cue.status).toBe('FAILED');
+    expect(engine.getSnapshot().cue.nextTrackId).toBe('B');
+    expect(engine.removeFromQueue(1)).toBe(true);
+    let cue = engine.getSnapshot().cue;
+    expect(cue.nextTrackId).toBe('C');
+    expect(cue.status).toBe('PREPARING');
+    const cDeck = factory.decks.find((deck) => deck.url === streamUrl('C'))!;
+    expect(cDeck.loadCalls).toBeGreaterThan(0);
+    cDeck.canPlay();
+    expect(engine.getSnapshot().cue.status).toBe('READY');
+    vi.advanceTimersByTime(20_000);
+    expect(engine.getSnapshot().cue.status).toBe('READY');
+
+    expect(engine.removeFromQueue(1)).toBe(true);
+    cue = engine.getSnapshot().cue;
+    expect(cue.status).toBe('UNAVAILABLE');
+    expect(cue.nextTrackId).toBeNull();
+    vi.advanceTimersByTime(20_000);
+    expect(engine.getSnapshot().cue.status).toBe('UNAVAILABLE');
+  });
+
+  it('cancels pending transitions when removing upcoming or current tracks', () => {
+    const { engine } = createEngine({ autoReady: false, autoPlaying: false });
+    const A = makeTrack('A');
+    const B = makeTrack('B');
+    const C = makeTrack('C');
+    engine.playQueue([A, B, C], 0);
+    expect(engine.next()).toBe(true);
+    expect(engine.getSnapshot().interaction.status).toBe('PENDING');
+    expect(engine.removeFromQueue(1)).toBe(true);
+    let snapshot = engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['A', 'C']);
+    expect(snapshot.currentTrack?.id).toBe('A');
+    expect(snapshot.interaction.status).toBe('IDLE');
+    expect(snapshot.crossfade.active).toBe(false);
+    vi.advanceTimersByTime(20_000);
+    snapshot = engine.getSnapshot();
+    expect(snapshot.currentTrack?.id).toBe('A');
+    expect(snapshot.interaction.status).toBe('IDLE');
+
+    const second = createEngine({ autoReady: false, autoPlaying: false });
+    second.engine.playQueue([makeTrack('A'), makeTrack('B')], 0);
+    expect(second.engine.next()).toBe(true);
+    expect(second.engine.getSnapshot().interaction.status).toBe('PENDING');
+    expect(second.engine.removeFromQueue(0)).toBe(true);
+    snapshot = second.engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['B']);
+    expect(snapshot.currentTrack?.id).toBe('B');
+    expect(snapshot.interaction.status).toBe('IDLE');
+    expect(second.factory.deckFor('B')?.playCalls).toBeGreaterThan(0);
+  });
+
+  it('cancels active manual fades and resets gains when removing current or incoming tracks', () => {
+    const { engine } = createEngine();
+    const A = makeTrack('A', { duration: 100 });
+    const B = makeTrack('B', { duration: 100 });
+    const C = makeTrack('C', { duration: 100 });
+    engine.playQueue([A, B, C], 0);
+    expect(engine.next()).toBe(true);
+    expect(engine.getSnapshot().crossfade.active).toBe(true);
+    expect(engine.removeFromQueue(1)).toBe(true);
+    let snapshot = engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['A', 'C']);
+    expect(snapshot.currentTrack?.id).toBe('A');
+    expect(snapshot.isPlaying).toBe(true);
+    expect(snapshot.crossfade.active).toBe(false);
+    expect(snapshot.interaction.status).toBe('IDLE');
+    expect(snapshot.nextTrack?.id).toBe('C');
+    expect(snapshot.cue.nextTrackId).toBe('C');
+
+    const second = createEngine();
+    second.engine.playQueue([A, B], 0);
+    expect(second.engine.next()).toBe(true);
+    expect(second.engine.getSnapshot().crossfade.active).toBe(true);
+    expect(second.engine.removeFromQueue(0)).toBe(true);
+    snapshot = second.engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['B']);
+    expect(snapshot.currentTrack?.id).toBe('B');
+    expect(snapshot.isPlaying).toBe(true);
+    expect(snapshot.crossfade.active).toBe(false);
+    expect(snapshot.interaction.status).toBe('IDLE');
+    expect(second.factory.deckFor('B')?.gain).toBe(1);
+  });
+});
+
+describe('PlayerEngine removeTracks atomic removal', () => {
+  it('removes every matching occurrence in one edit and starts the next retained track', () => {
+    const { engine, factory } = createEngine();
+    const A = makeTrack('A');
+    const B = makeTrack('B');
+    const C = makeTrack('C');
+    engine.playQueue([A, B, C], 0);
+    engine.addToQueue(A);
+    expect(engine.getSnapshot().queue.map((t) => t.id)).toEqual(['A', 'B', 'C', 'A']);
+    const queues: string[][] = [];
+    const unsubscribe = engine.subscribe((next) => {
+      queues.push(next.queue.map((t) => t.id));
+    });
+    expect(engine.removeTracks(['A', 'C'])).toBe(true);
+    unsubscribe();
+    const snapshot = engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['B']);
+    expect(snapshot.currentTrack?.id).toBe('B');
+    expect(snapshot.currentIndex).toBe(0);
+    expect(snapshot.isPlaying).toBe(true);
+    expect(snapshot.cue.status).toBe('UNAVAILABLE');
+    expect(factory.deckFor('B')?.playCalls).toBeGreaterThan(0);
+    expect(queues.length).toBeGreaterThanOrEqual(1);
+    expect(queues.every((queue) => queue.join(',') === 'B')).toBe(true);
+  });
+
+  it('replaces a removed current with the next retained play-order track or first retained', () => {
+    const { engine } = createEngine();
+    const A = makeTrack('A');
+    const B = makeTrack('B');
+    const C = makeTrack('C');
+    const D = makeTrack('D');
+    engine.playQueue([A, B, C, D], 0);
+    expect(engine.removeTracks(['A', 'B'])).toBe(true);
+    let snapshot = engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['C', 'D']);
+    expect(snapshot.currentTrack?.id).toBe('C');
+    expect(snapshot.nextTrack?.id).toBe('D');
+
+    const second = createEngine();
+    second.engine.playQueue([A, B, C], 2);
+    expect(second.engine.removeTracks(['C'])).toBe(true);
+    snapshot = second.engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['A', 'B']);
+    expect(snapshot.currentTrack?.id).toBe('A');
+
+    const paused = createEngine();
+    paused.engine.playQueue([A, B], 0);
+    paused.engine.pause();
+    expect(paused.engine.removeTracks(['A'])).toBe(true);
+    snapshot = paused.engine.getSnapshot();
+    expect(snapshot.currentTrack?.id).toBe('B');
+    expect(snapshot.isPlaying).toBe(false);
+    expect(paused.factory.deckFor('B')?.playCalls ?? 0).toBe(0);
+  });
+
+  it('handles empty, unknown, duplicate and all-removed inputs without stale state', () => {
+    const { engine } = createEngine();
+    const A = makeTrack('A');
+    const B = makeTrack('B');
+    engine.playQueue([A, B], 0);
+    expect(engine.removeTracks([])).toBe(false);
+    expect(engine.removeTracks(['missing'])).toBe(false);
+    expect(engine.getSnapshot().queue.map((t) => t.id)).toEqual(['A', 'B']);
+    expect(engine.removeTracks(['A', 'A', 'B'])).toBe(true);
+    const snapshot = engine.getSnapshot();
+    expect(snapshot.queue).toEqual([]);
+    expect(snapshot.currentTrack).toBeNull();
+    expect(snapshot.isPlaying).toBe(false);
+    expect(snapshot.cue.status).toBe('UNAVAILABLE');
+    expect(snapshot.nextTrack).toBeNull();
+    expect(snapshot.previousTrack).toBeNull();
+    vi.advanceTimersByTime(20_000);
+    expect(engine.getSnapshot().queue).toEqual([]);
+    engine.destroy();
+    expect(engine.removeTracks(['A'])).toBe(false);
+  });
+
+  it('cancels pending transitions and clears preloaded cues when removing pending/next tracks', () => {
+    const { engine } = createEngine({ autoReady: false, autoPlaying: false });
+    const A = makeTrack('A');
+    const B = makeTrack('B');
+    const C = makeTrack('C');
+    engine.playQueue([A, B, C], 0);
+    expect(engine.next()).toBe(true);
+    expect(engine.getSnapshot().interaction.status).toBe('PENDING');
+    expect(engine.removeTracks(['B', 'C'])).toBe(true);
+    let snapshot = engine.getSnapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(['A']);
+    expect(snapshot.currentTrack?.id).toBe('A');
+    expect(snapshot.interaction.status).toBe('IDLE');
+    expect(snapshot.crossfade.active).toBe(false);
+    expect(snapshot.cue.status).toBe('UNAVAILABLE');
+    vi.advanceTimersByTime(20_000);
+    snapshot = engine.getSnapshot();
+    expect(snapshot.currentTrack?.id).toBe('A');
+    expect(snapshot.interaction.status).toBe('IDLE');
+  });
+});

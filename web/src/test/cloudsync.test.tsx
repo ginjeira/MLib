@@ -807,6 +807,159 @@ describe('CloudSync panel states and actions', () => {
     }
   });
 
+  it('continues polling a ready status while pending changes remain and refreshes on drain', async () => {
+    vi.useFakeTimers();
+    let statusCalls = 0;
+    settingsRoutes({
+      'GET /api/library/cloud-sync/status': () => {
+        statusCalls += 1;
+        if (statusCalls === 1) {
+          return jsonResponse(
+            makeStatus({ phase: 'ready', pending: 2, active: true, lastSync: 1_000 }),
+          );
+        }
+        if (statusCalls === 2) {
+          return jsonResponse(
+            makeStatus({ phase: 'ready', pending: 1, active: true, lastSync: 1_000 }),
+          );
+        }
+        return jsonResponse(
+          makeStatus({ phase: 'ready', pending: 0, active: true, lastSync: 2_000 }),
+        );
+      },
+    });
+    const events = vi.fn();
+    window.addEventListener(LIBRARY_CHANGED_EVENT, events);
+    try {
+      renderApp('/settings');
+      await flushTimers(0);
+      const region = screen.getByRole('region', { name: 'Controlo da sincronização na nuvem' });
+      expect(within(region).getByText('Sincronizado')).toBeInTheDocument();
+      expect(within(region).getByText('2')).toBeInTheDocument();
+      expect(statusCalls).toBe(1);
+
+      await flushTimers(2000);
+      expect(statusCalls).toBe(2);
+      expect(within(region).getByText('1')).toBeInTheDocument();
+      expect(events).not.toHaveBeenCalled();
+
+      await flushTimers(2000);
+      expect(statusCalls).toBe(3);
+      expect(within(region).getByText('0')).toBeInTheDocument();
+      expect(events).toHaveBeenCalledTimes(1);
+      expect(
+        within(region).getByText(formatCloudSyncLastSync(2_000, 'pt-PT') as string),
+      ).toBeInTheDocument();
+
+      await flushTimers(10_000);
+      expect(statusCalls).toBe(3);
+    } finally {
+      window.removeEventListener(LIBRARY_CHANGED_EVENT, events);
+    }
+  });
+
+  it('synchronizes now from ready through the retry endpoint and polls until completion', async () => {
+    vi.useFakeTimers();
+    let statusCalls = 0;
+    const retryBodies: unknown[] = [];
+    const retryHeaders: Array<Record<string, string>> = [];
+    let retryCalls = 0;
+    settingsRoutes({
+      'GET /api/library/cloud-sync/status': () => {
+        statusCalls += 1;
+        if (statusCalls === 1) {
+          return jsonResponse(
+            makeStatus({ phase: 'ready', pending: 0, active: true, lastSync: 111_000 }),
+          );
+        }
+        if (statusCalls === 2) {
+          return jsonResponse(
+            makeStatus({ phase: 'syncing', pending: 3, active: true, lastSync: 111_000 }),
+          );
+        }
+        return jsonResponse(
+          makeStatus({ phase: 'ready', pending: 0, active: true, lastSync: 222_000 }),
+        );
+      },
+      'POST /api/library/cloud-sync/retry': (init) => {
+        retryCalls += 1;
+        retryBodies.push(JSON.parse(String(init?.body)));
+        retryHeaders.push(init?.headers as Record<string, string>);
+        return jsonResponse({
+          status: makeStatus({
+            phase: 'ready',
+            pending: 0,
+            active: true,
+            lastSync: 111_000,
+          }),
+        });
+      },
+    });
+    const events = vi.fn();
+    window.addEventListener(LIBRARY_CHANGED_EVENT, events);
+    try {
+      renderApp('/settings');
+      await flushTimers(0);
+      const region = screen.getByRole('region', { name: 'Controlo da sincronização na nuvem' });
+      const syncNow = within(region).getByRole('button', { name: 'Sincronizar agora' });
+      fireEvent.click(syncNow);
+      await flushTimers(0);
+      expect(retryCalls).toBe(1);
+      expect(retryBodies).toEqual([{}]);
+      expect(retryHeaders[0]?.['X-CSRF-Token']).toBe('csrf-default-token');
+      expect(statusCalls).toBe(1);
+      expect(events).not.toHaveBeenCalled();
+
+      await flushTimers(2000);
+      expect(statusCalls).toBe(2);
+      expect(within(region).getByText('A sincronizar…')).toBeInTheDocument();
+
+      await flushTimers(2000);
+      expect(statusCalls).toBe(3);
+      expect(within(region).getByText('Sincronizado')).toBeInTheDocument();
+      expect(events).toHaveBeenCalledTimes(1);
+      expect(
+        within(region).getByText(formatCloudSyncLastSync(222_000, 'pt-PT') as string),
+      ).toBeInTheDocument();
+
+      await flushTimers(10_000);
+      expect(statusCalls).toBe(3);
+    } finally {
+      window.removeEventListener(LIBRARY_CHANGED_EVENT, events);
+    }
+  });
+
+  it('handles rate limits and errors for sync now with a countdown', async () => {
+    vi.useFakeTimers();
+    let statusCalls = 0;
+    settingsRoutes({
+      'GET /api/library/cloud-sync/status': () => {
+        statusCalls += 1;
+        return jsonResponse(
+          makeStatus({ phase: 'ready', pending: 1, active: true, lastSync: 5_000 }),
+        );
+      },
+      'POST /api/library/cloud-sync/retry': () =>
+        jsonResponse(
+          { error: { code: 'rate_limited', message: 'Slow down' } },
+          { status: 429, headers: { 'Retry-After': '2' } },
+        ),
+    });
+    renderApp('/settings');
+    await flushTimers(0);
+    const region = screen.getByRole('region', { name: 'Controlo da sincronização na nuvem' });
+    const syncNow = within(region).getByRole('button', { name: 'Sincronizar agora' });
+    fireEvent.click(syncNow);
+    await flushTimers(0);
+    expect(within(region).getByRole('alert')).toHaveTextContent(/2 segundos/);
+    expect(syncNow).toBeDisabled();
+    expect(statusCalls).toBe(1);
+    await flushTimers(1000);
+    expect(within(region).getByText(/1 segundos/)).toBeInTheDocument();
+    await flushTimers(1000);
+    expect(syncNow).toBeEnabled();
+  });
+
   it('renders the panel in English with accessible labels and status', async () => {
     window.localStorage.setItem('mlib.locale', 'en');
     settingsRoutes({

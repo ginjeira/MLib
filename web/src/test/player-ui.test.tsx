@@ -387,6 +387,25 @@ describe('QueuePanel', () => {
     expect(screen.getByText('Nada em reprodução')).toBeInTheDocument();
   });
 
+  it('allows removing the current track and keeps the queue list focusable for scrolling', async () => {
+    const user = userEvent.setup();
+    const engine = createEngine();
+    engine.playQueue(tracks, 0);
+    renderMini(engine);
+
+    await user.click(screen.getByRole('button', { name: 'Abrir fila' }));
+    const dialog = screen.getByRole('dialog', { name: 'Fila de reprodução' });
+    const list = within(dialog).getByRole('list', { name: 'Fila de reprodução' });
+    expect(list).toHaveAttribute('tabindex', '0');
+    const currentItem = within(list).getByText('Um').closest('li') as HTMLElement;
+    await user.click(within(currentItem).getByRole('button', { name: 'Remover Um da fila' }));
+
+    expect(engine.getSnapshot().queue.map((track) => track.id)).toEqual(['t2', 't3']);
+    expect(engine.getSnapshot().currentTrack?.id).toBe('t2');
+    expect(within(list).getByText('Dois').closest('li')).toHaveAttribute('aria-current', 'true');
+    expect(within(list).queryByText('Um')).not.toBeInTheDocument();
+  });
+
   it('closes with Escape and restores focus to the opener', async () => {
     const user = userEvent.setup();
     const engine = createEngine();
@@ -441,6 +460,60 @@ describe('TrackList playback and queue actions', () => {
     expect(nextSpy).toHaveBeenCalledWith(tracks[0]);
     await user.click(within(table).getByRole('button', { name: 'Adicionar aos favoritos: Um' }));
     expect(favoriteSpy).toHaveBeenCalledWith(tracks[0]);
+  });
+
+  it('supports select-all indeterminate state, selected rows and distinct library delete action', async () => {
+    const user = userEvent.setup();
+    const onToggleSelectAll = vi.fn();
+    const onToggleSelect = vi.fn();
+    const onDeleteTrack = vi.fn();
+    const onRemoveTrack = vi.fn();
+    render(
+      <MemoryRouter>
+        <I18nProvider>
+          <TrackList
+            label="Lista de faixas"
+            tracks={tracks.slice(0, 2)}
+            selectable
+            selectedIds={new Set(['t2'])}
+            showSelectAll
+            allSelected={false}
+            someSelected
+            onToggleSelectAll={onToggleSelectAll}
+            onToggleSelect={onToggleSelect}
+            onDeleteTrack={onDeleteTrack}
+            onRemoveTrack={onRemoveTrack}
+          />
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+
+    const table = screen.getByRole('table', { name: 'Lista de faixas' });
+    const selectAll = within(table).getByRole('checkbox', {
+      name: 'Selecionar todas as faixas da página',
+    }) as HTMLInputElement;
+    expect(selectAll.indeterminate).toBe(true);
+    expect(selectAll.closest('label')).toHaveClass('row-select-target');
+    await user.click(selectAll);
+    expect(onToggleSelectAll).toHaveBeenCalledWith(true);
+
+    const selectedRow = within(table).getByText('Dois').closest('tr') as HTMLElement;
+    expect(selectedRow).toHaveClass('track-selected');
+    const rowCheckbox = within(selectedRow).getByRole('checkbox', {
+      name: 'Selecionar faixa Dois',
+    });
+    expect(rowCheckbox).toBeChecked();
+    expect(rowCheckbox.closest('label')).toHaveClass('row-select-target');
+    await user.click(rowCheckbox);
+    expect(onToggleSelect).toHaveBeenCalledWith(tracks[1]);
+
+    await user.click(
+      within(selectedRow).getByRole('button', { name: 'Eliminar da biblioteca: Dois' }),
+    );
+    expect(onDeleteTrack).toHaveBeenCalledWith(tracks[1]);
+    expect(
+      within(selectedRow).getByRole('button', { name: 'Remover faixa Dois' }),
+    ).toBeInTheDocument();
   });
 });
 

@@ -27,7 +27,7 @@ import { dispatchLibraryChanged } from '../../utils/library';
 const POLL_INTERVAL_MS = 2_000;
 const MAX_POLL_INTERVAL_MS = 15_000;
 
-type ActionKey = 'create' | 'import' | 'enable' | 'retry' | null;
+type ActionKey = 'create' | 'import' | 'enable' | 'retry' | 'syncNow' | null;
 
 function isTerminalPhase(phase: CloudSyncStatus['phase']): boolean {
   return phase === 'ready' || phase === 'error' || phase === 'disabled';
@@ -58,6 +58,7 @@ export function CloudSyncPanel() {
   const busyRef = useRef(false);
   const statusEpochRef = useRef(0);
   const hadRateLimitRef = useRef(false);
+  const syncNowBaselineRef = useRef<{ lastSync: number | null; pending: number } | null>(null);
   const loadRequestRef = useRef<AbortController | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
 
@@ -78,20 +79,39 @@ export function CloudSyncPanel() {
     statusRef.current = next;
     setStatus(next);
     if (isTerminalPhase(next.phase)) {
-      setPollUntilSettled(false);
+      const baseline = syncNowBaselineRef.current;
+      if (baseline && next.phase === 'ready') {
+        const progressed =
+          next.lastSync !== baseline.lastSync || next.pending < baseline.pending;
+        if (progressed) {
+          syncNowBaselineRef.current = null;
+          setPollUntilSettled(false);
+        }
+      } else {
+        syncNowBaselineRef.current = null;
+        setPollUntilSettled(false);
+      }
     }
     const lastSyncChanged =
       previous !== null && next.lastSync !== null && next.lastSync !== previous.lastSync;
+    const drained =
+      previous !== null &&
+      previous.pending > 0 &&
+      next.pending === 0 &&
+      next.phase === 'ready';
     if (
       forceNotify ||
-      (lastSyncChanged && (next.phase === 'ready' || next.phase === 'syncing'))
+      (lastSyncChanged && (next.phase === 'ready' || next.phase === 'syncing')) ||
+      drained
     ) {
       dispatchLibraryChanged();
     }
   }, []);
 
   const armPolling = useCallback((next: CloudSyncStatus) => {
-    if (next.available && !isTerminalPhase(next.phase)) {
+    const continues =
+      next.active && (next.phase === 'syncing' || next.pending > 0);
+    if (next.available && (!isTerminalPhase(next.phase) || continues)) {
       setPollUntilSettled(true);
     } else {
       setPollUntilSettled(false);
@@ -161,11 +181,10 @@ export function CloudSyncPanel() {
 
   const shouldPoll = Boolean(
     status &&
-      !isTerminalPhase(status.phase) &&
-      (status.phase === 'syncing' ||
-        status.pending > 0 ||
-        status.active ||
-        pollUntilSettled),
+      (pollUntilSettled ||
+        (status.active && (status.phase === 'syncing' || status.pending > 0)) ||
+        (!isTerminalPhase(status.phase) &&
+          (status.phase === 'syncing' || status.pending > 0 || status.active))),
   );
 
   useEffect(() => {
@@ -344,12 +363,44 @@ export function CloudSyncPanel() {
     }
   };
 
+  const handleSyncNow = async () => {
+    if (busyRef.current || rateRemaining > 0) return;
+    if (!beginAction('syncNow')) return;
+    const baseline = statusRef.current;
+    try {
+      const raw = await apiClient.retryCloudSync();
+      const next = normalizeCloudSyncStatus(raw.status);
+      statusEpochRef.current += 1;
+      if (baseline) {
+        syncNowBaselineRef.current = {
+          lastSync: baseline.lastSync,
+          pending: baseline.pending,
+        };
+      }
+      applyStatus(next);
+      setPollUntilSettled(syncNowBaselineRef.current !== null);
+    } catch (error: unknown) {
+      const apiError = toCloudSyncError(error);
+      if (apiError.code !== 'aborted') {
+        noteRateLimit(apiError);
+        setActionError(apiError);
+        syncNowBaselineRef.current = null;
+        setPollUntilSettled(false);
+      }
+    } finally {
+      endAction();
+    }
+  };
+
   const formattedLastSync = useMemo(
     () => (status ? formatCloudSyncLastSync(status.lastSync, locale) : null),
     [status, locale],
   );
   const busy = action !== null;
   const actionsDisabled = busy || rateRemaining > 0;
+  const canSyncNow = Boolean(
+    status && status.enabled && status.keyConfigured && status.phase !== 'syncing',
+  );
 
   return (
     <section
@@ -437,6 +488,21 @@ export function CloudSyncPanel() {
               </dd>
             </div>
           </dl>
+
+          {canSyncNow && (
+            <div className="actions">
+              <button
+                type="button"
+                className="button"
+                onClick={() => void handleSyncNow()}
+                disabled={actionsDisabled}
+                aria-busy={action === 'syncNow'}
+              >
+                <RefreshCw size={18} aria-hidden="true" />
+                {action === 'syncNow' ? t('cloudSync.syncingNow') : t('cloudSync.syncNow')}
+              </button>
+            </div>
+          )}
 
           {!status.available && (
             <div className="alert alert-warning" role="note">

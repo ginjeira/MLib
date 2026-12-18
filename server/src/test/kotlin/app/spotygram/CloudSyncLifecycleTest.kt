@@ -37,6 +37,8 @@ class CloudSyncLifecycleTest {
     private class FakeTdClient : TdClient {
         val requestTypes = CopyOnWriteArrayList<String>()
         val captured = CopyOnWriteArrayList<CapturedPacket>()
+        @Volatile var onSendMessage: ((Int) -> Unit)? = null
+        private val sendCount = AtomicInteger()
         private val queue = ConcurrentLinkedQueue<String>()
         private val messageIds = AtomicInteger(1000)
         private val room = 5000L
@@ -149,6 +151,7 @@ class CloudSyncLifecycleTest {
                                     File(path).readBytes(),
                                 )
                         }
+                        onSendMessage?.invoke(sendCount.incrementAndGet())
                         JSONObject()
                             .put("@type", "message")
                             .put("id", messageIds.incrementAndGet())
@@ -522,6 +525,185 @@ class CloudSyncLifecycleTest {
             assertTrue(runBlocking { second.library.sync.pendingCount() == 0 })
         } finally {
             runBlocking { runCatching { second.close() }.getOrNull() }
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun overFifteenHundredPendingRecordsAreSentBeforeReady() {
+        val (directory, tdlib, platform) = newEnvironment("mlib-cloud-many-pending")
+        val key = ByteArray(32) { (it + 21).toByte() }
+        val writer = "00000000-0000-0000-0000-000000000001"
+        try {
+            val initial = startReady(platform).first
+            runBlocking { runCatching { initial.close() }.getOrNull() }
+            platform.storeSyncEncryptionKey(key)
+            ServerDatabase(File(directory, "library.db")).use { db ->
+                db.execSQL(
+                    "UPDATE sync_meta SET value=? WHERE key='device'",
+                    arrayOf<Any>(writer),
+                )
+                db.execSQL("UPDATE sync_meta SET value='77' WHERE key='account'")
+                db.execSQL("UPDATE sync_meta SET value='2000' WHERE key='clock'")
+                db.compileStatement(
+                        "INSERT OR REPLACE INTO sync_values(account,key,clock,writer,value,pending) VALUES(77,?,?,?,?,1)"
+                    )
+                    .use { statement ->
+                        for (index in 0 until 1_605) {
+                            statement.bindString(1, "favorite/1:${1000 + index}")
+                            statement.bindLong(2, (index + 1).toLong())
+                            statement.bindString(3, writer)
+                            statement.bindString(4, """{"v":true}""")
+                            statement.executeInsert()
+                        }
+                    }
+            }
+            platform.preferences("settings").edit()
+                .putBoolean(CloudSync.ENABLED_PREF_KEY, true)
+                .commit()
+            val app = startReady(platform).first
+            try {
+                val drained =
+                    waitUntil(15_000) {
+                        val state = app.cloudSync.state.value
+                        state.phase == "ready" &&
+                            state.lastSync > 0 &&
+                            app.library.sync.pendingCount() == 0 &&
+                            tdlib.captured.isNotEmpty()
+                    }
+                assertTrue(
+                    ">1500 pending were not drained before ready: state=${app.cloudSync.state.value} " +
+                        "pending=${runBlocking { app.library.sync.pendingCount() }} " +
+                        "captured=${tdlib.captured.size}",
+                    drained,
+                )
+                assertEquals(0, runBlocking { app.library.sync.pendingCount() })
+                val packet = tdlib.captured.last()
+                val decoded = decodePacket(packet, key)
+                assertEquals("snapshot", packet.kind)
+                assertTrue(decoded.getJSONArray("records").length() >= 1_605)
+            } finally {
+                runBlocking { runCatching { app.close() }.getOrNull() }
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pendingEditDuringSendKeepsSyncingUntilNextPassDrainsAndUpdatesLastSync() {
+        val (directory, tdlib, platform) = newEnvironment("mlib-cloud-pending-pass")
+        val key = ByteArray(32) { (it + 31).toByte() }
+        val writer = "00000000-0000-0000-0000-000000000001"
+        try {
+            val initial = startReady(platform).first
+            runBlocking { runCatching { initial.close() }.getOrNull() }
+            platform.storeSyncEncryptionKey(key)
+            ServerDatabase(File(directory, "library.db")).use { db ->
+                db.execSQL(
+                    "UPDATE sync_meta SET value=? WHERE key='device'",
+                    arrayOf<Any>(writer),
+                )
+                db.execSQL("UPDATE sync_meta SET value='77' WHERE key='account'")
+                db.execSQL("UPDATE sync_meta SET value='100' WHERE key='clock'")
+                db.execSQL(
+                    "INSERT OR REPLACE INTO sync_values(account,key,clock,writer,value,pending) VALUES(77,?,?,?,?,1)",
+                    arrayOf<Any>("favorite/1:2000", 1L, writer, """{"v":true}"""),
+                )
+            }
+            platform.preferences("settings").edit()
+                .putBoolean(CloudSync.ENABLED_PREF_KEY, true)
+                .commit()
+            tdlib.onSendMessage = { index ->
+                if (index == 1) {
+                    ServerDatabase(File(directory, "library.db")).use { db ->
+                        db.execSQL(
+                            "INSERT OR REPLACE INTO sync_values(account,key,clock,writer,value,pending) VALUES(77,?,?,?,?,1)",
+                            arrayOf<Any>("favorite/1:2001", 500L, writer, """{"v":true}"""),
+                        )
+                    }
+                }
+            }
+            val app = startReady(platform).first
+            try {
+                assertTrue(
+                    "first sync pass did not send",
+                    waitUntil(10_000) { tdlib.captured.isNotEmpty() },
+                )
+                runBlocking { delay(150) }
+                assertEquals(1, runBlocking { app.library.sync.pendingCount() })
+                assertEquals("syncing", app.cloudSync.state.value.phase)
+                assertEquals(0L, app.cloudSync.state.value.lastSync)
+
+                val drained =
+                    waitUntil(15_000) {
+                        val state = app.cloudSync.state.value
+                        state.phase == "ready" &&
+                            state.lastSync > 0 &&
+                            app.library.sync.pendingCount() == 0 &&
+                            tdlib.captured.size >= 2
+                    }
+                assertTrue(
+                    "pending edit was not drained on the next pass: state=${app.cloudSync.state.value} " +
+                        "pending=${runBlocking { app.library.sync.pendingCount() }} " +
+                        "captured=${tdlib.captured.size}",
+                    drained,
+                )
+                assertEquals("snapshot", tdlib.captured[0].kind)
+                assertEquals("delta", tdlib.captured[1].kind)
+                val delta = decodePacket(tdlib.captured[1], key)
+                assertEquals("favorite/1:2001", delta.getJSONArray("records").getJSONArray(0).getString(0))
+                assertTrue(app.cloudSync.state.value.lastSync > 0)
+            } finally {
+                tdlib.onSendMessage = null
+                runBlocking { runCatching { app.close() }.getOrNull() }
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun retryFromReadySignalsWorkerAndDrainsPendingEdits() {
+        val (directory, tdlib, platform) = newEnvironment("mlib-cloud-retry-ready")
+        val first = startReady(platform).first
+        val key = ByteArray(32) { (it + 41).toByte() }
+        try {
+            runBlocking {
+                first.cloudSync.restoreOnly(codeFor(key))
+                first.cloudSync.setEnabled(true)
+                first.cloudSync.connection(true)
+                first.cloudSync.signal()
+                assertTrue(
+                    waitUntil(15_000) {
+                        val state = first.cloudSync.state.value
+                        state.phase == "ready" && state.lastSync > 0
+                    },
+                )
+                val before = first.cloudSync.state.value.lastSync
+                val sentBefore = tdlib.captured.size
+                first.library.sync.settingsChanged(mapOf("theme" to "light"))
+                assertEquals(1, first.library.sync.pendingCount())
+                assertEquals("ready", first.cloudSync.state.value.phase)
+                assertTrue(first.cloudSync.retry())
+                assertTrue(
+                    "retry from ready did not drain pending edits: state=${first.cloudSync.state.value} " +
+                        "pending=${first.library.sync.pendingCount()} captured=${tdlib.captured.size}",
+                    waitUntil(15_000) {
+                        val state = first.cloudSync.state.value
+                        state.phase == "ready" &&
+                            state.lastSync > before &&
+                            first.library.sync.pendingCount() == 0 &&
+                            tdlib.captured.size > sentBefore
+                    },
+                )
+                val packet = tdlib.captured.last()
+                assertEquals("snapshot", packet.kind)
+                val decoded = decodePacket(packet, key)
+                assertEquals("light", recordValue(decoded, "setting/theme"))
+            }
+        } finally {
+            runBlocking { runCatching { first.close() }.getOrNull() }
             directory.deleteRecursively()
         }
     }

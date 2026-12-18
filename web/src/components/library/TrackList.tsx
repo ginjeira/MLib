@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { AudioLines, ChevronDown, ChevronUp, ListEnd, ListMusic, ListPlus, Pause, Play, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { SortOrder, Track, TrackSort } from '../../api/types';
@@ -22,6 +23,11 @@ export interface TrackListProps {
   selectable?: boolean;
   selectedIds?: Set<string>;
   onToggleSelect?: (track: Track) => void;
+  showSelectAll?: boolean;
+  onToggleSelectAll?: (selected: boolean) => void;
+  allSelected?: boolean;
+  someSelected?: boolean;
+  onDeleteTrack?: (track: Track) => void;
   onMoveTrack?: (track: Track, direction: -1 | 1) => void;
 }
 
@@ -41,9 +47,21 @@ export function TrackList({
   selectable = false,
   selectedIds,
   onToggleSelect,
+  showSelectAll = false,
+  onToggleSelectAll,
+  allSelected = false,
+  someSelected = false,
+  onDeleteTrack,
   onMoveTrack,
 }: TrackListProps) {
   const { t } = useI18n();
+  const selectAllRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = Boolean(someSelected && !allSelected);
+    }
+  }, [someSelected, allSelected, showSelectAll, selectable]);
 
   const ariaSort = (key: TrackSort): 'ascending' | 'descending' | 'none' => {
     if (sort !== key) return 'none';
@@ -56,7 +74,8 @@ export function TrackList({
       onRemoveTrack ||
       onMoveTrack ||
       onAddToQueue ||
-      onPlayNext,
+      onPlayNext ||
+      onDeleteTrack,
   );
 
   return (
@@ -65,8 +84,22 @@ export function TrackList({
         <thead>
           <tr>
             {selectable && (
-              <th scope="col">
-                <span className="visually-hidden">{t('library.col.select')}</span>
+              <th scope="col" className="track-select-cell">
+                {showSelectAll ? (
+                  <label className="row-select-target select-all-target">
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      className="row-checkbox"
+                      aria-label={t('library.track.selectAll')}
+                      checked={allSelected}
+                      disabled={tracks.length === 0}
+                      onChange={(event) => onToggleSelectAll?.(event.target.checked)}
+                    />
+                  </label>
+                ) : (
+                  <span className="visually-hidden">{t('library.col.select')}</span>
+                )}
               </th>
             )}
             <th scope="col" aria-sort={ariaSort('title')}>
@@ -95,9 +128,11 @@ export function TrackList({
           {tracks.map((track, index) => {
             const title = track.title || track.id;
             const isCurrent = currentTrackId === track.id;
+            const isSelected = selectable && (selectedIds?.has(track.id) ?? false);
             const rowClasses = [
               track.available ? '' : 'track-unavailable',
               isCurrent ? 'track-current' : '',
+              isSelected ? 'track-selected' : '',
             ]
               .filter(Boolean)
               .join(' ');
@@ -106,16 +141,19 @@ export function TrackList({
                 key={track.id}
                 className={rowClasses || undefined}
                 aria-current={isCurrent ? 'true' : undefined}
+                data-selected={isSelected ? 'true' : undefined}
               >
                 {selectable && (
-                  <td>
-                    <input
-                      type="checkbox"
-                      className="row-checkbox"
-                      aria-label={t('library.track.select', { title })}
-                      checked={selectedIds?.has(track.id) ?? false}
-                      onChange={() => onToggleSelect?.(track)}
-                    />
+                  <td className="track-select-cell">
+                    <label className="row-select-target">
+                      <input
+                        type="checkbox"
+                        className="row-checkbox"
+                        aria-label={t('library.track.select', { title })}
+                        checked={selectedIds?.has(track.id) ?? false}
+                        onChange={() => onToggleSelect?.(track)}
+                      />
+                    </label>
                   </td>
                 )}
                 <th scope="row">
@@ -273,6 +311,17 @@ export function TrackList({
                           aria-label={t('library.playlist.removeTrack', { title })}
                           title={t('library.playlist.removeTrack', { title })}
                           onClick={() => onRemoveTrack(track)}
+                        >
+                          <Trash2 size={18} aria-hidden="true" />
+                        </button>
+                      )}
+                      {onDeleteTrack && (
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={t('library.track.delete', { title })}
+                          title={t('library.track.delete', { title })}
+                          onClick={() => onDeleteTrack(track)}
                         >
                           <Trash2 size={18} aria-hidden="true" />
                         </button>
