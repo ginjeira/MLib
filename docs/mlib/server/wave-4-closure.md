@@ -25,6 +25,8 @@ Navegar a biblioteca de cada perfil na web, com contrato v1 estável e sem dupli
 | `GET /api/library/overview` | Perfil, contagens e fatias recentes/coleções/fontes (topo: 24/12/12). |
 | `GET /api/library/tracks` | Lista paginada/ordenada/filtrada de faixas da biblioteca do perfil. |
 | `GET /api/library/tracks/{id}` | Detalhe da faixa (`{track}`). |
+| `DELETE /api/library/tracks` | Elimina faixas da biblioteca em lote (`{trackIds, deleteFromTelegram?}`; `deleteFromTelegram=false` por omissão; máximo 500 ids únicos). |
+| `DELETE /api/library/tracks/{id}` | Elimina uma faixa da biblioteca (`{deleteFromTelegram?}`; `deleteFromTelegram=false` por omissão). |
 | `PUT /api/library/tracks/{id}/favorite` | Marca/desmarca favorita de forma idempotente (`{trackId, liked}`). |
 | `GET /api/library/playlists` | Lista paginada/ordenada/procurada de playlists. |
 | `POST /api/library/playlists` | Cria playlist (201) com metadados e `trackIds` opcionais. |
@@ -84,6 +86,17 @@ Navegar a biblioteca de cada perfil na web, com contrato v1 estável e sem dupli
 | Smoke CT | `GET http://127.0.0.1:8080/healthz` → `{"status":"ok"}`; proxy `GET http://127.0.0.1:5173/healthz` → `{"status":"ok"}`; index Web servido em `:5173`; `GET /api/library/overview` anónimo → `401` com envelope estruturado e `Cache-Control: no-store`. |
 | Dados live preservados | Hashes dos ficheiros de `/root/mlib-e2e/profiles/1/*` (biblioteca, preferências, Telegram/tdlib) inalterados antes/depois do smoke; `server.db` apenas sofreu checkpoint WAL no arranque, sem pedidos autenticados nem mutações. |
 
+## Eliminação de faixas — 18-12-2026
+
+Adenda à W4 (permanece `em validação`): eliminação explícita de faixas na biblioteca pelo servidor/Web, delegando na remoção partilhada.
+
+- **Endpoints:** `DELETE /api/library/tracks` com corpo `{trackIds, deleteFromTelegram?}` e `DELETE /api/library/tracks/{id}` com corpo opcional `{deleteFromTelegram?}`; em ambos **`deleteFromTelegram` é omitido por omissão para `false`** (remover só da biblioteca/app, sem apagar mensagens Telegram).
+- **Validação/limites:** `trackIds` obrigatório, array não vazio de strings não vazias, **deduplicado** preservando ordem, máximo **500** ids; `deleteFromTelegram` booleano quando presente; corpo JSON limitado a 64 KB e `Cache-Control: no-store`.
+- **Segurança/isolamento:** escritas exigem sessão + perfil `ready` + CSRF (`authorizeLibraryWrite`), gate `setup_required`, isolamento entre perfis (ids de outro perfil/inexistentes devolvem `404`); adaptadores read-only/fakes sem callback de remoção devolvem `503 runtime_unavailable`; método não permitido mantém `Allow: GET, HEAD, DELETE`.
+- **Semântica:** delega em `SpotygramApp.removeLibraryTracks`/`Library.removeLibraryBatch` com a mesma classificação/planeamento partilhado (biblioteca, importadas, cópias, só stream, áudio de perfil, Telegram) e tombstones; o resumo estruturado devolve contagens, `removedTrackIds` e listas `failed`/`skipped` com `trackIds`/`titles`/`reason`/`message`, permitindo falhas parciais sem abortar as restantes.
+- **Web:** botão de eliminação individual e barra de seleção em lote com confirmação e checkbox Telegram desligada por omissão; falhas parciais mantêm-se selecionadas; motivos mapeados em PT-PT/EN.
+- **Testes/evidência:** `:server:test` **139 testes, 0 falhas** (novos testes em `LibraryApiTest` cobrem gates/validação/deduplicação/cap, falha parcial e read-only 503, persistência real com tombstones e default `deleteFromTelegram=false`); desktop **1686**; Web **266** + typecheck/build; Android compile; `:server:installDist` e CT reiniciado preservando `/root/mlib-e2e`, com `DELETE /api/library/tracks` anónimo a devolver `401` estruturado (`unauthenticated`) e `Cache-Control: no-store`; hashes do perfil 1 inalterados. A validação real do owner permanece pendente (incluindo eliminação com `deleteFromTelegram=true` contra Telegram real); desmarcar favoritas em lote não tem ação separada.
+
 ## Limitações conhecidas (aceites nesta wave)
 
 - **Metadados em branco de álbum:** `Library.updateAlbumMetadata` (SQL `CASE WHEN ?='' THEN campo ELSE ? END`) preserva `year`/`genre`/`coverUrl` existentes quando recebe string vazia; no formulário Web, limpar esses campos não apaga o valor guardado (semântica partilhada com Android/desktop).
@@ -94,3 +107,4 @@ Navegar a biblioteca de cada perfil na web, com contrato v1 estável e sem dupli
 - **Paginação na reordenação:** os botões de ordem na página de playlist enviam os IDs da página visível; o servidor faz merge com os restantes membros, pelo que reordenar numa playlist com várias páginas é aproximado.
 - **Runtime único/global lock:** apenas um runtime ativo por processo e mutações serializadas; concorrência worker-por-perfil/deglobalização de `AppText`/`Knowledge`/TDLib fica para a **W7**.
 - **Validação real pendente do owner:** perfil `ready` real no CT/browser, dados reais de biblioteca (favoritas/capas/playlists/álbuns), 1 000+ faixas com paginação fluida e matriz de acesso cruzado manual continuam por validar; a wave permanece `em validação` e não é declarada fechada.
+- **Eliminação (adenda 18-12-2026):** `deleteFromTelegram=true` depende do runtime/TDLib real e das permissões do Telegram; falhas remotas mantêm a faixa e não criam tombstone; não há ação separada de desmarcar favoritas em lote; a eliminação é irreversível e os tombstones sincronizam entre dispositivos.
