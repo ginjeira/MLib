@@ -28,6 +28,10 @@ import {
   type ApiErrorEnvelope,
   type BootstrapRequest,
   type BootstrapResponse,
+  type CloudSyncImportRequest,
+  type CloudSyncRecoveryCodeResponse,
+  type CloudSyncStatus,
+  type CloudSyncStatusResponse,
   type HealthResponse,
   type InviteAcceptRequest,
   type InviteAcceptResponse,
@@ -120,6 +124,7 @@ export interface ApiClient {
     body: OnboardingCloudSyncRequest,
     signal?: AbortSignal,
   ): Promise<OnboardingStatusResponse>;
+  enableOnboardingCloudSync(signal?: AbortSignal): Promise<OnboardingStatusResponse>;
   setOnboardingSources(
     body: OnboardingSourcesRequest,
     signal?: AbortSignal,
@@ -204,6 +209,14 @@ export interface ApiClient {
     query: SearchQuery,
     signal?: AbortSignal,
   ): Promise<LibrarySearchResponse>;
+  getCloudSyncStatus(signal?: AbortSignal): Promise<CloudSyncStatus>;
+  createCloudSyncRecoveryCode(signal?: AbortSignal): Promise<CloudSyncRecoveryCodeResponse>;
+  importCloudSyncRecoveryCode(
+    body: CloudSyncImportRequest,
+    signal?: AbortSignal,
+  ): Promise<CloudSyncStatusResponse>;
+  enableCloudSync(signal?: AbortSignal): Promise<CloudSyncStatusResponse>;
+  retryCloudSync(signal?: AbortSignal): Promise<CloudSyncStatusResponse>;
 }
 
 function normaliseBaseUrl(baseUrl: string): string {
@@ -506,6 +519,10 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       sendJson<OnboardingStatusResponse>('/api/onboarding/cloud-sync', 'POST', body, {
         signal,
       }),
+    enableOnboardingCloudSync: (signal?: AbortSignal) =>
+      sendJson<OnboardingStatusResponse>('/api/onboarding/cloud-sync/enable', 'POST', {}, {
+        signal,
+      }),
     setOnboardingSources: (body: OnboardingSourcesRequest, signal?: AbortSignal) =>
       sendJson<OnboardingStatusResponse>('/api/onboarding/sources', 'POST', body, {
         signal,
@@ -673,6 +690,36 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
           ['q', query.q],
           ['limit', query.limit],
         ]),
+        { signal },
+      ),
+    getCloudSyncStatus: (signal?: AbortSignal) =>
+      request<CloudSyncStatus>('/api/library/cloud-sync/status', { signal }),
+    createCloudSyncRecoveryCode: (signal?: AbortSignal) =>
+      sendJson<CloudSyncRecoveryCodeResponse>(
+        '/api/library/cloud-sync/recovery-code',
+        'POST',
+        {},
+        { signal },
+      ),
+    importCloudSyncRecoveryCode: (body: CloudSyncImportRequest, signal?: AbortSignal) =>
+      sendJson<CloudSyncStatusResponse>(
+        '/api/library/cloud-sync/import',
+        'POST',
+        body,
+        { signal },
+      ),
+    enableCloudSync: (signal?: AbortSignal) =>
+      sendJson<CloudSyncStatusResponse>(
+        '/api/library/cloud-sync/enable',
+        'POST',
+        {},
+        { signal },
+      ),
+    retryCloudSync: (signal?: AbortSignal) =>
+      sendJson<CloudSyncStatusResponse>(
+        '/api/library/cloud-sync/retry',
+        'POST',
+        {},
         { signal },
       ),
   };

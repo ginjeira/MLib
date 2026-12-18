@@ -1,5 +1,7 @@
 package app.spotygram
 
+import java.io.File
+import java.util.Base64
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +59,35 @@ sealed interface CloudSyncRestoreResult {
     data class Failed(val message: String? = null) : CloudSyncRestoreResult
 }
 
+data class CloudSyncStatus(
+    val enabled: Boolean = false,
+    val keyConfigured: Boolean = false,
+    val phase: String = "offline",
+    val lastSync: Long? = null,
+    val pending: Int = 0,
+    val error: String? = null,
+    val restoreOnly: Boolean = false,
+)
+
+sealed interface CloudSyncResult {
+    data class Ok(
+        val recoveryCode: String? = null,
+        val status: CloudSyncStatus? = null,
+        val retryAfterSeconds: Long? = null,
+    ) : CloudSyncResult
+
+    data object KeyExists : CloudSyncResult
+    data object KeyConflict : CloudSyncResult
+    data object InvalidCode : CloudSyncResult
+    data object KeyRequired : CloudSyncResult
+    data object Disabled : CloudSyncResult
+    data object TelegramRequired : CloudSyncResult
+    data class FloodWait(val seconds: Long) : CloudSyncResult
+    data class RateLimited(val seconds: Long) : CloudSyncResult
+    data class Unavailable(val message: String? = null) : CloudSyncResult
+    data class Failed(val message: String? = null) : CloudSyncResult
+}
+
 /**
  * Testable boundary around the real SpotygramApp/Telegram/Library/CloudSync stack.
  * The HTTP onboarding service never talks to TDLib directly; fake runtimes drive tests.
@@ -93,9 +124,32 @@ interface OnboardingRuntime {
     suspend fun applySources(selected: List<ChatInfo>, deselected: List<Long>)
     suspend fun indexSources(progress: (processed: Int, total: Int, currentTitle: String?) -> Unit)
 
+    /** True only for runtimes that can lazily resolve Telegram track artwork. */
+    val supportsTelegramArtwork: Boolean get() = false
+
+    /** Bounded lazy artwork preparation; fakes default to unavailable. */
+    suspend fun prepareTrackArtwork(trackId: String): ArtworkFetchResult =
+        ArtworkFetchResult.Unavailable
+
     fun cloudSyncAvailable(): Boolean = false
     suspend fun restoreCloudSync(recoveryCode: String): CloudSyncRestoreResult =
         CloudSyncRestoreResult.Unavailable("CloudSync restore is not available")
+
+    suspend fun cloudSyncStatus(): CloudSyncStatus? = null
+
+    suspend fun createCloudSyncRecoveryCode(): CloudSyncResult =
+        CloudSyncResult.Unavailable("CloudSync is not available")
+
+    suspend fun importCloudSyncRecoveryCode(recoveryCode: String): CloudSyncResult =
+        CloudSyncResult.Unavailable("CloudSync is not available")
+
+    suspend fun enableCloudSync(): CloudSyncResult =
+        CloudSyncResult.Unavailable("CloudSync is not available")
+
+    suspend fun retryCloudSync(): CloudSyncResult =
+        CloudSyncResult.Unavailable("CloudSync is not available")
+
+    suspend fun disableCloudSync(): CloudSyncResult = CloudSyncResult.Ok()
 }
 
 interface OnboardingRuntimeProvider {
@@ -109,6 +163,11 @@ interface OnboardingRuntimeProvider {
         profileId: Long,
         block: suspend (OnboardingRuntime) -> T,
     ): T
+
+    suspend fun <T> withRuntimeLease(
+        profileId: Long,
+        block: suspend (OnboardingRuntime) -> T,
+    ): T = withRuntime(profileId, block)
 
     fun setRuntimeOpenedListener(listener: (Long) -> Unit) {}
 }
@@ -197,6 +256,8 @@ class OnboardingService(
     },
 ) {
     private val indexLock = Any()
+    private val CLOUD_SYNC_PHASES =
+        setOf("offline", "key_required", "syncing", "ready", "error", "disabled")
     private val activeIndexing = mutableSetOf<Long>()
 
     init {
@@ -238,8 +299,10 @@ class OnboardingService(
         val cloudAvailable = provider.cloudSyncRestoreSupported
         val cloudState =
             profile.cloudSyncState.ifBlank { "none" }.let {
-                if (it in setOf("none", "available", "restored", "error")) it else "none"
+                if (it in setOf("none", "available", "restored", "error", "enabled")) it
+                else "none"
             }
+        val cloudStatus = cloudSyncSnapshot(profile, requireReady = false).status
         return JSONObject()
             .put(
                 "profile",
@@ -282,7 +345,14 @@ class OnboardingService(
                 JSONObject()
                     .put("available", cloudAvailable)
                     .put("state", cloudState)
-                    .put("message", profile.cloudSyncMessage ?: JSONObject.NULL),
+                    .put("message", profile.cloudSyncMessage ?: JSONObject.NULL)
+                    .put("enabled", cloudStatus.enabled)
+                    .put("keyConfigured", cloudStatus.keyConfigured)
+                    .put("phase", cloudStatus.phase)
+                    .put("lastSync", cloudStatus.lastSync ?: JSONObject.NULL)
+                    .put("pending", cloudStatus.pending)
+                    .put("error", cloudStatus.error ?: JSONObject.NULL)
+                    .put("restoreOnly", cloudStatus.restoreOnly),
             )
             .put(
                 "indexing",
@@ -912,14 +982,226 @@ class OnboardingService(
 
     // ---- CloudSync ----------------------------------------------------------
 
+    private data class CloudSyncSnapshot(
+        val status: CloudSyncStatus,
+        val active: Boolean,
+        val available: Boolean,
+    )
+
+    private fun cloudSyncSnapshot(
+        profile: ProfileOnboardingRecord,
+        requireReady: Boolean,
+    ): CloudSyncSnapshot {
+        if (requireReady && profile.setupState != ServerAuthSchema.STATE_READY) {
+            throw ApiError(403, "setup_required", "Complete onboarding before using this endpoint.")
+        }
+        val runtime = provider.peekRuntime(profile.id)
+        val active = runtime != null
+        val live =
+            if (runtime != null && runtime.cloudSyncAvailable()) {
+                runCatching { runBlocking { runtime.cloudSyncStatus() } }.getOrNull()
+            } else {
+                null
+            }
+        val available = provider.cloudSyncRestoreSupported || active
+        val mode = profile.cloudSyncMode.ifBlank { "skip" }
+        if (live != null) {
+            val key = live.keyConfigured
+            val restoreOnly = live.restoreOnly || mode == "restore"
+            val enabled = live.enabled && key && !restoreOnly
+            val phase =
+                when {
+                    !key -> "key_required"
+                    restoreOnly || !enabled -> "disabled"
+                    live.phase in CLOUD_SYNC_PHASES &&
+                        live.phase !in setOf("key_required", "disabled") -> live.phase
+                    else -> "offline"
+                }
+            val error = if (phase == "error") safeCloudSyncError(live.error) else null
+            return CloudSyncSnapshot(
+                CloudSyncStatus(
+                    enabled = enabled,
+                    keyConfigured = key,
+                    phase = phase,
+                    lastSync = live.lastSync?.takeIf { it > 0 },
+                    pending = live.pending.coerceAtLeast(0),
+                    error = error,
+                    restoreOnly = restoreOnly,
+                ),
+                active,
+                available,
+            )
+        }
+        val key = syncKeyConfigured(profile.id)
+        val restoreOnly = mode == "restore"
+        val enabled = key && mode == "enabled"
+        val phase =
+            when {
+                !key -> "key_required"
+                profile.cloudSyncState == "error" -> "error"
+                !enabled -> "disabled"
+                else -> "offline"
+            }
+        val error = if (phase == "error") safeCloudSyncError(profile.cloudSyncMessage) else null
+        return CloudSyncSnapshot(
+            CloudSyncStatus(
+                enabled = enabled,
+                keyConfigured = key,
+                phase = phase,
+                lastSync = null,
+                pending = readOnlyPendingCount(profile.id),
+                error = error,
+                restoreOnly = restoreOnly,
+            ),
+            active,
+            available,
+        )
+    }
+
+    private fun cloudSyncStatusJson(snapshot: CloudSyncSnapshot): JSONObject {
+        val status = snapshot.status
+        return JSONObject()
+            .put("available", snapshot.available)
+            .put("enabled", status.enabled)
+            .put("keyConfigured", status.keyConfigured)
+            .put("phase", status.phase)
+            .put("lastSync", status.lastSync ?: JSONObject.NULL)
+            .put("pending", status.pending)
+            .put("error", status.error ?: JSONObject.NULL)
+            .put("restoreOnly", status.restoreOnly)
+            .put("active", snapshot.active)
+    }
+
+    fun cloudSyncStatusJson(profileId: Long): JSONObject {
+        val profile = loadProfile(profileId)
+        return cloudSyncStatusJson(cloudSyncSnapshot(profile, requireReady = true))
+    }
+
+    private fun requireReadyProfile(profileId: Long): ProfileOnboardingRecord {
+        val profile = loadProfile(profileId)
+        if (profile.setupState != ServerAuthSchema.STATE_READY) {
+            throw ApiError(403, "setup_required", "Complete onboarding before using this endpoint.")
+        }
+        return profile
+    }
+
+    private fun runCloudSyncOperation(
+        profileId: Long,
+        block: suspend (OnboardingRuntime) -> CloudSyncResult,
+    ): CloudSyncResult =
+        try {
+            runBlocking { provider.withRuntime(profileId, block) }
+        } catch (error: ApiError) {
+            throw error
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            CloudSyncResult.Unavailable()
+        }
+
+    fun createCloudSyncRecoveryCode(profileId: Long): JSONObject {
+        requireReadyProfile(profileId)
+        val result =
+            runCloudSyncOperation(profileId) { runtime ->
+                if (!runtime.cloudSyncAvailable()) CloudSyncResult.Unavailable()
+                else runtime.createCloudSyncRecoveryCode()
+            }
+        if (result !is CloudSyncResult.Ok) throw cloudSyncError(result)
+        val code =
+            result.recoveryCode
+                ?: throw ApiError(422, "cloud_sync_failed", "Cloud sync failed.")
+        updateCloudSyncRecord(profileId, "enabled", "enabled", null)
+        val status = cloudSyncSnapshot(loadProfile(profileId), requireReady = true)
+        return JSONObject()
+            .put("recoveryCode", code)
+            .put("status", cloudSyncStatusJson(status))
+    }
+
+    fun importCloudSyncRecoveryCode(profileId: Long, recoveryCode: String): JSONObject {
+        requireReadyProfile(profileId)
+        if (recoveryCode.isBlank()) {
+            throw ApiError(400, "invalid_recovery_code", "The recovery code is invalid.")
+        }
+        val result =
+            runCloudSyncOperation(profileId) { runtime ->
+                if (!runtime.cloudSyncAvailable()) CloudSyncResult.Unavailable()
+                else runtime.importCloudSyncRecoveryCode(recoveryCode)
+            }
+        if (result !is CloudSyncResult.Ok) throw cloudSyncError(result)
+        updateCloudSyncRecord(profileId, "enabled", "enabled", null)
+        val status = cloudSyncSnapshot(loadProfile(profileId), requireReady = true)
+        return JSONObject().put("status", cloudSyncStatusJson(status))
+    }
+
+    private fun enableCloudSyncCore(profileId: Long, requireReady: Boolean): CloudSyncSnapshot {
+        if (requireReady) requireReadyProfile(profileId) else loadProfile(profileId)
+        val result =
+            try {
+                runBlocking {
+                    provider.withRuntime(profileId) { runtime ->
+                        if (!runtime.cloudSyncAvailable()) {
+                            return@withRuntime CloudSyncResult.Unavailable()
+                        }
+                        if (loadProfile(profileId).telegramLinkedAt == null) {
+                            return@withRuntime CloudSyncResult.TelegramRequired
+                        }
+                        val enabled = runtime.enableCloudSync()
+                        if (enabled is CloudSyncResult.Ok) {
+                            try {
+                                ensureTelegramLinked(profileId, runtime)
+                            } catch (error: Throwable) {
+                                runCatching { runtime.disableCloudSync() }
+                                throw error
+                            }
+                        }
+                        enabled
+                    }
+                }
+            } catch (error: ApiError) {
+                throw error
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                CloudSyncResult.Unavailable()
+            }
+        if (result !is CloudSyncResult.Ok) throw cloudSyncError(result)
+        updateCloudSyncRecord(profileId, "enabled", "enabled", null)
+        return cloudSyncSnapshot(loadProfile(profileId), requireReady)
+    }
+
+    fun enableCloudSync(profileId: Long): JSONObject {
+        val snapshot = enableCloudSyncCore(profileId, requireReady = true)
+        return JSONObject().put("status", cloudSyncStatusJson(snapshot))
+    }
+
+    fun enableCloudSyncOnboarding(profileId: Long): JSONObject {
+        enableCloudSyncCore(profileId, requireReady = false)
+        return statusJson(profileId)
+    }
+
+    fun retryCloudSync(profileId: Long): JSONObject {
+        val profile = requireReadyProfile(profileId)
+        if (profile.cloudSyncMode == "skip" || profile.cloudSyncMode == "restore") {
+            throw ApiError(409, "sync_disabled", "Enable cloud sync first.")
+        }
+        val result =
+            runCloudSyncOperation(profileId) { runtime ->
+                if (!runtime.cloudSyncAvailable()) CloudSyncResult.Unavailable()
+                else runtime.retryCloudSync()
+            }
+        if (result !is CloudSyncResult.Ok) throw cloudSyncError(result)
+        val status = cloudSyncSnapshot(loadProfile(profileId), requireReady = true)
+        return JSONObject().put("status", cloudSyncStatusJson(status))
+    }
+
     fun configureCloudSync(profileId: Long, mode: String, recoveryCode: String?): JSONObject {
         when (mode) {
             "skip" -> {
                 val now = clock()
-                db.execSQL(
-                    "UPDATE server_profiles SET cloud_sync_mode='skip', cloud_sync_state='none', cloud_sync_message=NULL, updated_at=? WHERE id=?",
-                    arrayOf<Any?>(now, profileId),
-                )
+                updateCloudSyncRecord(profileId, "skip", "none", null, now)
+                provider.peekRuntime(profileId)?.takeIf { it.cloudSyncAvailable() }?.let { runtime ->
+                    runCatching { runBlocking { runtime.disableCloudSync() } }
+                }
             }
             "restore" -> {
                 if (!provider.cloudSyncRestoreSupported) {
@@ -956,10 +1238,7 @@ class OnboardingService(
                 val now = clock()
                 when (result) {
                     CloudSyncRestoreResult.Restored -> {
-                        db.execSQL(
-                            "UPDATE server_profiles SET cloud_sync_mode='restore', cloud_sync_state='restored', cloud_sync_message=NULL, updated_at=? WHERE id=?",
-                            arrayOf<Any?>(now, profileId),
-                        )
+                        updateCloudSyncRecord(profileId, "restore", "restored", null, now)
                     }
                     CloudSyncRestoreResult.InvalidCode -> {
                         storeCloudError(profileId, "Recovery code is invalid.", now)
@@ -989,11 +1268,120 @@ class OnboardingService(
         return statusJson(profileId)
     }
 
-    private fun storeCloudError(profileId: Long, message: String, now: Long) {
+    private fun cloudSyncError(result: CloudSyncResult): ApiError =
+        when (result) {
+            is CloudSyncResult.Ok -> error("Unexpected CloudSync result")
+            CloudSyncResult.KeyExists ->
+                ApiError(409, "recovery_key_exists", "A recovery key already exists for this profile.")
+            CloudSyncResult.KeyConflict ->
+                ApiError(
+                    409,
+                    "recovery_key_conflict",
+                    "A different recovery key is already configured.",
+                )
+            CloudSyncResult.InvalidCode ->
+                ApiError(400, "invalid_recovery_code", "The recovery code is invalid.")
+            CloudSyncResult.KeyRequired ->
+                ApiError(409, "sync_key_required", "Create or import a recovery key first.")
+            CloudSyncResult.Disabled ->
+                ApiError(409, "sync_disabled", "Enable cloud sync first.")
+            CloudSyncResult.TelegramRequired ->
+                ApiError(409, "telegram_required", "Link Telegram before continuing.")
+            is CloudSyncResult.FloodWait ->
+                ApiError(
+                    429,
+                    "flood_wait",
+                    "Too many attempts; retry later.",
+                    retryAfterSeconds = result.seconds.coerceAtLeast(1),
+                )
+            is CloudSyncResult.RateLimited ->
+                ApiError(
+                    429,
+                    "rate_limited",
+                    "Too many attempts; retry later.",
+                    retryAfterSeconds = result.seconds.coerceAtLeast(1),
+                )
+            is CloudSyncResult.Unavailable ->
+                ApiError(409, "cloud_sync_unavailable", "Cloud sync is unavailable.")
+            is CloudSyncResult.Failed ->
+                ApiError(422, "cloud_sync_failed", "Cloud sync failed.")
+        }
+
+    private fun updateCloudSyncRecord(
+        profileId: Long,
+        mode: String,
+        state: String,
+        message: String?,
+        now: Long = clock(),
+    ) {
         db.execSQL(
-            "UPDATE server_profiles SET cloud_sync_mode='restore', cloud_sync_state='error', cloud_sync_message=?, updated_at=? WHERE id=?",
-            arrayOf<Any?>(message, now, profileId),
+            "UPDATE server_profiles SET cloud_sync_mode=?, cloud_sync_state=?, cloud_sync_message=?, updated_at=? WHERE id=?",
+            arrayOf<Any?>(mode, state, message, now, profileId),
         )
+    }
+
+    private fun syncKeyConfigured(profileId: Long): Boolean {
+        val file = File(config.profileRoot(profileId), "sync.key")
+        if (!file.isFile) return false
+        return runCatching {
+            val text = file.readText().trim()
+            val key =
+                runCatching { Base64.getDecoder().decode(text) }
+                    .recoverCatching { Base64.getUrlDecoder().decode(text) }
+                    .getOrThrow()
+            key.size == 32
+        }.getOrDefault(false)
+    }
+
+    private fun readOnlyPendingCount(profileId: Long): Int {
+        val file = File(config.profileRoot(profileId), "library.db")
+        if (!file.isFile) return 0
+        return runCatching {
+            Class.forName("org.sqlite.JDBC")
+            val config = org.sqlite.SQLiteConfig().apply { setReadOnly(true) }
+            config.createConnection("jdbc:sqlite:${file.absolutePath}").use { connection ->
+                val bound =
+                    connection
+                        .prepareStatement("SELECT value FROM sync_meta WHERE key='account'")
+                        .use { statement ->
+                            statement.executeQuery().use { rows ->
+                                if (rows.next()) rows.getString(1)?.toLongOrNull() ?: 0L else 0L
+                            }
+                        }
+                val sql =
+                    if (bound == 0L) {
+                        "SELECT COUNT(*) FROM sync_values WHERE pending=1 AND account=0"
+                    } else {
+                        "SELECT COUNT(*) FROM sync_values WHERE pending=1 AND (account=? OR account=0)"
+                    }
+                connection.prepareStatement(sql).use { statement ->
+                    if (bound != 0L) statement.setLong(1, bound)
+                    statement.executeQuery().use { rows -> if (rows.next()) rows.getInt(1) else 0 }
+                }
+            }
+        }.getOrDefault(0)
+    }
+
+    private fun safeCloudSyncError(raw: String?): String {
+        if (raw.isNullOrBlank()) return "Cloud sync failed."
+        val text = raw.lowercase()
+        return when {
+            "too large" in text || "payload" in text -> "Sync payload is too large."
+            "flood" in text || "retry after" in text || "rate limit" in text ->
+                "Telegram rate limit reached."
+            "mismatch" in text || "does not match" in text ->
+                "Recovery key does not match existing sync data."
+            "not configured" in text || "key_required" in text || "key required" in text ->
+                "Recovery key is not configured."
+            "invalid" in text && "code" in text -> "The recovery code is invalid."
+            "unavailable" in text -> "Cloud sync is unavailable."
+            "too many" in text -> "Too many attempts; retry later."
+            else -> "Cloud sync failed."
+        }
+    }
+
+    private fun storeCloudError(profileId: Long, message: String, now: Long) {
+        updateCloudSyncRecord(profileId, "restore", "error", message, now)
     }
 
     // ---- Complete / indexing ------------------------------------------------

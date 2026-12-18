@@ -26,6 +26,7 @@ export interface SourcesPanelProps {
   pollError: ApiError | null;
   rateRemaining: number;
   onCloudSync: (mode: 'skip' | 'restore', recoveryCode?: string) => Promise<boolean>;
+  onEnableCloudSync: () => Promise<boolean>;
   onSaveSources: (sourceIds: string[]) => Promise<boolean>;
   onComplete: () => Promise<boolean>;
   onRefreshStatus: () => Promise<unknown>;
@@ -38,6 +39,7 @@ export function SourcesPanel({
   pollError,
   rateRemaining,
   onCloudSync,
+  onEnableCloudSync,
   onSaveSources,
   onComplete,
   onRefreshStatus,
@@ -152,6 +154,12 @@ export function SourcesPanel({
     });
   };
 
+  const handleEnableCloudSync = async () => {
+    await run('enable-cloudsync', async () => {
+      await onEnableCloudSync();
+    });
+  };
+
   const handleSaveSources = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (selected.size === 0) {
@@ -174,7 +182,15 @@ export function SourcesPanel({
 
   const sync = data.cloudsync;
   const restored = sync.state === 'restored' || cloudsyncNotice === 'restored';
+  const enabledState = sync.state === 'enabled';
   const skipped = cloudsyncNotice === 'skipped';
+  const restoreOnly = sync.restoreOnly === true;
+  const outboundDisabled = sync.enabled === false;
+  const needsOutboundEnable = Boolean(
+    sync.keyConfigured === true && (restoreOnly || outboundDisabled),
+  );
+  const enablingOutbound =
+    pending === 'enable-cloudsync' || (needsOutboundEnable && sync.phase === 'syncing');
   const indexing = data.indexing;
   const indexingActive = indexing.active;
   const showIndexing =
@@ -233,12 +249,36 @@ export function SourcesPanel({
             <CheckCircle2 size={18} aria-hidden="true" /> {t('onboarding.cloudsync.restoredNotice')}
           </p>
         )}
-        {!restored && skipped && (
+        {!restored && enabledState && (
+          <p className="alert-success" role="status">
+            <CheckCircle2 size={18} aria-hidden="true" /> {t('onboarding.cloudsync.enabledNotice')}
+          </p>
+        )}
+        {!restored && !enabledState && skipped && (
           <p className="alert-success" role="status">
             <CheckCircle2 size={18} aria-hidden="true" /> {t('onboarding.cloudsync.skippedNotice')}
           </p>
         )}
-        {!restored && !skipped && sync.available && (
+        {needsOutboundEnable && (
+          <div className="alert alert-warning stack" role="status" aria-live="polite">
+            <p>{t('onboarding.cloudsync.restoreOnlyNotice')}</p>
+            <div className="actions">
+              <button
+                type="button"
+                className="button button-primary"
+                onClick={() => void handleEnableCloudSync()}
+                disabled={disabled || enablingOutbound}
+                aria-busy={enablingOutbound}
+              >
+                <RefreshCw size={18} aria-hidden="true" />
+                {enablingOutbound
+                  ? t('onboarding.cloudsync.enablingOutbound')
+                  : t('onboarding.cloudsync.enableOutbound')}
+              </button>
+            </div>
+          </div>
+        )}
+        {!restored && !enabledState && !skipped && sync.available && (
           <form className="form-stack" onSubmit={handleRestore} noValidate>
             <FormField
               ref={recoveryRef}
@@ -275,7 +315,7 @@ export function SourcesPanel({
             </div>
           </form>
         )}
-        {!restored && !skipped && !sync.available && (
+        {!restored && !enabledState && !skipped && !sync.available && (
           <div className="actions">
             <button
               type="button"

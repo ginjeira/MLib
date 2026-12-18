@@ -33,6 +33,14 @@ private const val LOUDNESS_RETRY_MAX_ATTEMPTS = 16
 private const val LOUDNESS_RETRY_WINDOW_MS = 30_000L
 private const val LOUDNESS_ERROR_RETRY_MAX_ATTEMPTS = 3
 private const val LOUDNESS_ERROR_RETRY_COOLDOWN_MS = 60_000L
+const val ARTWORK_TIMEOUT_MS = 15_000L
+const val ARTWORK_NO_THUMBNAIL_TTL_MS = 5 * 60_000L
+
+sealed interface ArtworkResult {
+    data class Ready(val path: String) : ArtworkResult
+    data object NoThumbnail : ArtworkResult
+    data object Unavailable : ArtworkResult
+}
 
 private enum class LoudnessEnsureOutcome {
     MEASURED,
@@ -319,6 +327,9 @@ class SpotygramApp(val platform: Platform) {
     private val artworkSlots = Semaphore(2)
     private val thumbnails = ConcurrentHashMap<String, Int>()
     private val resolvedFiles = ConcurrentHashMap<String, Int>()
+    private val artworkInFlight = ConcurrentHashMap<String, CompletableDeferred<ArtworkResult>>()
+    private val thumbnailInFlight = ConcurrentHashMap<Int, CompletableDeferred<Unit>>()
+    private val artworkNoThumbnail = ConcurrentHashMap<String, Long>()
     private val pendingUnavailable = ConcurrentHashMap<Long, MutableSet<Long>>()
     private val unavailableSchedule = Any()
     private var unavailableFlush: Job? = null
@@ -408,6 +419,8 @@ class SpotygramApp(val platform: Platform) {
                     resolvedFiles.clear()
                     thumbnails.clear()
                     artworkFiles.clear()
+                    artworkNoThumbnail.clear()
+                    thumbnailInFlight.clear()
                     if (bound) {
                         try {
                             awaitLibrary()
@@ -1995,32 +2008,144 @@ class SpotygramApp(val platform: Platform) {
         }
     }
 
-    suspend fun loadArtwork(track: Track) = artworkSlots.withPermit {
+    suspend fun loadArtwork(track: Track) {
+        ensureArtwork(track)
+    }
+
+    /**
+     * Resolves a track thumbnail on demand with bounded waiting, per-track coalescing and
+     * explicit completion reconciliation. Existing callers keep [loadArtwork] semantics.
+     */
+    suspend fun ensureArtwork(
+        track: Track,
+        timeoutMs: Long = ARTWORK_TIMEOUT_MS,
+    ): ArtworkResult {
+        if (track.art.isNotBlank()) return ArtworkResult.Ready(track.art)
         if (
             track.imported ||
-                track.art.isNotEmpty() ||
                 !track.available ||
                 telegram.auth.value.type != "authorizationStateReady"
-        )
-            return@withPermit
+        ) {
+            return ArtworkResult.Unavailable
+        }
+        val key = track.id
+        val now = System.currentTimeMillis()
+        artworkNoThumbnail[key]?.let { until ->
+            if (until > now) return ArtworkResult.NoThumbnail
+            if (artworkNoThumbnail.remove(key, until)) {
+                thumbnails.remove(key)
+                resolvedFiles.remove(key)
+            }
+        }
+        var leader = false
+        val deferred =
+            artworkInFlight.computeIfAbsent(key) {
+                leader = true
+                CompletableDeferred()
+            }
+        if (!leader) {
+            return withTimeoutOrNull(timeoutMs.coerceAtLeast(1)) { deferred.await() }
+                ?: ArtworkResult.Unavailable
+        }
+        var result: ArtworkResult = ArtworkResult.Unavailable
         try {
-            if (!thumbnails.containsKey(track.id)) resolve(track, publish = false)
-            val id = thumbnails[track.id]?.takeIf { it != 0 } ?: return@withPermit
-            val complete = telegram.files[id]?.takeIf { it.complete }
-            if (complete != null) {
-                library.art(listOf(track.id), complete.path)
-                artworkChanges.trySend(Unit)
-            } else {
-                artworkFiles.getOrPut(id) { ConcurrentHashMap.newKeySet() }.add(track.id)
-                telegram.download(id, priority = 1)
-                withTimeout(15_000) {
-                    telegram.fileRevision.first { telegram.files[id]?.complete == true }
+            result =
+                withTimeoutOrNull(timeoutMs.coerceAtLeast(1)) {
+                        artworkSlots.withPermit { resolveArtworkLeader(track, timeoutMs) }
+                    } ?: ArtworkResult.Unavailable
+            return result
+        } catch (e: CancellationException) {
+            if (e !is TimeoutCancellationException) throw e
+            return ArtworkResult.Unavailable
+        } catch (_: Throwable) {
+            return ArtworkResult.Unavailable
+        } finally {
+            artworkInFlight.remove(key, deferred)
+            deferred.complete(result)
+        }
+    }
+
+    private suspend fun resolveArtworkLeader(
+        track: Track,
+        timeoutMs: Long,
+    ): ArtworkResult {
+        val startedAt = System.nanoTime()
+        fun remainingMs(): Long =
+            (timeoutMs - (System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(0L)
+
+        if (!thumbnails.containsKey(track.id)) {
+            val remaining = remainingMs()
+            if (remaining <= 0L) return ArtworkResult.Unavailable
+            val resolved =
+                withTimeoutOrNull(remaining) {
+                    resolve(track, publish = false)
+                    true
+                } ?: return ArtworkResult.Unavailable
+            if (!resolved) return ArtworkResult.Unavailable
+        }
+        val thumbId = thumbnails[track.id] ?: 0
+        if (thumbId == 0) {
+            artworkNoThumbnail[track.id] =
+                System.currentTimeMillis() + ARTWORK_NO_THUMBNAIL_TTL_MS
+            return ArtworkResult.NoThumbnail
+        }
+        val ready = telegram.files[thumbId]?.takeIf { it.complete && it.path.isNotBlank() }
+        if (ready != null) {
+            persistTrackArtwork(track.id, ready.path)
+            return ArtworkResult.Ready(ready.path)
+        }
+        artworkFiles.getOrPut(thumbId) { ConcurrentHashMap.newKeySet() }.add(track.id)
+        try {
+            val remaining = remainingMs()
+            if (remaining > 0L) {
+                try {
+                    withTimeoutOrNull(remaining) { awaitThumbnailDownload(thumbId) }
+                } catch (e: CancellationException) {
+                    if (e !is TimeoutCancellationException) throw e
+                } catch (_: Throwable) {
+                    // A transient download failure is retried on the next request.
                 }
             }
-        } catch (e: Exception) {
-            if (e is CancellationException && e !is TimeoutCancellationException) throw e
-            // Artwork is optional; a failed thumbnail must not interrupt listening.
+            // Completion may land between the initial check and the revision wait, or just
+            // after a timeout. Always reconcile against the current file state.
+            val completed =
+                telegram.files[thumbId]?.takeIf { it.complete && it.path.isNotBlank() }
+                    ?: return ArtworkResult.Unavailable
+            persistTrackArtwork(track.id, completed.path)
+            return ArtworkResult.Ready(completed.path)
+        } finally {
+            artworkFiles[thumbId]?.let { pending ->
+                pending.remove(track.id)
+                if (pending.isEmpty()) artworkFiles.remove(thumbId, pending)
+            }
         }
+    }
+
+    private suspend fun awaitThumbnailDownload(thumbId: Int) {
+        if (telegram.files[thumbId]?.complete == true) return
+        var leader = false
+        val gate =
+            thumbnailInFlight.computeIfAbsent(thumbId) {
+                leader = true
+                CompletableDeferred()
+            }
+        if (!leader) {
+            gate.await()
+            return
+        }
+        try {
+            if (telegram.files[thumbId]?.complete == true) return
+            telegram.download(thumbId, priority = 1)
+            telegram.fileRevision.first { telegram.files[thumbId]?.complete == true }
+        } finally {
+            thumbnailInFlight.remove(thumbId, gate)
+            gate.complete(Unit)
+        }
+    }
+
+    private suspend fun persistTrackArtwork(trackId: String, path: String) {
+        library.art(listOf(trackId), path)
+        artworkChanges.trySend(Unit)
     }
 
     suspend fun download(ids: List<String>) {
@@ -4206,6 +4331,8 @@ class SpotygramApp(val platform: Platform) {
                 resolvedFiles.clear()
                 thumbnails.clear()
                 artworkFiles.clear()
+                artworkNoThumbnail.clear()
+                thumbnailInFlight.clear()
             }
         } finally {
             suppressCloudWrites = false

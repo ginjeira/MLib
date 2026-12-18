@@ -905,6 +905,28 @@ class LibrarySync(
     suspend fun records(pending: Boolean = false, limit: Int = Int.MAX_VALUE) =
         withContext(Dispatchers.IO) { records(database(), pending, limit) }
 
+    suspend fun pendingCount(): Int =
+        withContext(Dispatchers.IO) {
+            val bound = account
+            val query =
+                if (bound == 0L) {
+                    database()
+                        .rawQuery(
+                            "SELECT COUNT(*) FROM sync_values WHERE pending=1 AND account=0",
+                            null,
+                        )
+                } else {
+                    database()
+                        .rawQuery(
+                            "SELECT COUNT(*) FROM sync_values WHERE pending=1 AND (account=? OR account=0)",
+                            arrayOf(bound.toString()),
+                        )
+                }
+            query.use {
+                if (it.moveToFirst()) it.getInt(0) else 0
+            }
+        }
+
     suspend fun acknowledge(sent: List<Record>) =
         withContext(Dispatchers.IO) {
             database().transaction {

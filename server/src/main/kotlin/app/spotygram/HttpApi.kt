@@ -14,7 +14,10 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -48,6 +51,25 @@ interface HttpState {
         profileId: Long,
         block: suspend (ServerLibraryAccess) -> T,
     ): T = block(ReadOnlyServerLibraryAccess(LibraryState(tracks = profileTracks(profileId))))
+
+    /**
+     * Pins the profile runtime for the duration of the block (profile switches wait for
+     * active leases to drain). Legacy fakes keep working through the default delegation.
+     */
+    suspend fun <T> withProfileLibraryLease(
+        profileId: Long,
+        block: suspend (ServerLibraryAccess) -> T,
+    ): T = withProfileLibrary(profileId, block)
+}
+
+private suspend fun prepareAppArtwork(app: SpotygramApp, trackId: String): ArtworkFetchResult {
+    val track =
+        app.library.state.value.byId[trackId] ?: return ArtworkFetchResult.Unavailable
+    return when (val result = app.ensureArtwork(track)) {
+        is ArtworkResult.Ready -> ArtworkFetchResult.Ready(result.path)
+        ArtworkResult.NoThumbnail -> ArtworkFetchResult.NoThumbnail
+        ArtworkResult.Unavailable -> ArtworkFetchResult.Unavailable
+    }
 }
 
 private class AppHttpState(private val app: SpotygramApp, private val cache: MediaCache) : HttpState {
@@ -63,7 +85,12 @@ private class AppHttpState(private val app: SpotygramApp, private val cache: Med
     override suspend fun <T> withProfileLibrary(
         profileId: Long,
         block: suspend (ServerLibraryAccess) -> T,
-    ): T = block(RealServerLibraryAccess(app.library))
+    ): T =
+        block(
+            RealServerLibraryAccess(app.library) { trackId ->
+                prepareAppArtwork(app, trackId)
+            }
+        )
 }
 
 /** Production HTTP state backed by the single-active [ProfileRuntimeManager]. */
@@ -106,7 +133,26 @@ class RuntimeHttpState(
             val real = runtime as? RealOnboardingRuntime
                 ?: throw ApiError(503, "runtime_unavailable", "Profile runtime is unavailable.")
             real.app.awaitLibrary()
-            block(RealServerLibraryAccess(real.app.library))
+            block(
+                RealServerLibraryAccess(real.app.library) { trackId ->
+                    real.prepareTrackArtwork(trackId)
+                }
+            )
+        }
+
+    override suspend fun <T> withProfileLibraryLease(
+        profileId: Long,
+        block: suspend (ServerLibraryAccess) -> T,
+    ): T =
+        runtimeManager.withRuntimeLease(profileId) { runtime ->
+            val real = runtime as? RealOnboardingRuntime
+                ?: throw ApiError(503, "runtime_unavailable", "Profile runtime is unavailable.")
+            real.app.awaitLibrary()
+            block(
+                RealServerLibraryAccess(real.app.library) { trackId ->
+                    real.prepareTrackArtwork(trackId)
+                }
+            )
         }
 }
 
@@ -551,6 +597,51 @@ class HttpApi(
         val path = exchange.requestURI.path
         val query = parseQuery(exchange.requestURI.rawQuery)
 
+        if (path == "/api/library/cloud-sync/status") {
+            requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
+            val productAuth = authorizeProduct(exchange) ?: return
+            val payload = onboarding.cloudSyncStatusJson(productAuth.profileId)
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        if (path == "/api/library/cloud-sync/recovery-code") {
+            requireMethod(exchange, setOf("POST"), "POST")
+            val session = authorizeLibraryWrite(exchange)
+            readLibraryJson(exchange)
+            val payload = onboarding.createCloudSyncRecoveryCode(session.profile.id)
+            sendJson(exchange, 201, payload, noStore = true)
+            return
+        }
+
+        if (path == "/api/library/cloud-sync/import") {
+            requireMethod(exchange, setOf("POST"), "POST")
+            val session = authorizeLibraryWrite(exchange)
+            val body = readLibraryJson(exchange)
+            val recoveryCode = (body.opt("recoveryCode") as? String).orEmpty()
+            val payload = onboarding.importCloudSyncRecoveryCode(session.profile.id, recoveryCode)
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        if (path == "/api/library/cloud-sync/enable") {
+            requireMethod(exchange, setOf("POST"), "POST")
+            val session = authorizeLibraryWrite(exchange)
+            readLibraryJson(exchange)
+            val payload = onboarding.enableCloudSync(session.profile.id)
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
+        if (path == "/api/library/cloud-sync/retry") {
+            requireMethod(exchange, setOf("POST"), "POST")
+            val session = authorizeLibraryWrite(exchange)
+            readLibraryJson(exchange)
+            val payload = onboarding.retryCloudSync(session.profile.id)
+            sendJson(exchange, 200, payload, noStore = true)
+            return
+        }
+
         if (path == "/api/library/overview") {
             requireMethod(exchange, setOf("GET", "HEAD"), "GET, HEAD")
             val productAuth = authorizeProduct(exchange) ?: return
@@ -562,6 +653,7 @@ class HttpApi(
                         productAuth.profileId,
                         productAuth.profileName,
                         root,
+                        access::telegramArtworkAvailable,
                     )
                 }
             sendJson(exchange, 200, payload, noStore = true)
@@ -574,7 +666,12 @@ class HttpApi(
             val root = config.profileRoot(productAuth.profileId)
             val payload =
                 readProfileLibrary(productAuth.profileId) { access ->
-                    ServerLibrary.tracks(access.state, root, query)
+                    ServerLibrary.tracks(
+                        access.state,
+                        root,
+                        query,
+                        access::telegramArtworkAvailable,
+                    )
                 }
             sendJson(exchange, 200, payload, noStore = true)
             return
@@ -607,7 +704,12 @@ class HttpApi(
             val root = config.profileRoot(productAuth.profileId)
             val payload =
                 readProfileLibrary(productAuth.profileId) { access ->
-                    ServerLibrary.trackDetail(access.state, root, id)
+                    ServerLibrary.trackDetail(
+                        access.state,
+                        root,
+                        id,
+                        access::telegramArtworkAvailable,
+                    )
                 }
             sendJson(exchange, 200, payload, noStore = true)
             return
@@ -659,7 +761,15 @@ class HttpApi(
                             access.state.playlists.firstOrNull { it.id == created }
                                 ?: throw ApiError(500, "internal", "Playlist could not be loaded.")
                         JSONObject()
-                            .put("playlist", ServerLibrary.playlistDto(playlist, access.state, root))
+                            .put(
+                                "playlist",
+                                ServerLibrary.playlistDto(
+                                    playlist,
+                                    access.state,
+                                    root,
+                                    access::telegramArtworkAvailable,
+                                ),
+                            )
                     }
                 sendJson(exchange, 201, payload, noStore = true)
             } else {
@@ -667,7 +777,12 @@ class HttpApi(
                 val root = config.profileRoot(productAuth.profileId)
                 val payload =
                     readProfileLibrary(productAuth.profileId) { access ->
-                        ServerLibrary.playlists(access.state, root, query)
+                        ServerLibrary.playlists(
+                            access.state,
+                            root,
+                            query,
+                            access::telegramArtworkAvailable,
+                        )
                     }
                 sendJson(exchange, 200, payload, noStore = true)
             }
@@ -718,7 +833,15 @@ class HttpApi(
                     }
                     val updated = ServerLibrary.requirePlaylist(access.state, playlistId)
                     JSONObject()
-                        .put("playlist", ServerLibrary.playlistDto(updated, access.state, root))
+                        .put(
+                            "playlist",
+                            ServerLibrary.playlistDto(
+                                updated,
+                                access.state,
+                                root,
+                                access::telegramArtworkAvailable,
+                            ),
+                        )
                 }
             sendJson(exchange, 200, payload, noStore = true)
             return
@@ -760,7 +883,12 @@ class HttpApi(
                     JSONObject()
                         .put(
                             "playlist",
-                            ServerLibrary.playlistDto(updated, access.state, root),
+                            ServerLibrary.playlistDto(
+                                updated,
+                                access.state,
+                                root,
+                                access::telegramArtworkAvailable,
+                            ),
                         )
                 }
             sendJson(exchange, 200, payload, noStore = true)
@@ -787,6 +915,7 @@ class HttpApi(
                                 profileRoot,
                                 playlistId,
                                 query,
+                                access::telegramArtworkAvailable,
                             )
                         }
                     sendJson(exchange, 200, payload, noStore = true)
@@ -839,7 +968,12 @@ class HttpApi(
                             JSONObject()
                                 .put(
                                     "playlist",
-                                    ServerLibrary.playlistDto(updated, access.state, profileRoot),
+                                    ServerLibrary.playlistDto(
+                                        updated,
+                                        access.state,
+                                        profileRoot,
+                                        access::telegramArtworkAvailable,
+                                    ),
                                 )
                         }
                     sendJson(exchange, 200, payload, noStore = true)
@@ -867,7 +1001,12 @@ class HttpApi(
             val root = config.profileRoot(productAuth.profileId)
             val payload =
                 readProfileLibrary(productAuth.profileId) { access ->
-                    ServerLibrary.albums(access.state, root, query)
+                    ServerLibrary.albums(
+                        access.state,
+                        root,
+                        query,
+                        access::telegramArtworkAvailable,
+                    )
                 }
             sendJson(exchange, 200, payload, noStore = true)
             return
@@ -882,7 +1021,13 @@ class HttpApi(
                     val root = config.profileRoot(productAuth.profileId)
                     val payload =
                         readProfileLibrary(productAuth.profileId) { access ->
-                            ServerLibrary.albumDetail(access.state, root, albumId, query)
+                            ServerLibrary.albumDetail(
+                                access.state,
+                                root,
+                                albumId,
+                                query,
+                                access::telegramArtworkAvailable,
+                            )
                         }
                     sendJson(exchange, 200, payload, noStore = true)
                 }
@@ -930,7 +1075,12 @@ class HttpApi(
                                 JSONObject()
                                     .put(
                                         "album",
-                                        ServerLibrary.albumDto(album, access.state, root),
+                                        ServerLibrary.albumDto(
+                                            album,
+                                            access.state,
+                                            root,
+                                            access::telegramArtworkAvailable,
+                                        ),
                                     )
                             } else {
                                 access.updateAlbumMetadata(
@@ -945,7 +1095,12 @@ class HttpApi(
                                 JSONObject()
                                     .put(
                                         "album",
-                                        ServerLibrary.albumDto(updated, access.state, root),
+                                        ServerLibrary.albumDto(
+                                            updated,
+                                            access.state,
+                                            root,
+                                            access::telegramArtworkAvailable,
+                                        ),
                                     )
                             }
                         }
@@ -961,7 +1116,12 @@ class HttpApi(
             val root = config.profileRoot(productAuth.profileId)
             val payload =
                 readProfileLibrary(productAuth.profileId) { access ->
-                    ServerLibrary.artists(access.state, root, query)
+                    ServerLibrary.artists(
+                        access.state,
+                        root,
+                        query,
+                        access::telegramArtworkAvailable,
+                    )
                 }
             sendJson(exchange, 200, payload, noStore = true)
             return
@@ -974,7 +1134,13 @@ class HttpApi(
             val root = config.profileRoot(productAuth.profileId)
             val payload =
                 readProfileLibrary(productAuth.profileId) { access ->
-                    ServerLibrary.artistDetail(access.state, root, artistId, query)
+                    ServerLibrary.artistDetail(
+                        access.state,
+                        root,
+                        artistId,
+                        query,
+                        access::telegramArtworkAvailable,
+                    )
                 }
             sendJson(exchange, 200, payload, noStore = true)
             return
@@ -997,7 +1163,12 @@ class HttpApi(
             val root = config.profileRoot(productAuth.profileId)
             val payload =
                 readProfileLibrary(productAuth.profileId) { access ->
-                    ServerLibrary.search(access.state, root, query)
+                    ServerLibrary.search(
+                        access.state,
+                        root,
+                        query,
+                        access::telegramArtworkAvailable,
+                    )
                 }
             sendJson(exchange, 200, payload, noStore = true)
             return
@@ -1010,8 +1181,54 @@ class HttpApi(
             val id = match.groupValues[2]
             val root = config.profileRoot(productAuth.profileId)
             val payload =
-                readProfileLibrary(productAuth.profileId) { access ->
-                    ServerLibrary.resolveArtwork(access.state, root, kind, id)
+                runBlocking {
+                    val fast =
+                        try {
+                            state.withProfileLibrary(productAuth.profileId) { access ->
+                                ServerLibrary.resolveArtwork(access.state, root, kind, id)
+                            }
+                        } catch (error: ApiError) {
+                            if (error.status == 404) null else throw error
+                        }
+                    if (fast != null) return@runBlocking fast
+                    if (exchange.requestMethod == "HEAD") {
+                        throw ServerLibrary.notFound("Artwork not found.")
+                    }
+                    state.withProfileLibraryLease(productAuth.profileId) { access ->
+                        val target =
+                            ServerLibrary.telegramArtworkTarget(
+                                access.state,
+                                root,
+                                kind,
+                                id,
+                                access::telegramArtworkAvailable,
+                            ) ?: throw ServerLibrary.notFound("Artwork not found.")
+                        val result =
+                            try {
+                                withTimeoutOrNull(ARTWORK_PREPARE_TIMEOUT_MS) {
+                                        access.prepareTrackArtwork(target)
+                                    } ?: ArtworkFetchResult.Unavailable
+                            } catch (error: TimeoutCancellationException) {
+                                ArtworkFetchResult.Unavailable
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (_: Throwable) {
+                                ArtworkFetchResult.Unavailable
+                            }
+                        val persisted =
+                            try {
+                                ServerLibrary.resolveArtwork(access.state, root, kind, id)
+                            } catch (error: ApiError) {
+                                if (error.status == 404) null else throw error
+                            }
+                        if (persisted != null) return@withProfileLibraryLease persisted
+                        when (result) {
+                            is ArtworkFetchResult.Ready ->
+                                ServerLibrary.resolveArtworkPath(result.path, root)
+                                    ?: throw ServerLibrary.notFound("Artwork not found.")
+                            else -> throw ServerLibrary.notFound("Artwork not found.")
+                        }
+                    }
                 }
             sendArtwork(exchange, payload)
             return
@@ -1151,6 +1368,9 @@ class HttpApi(
             "/api/onboarding/cloud-sync" -> onboardingPost(exchange) { session, body ->
                 val mode = requiredString(body, "mode")
                 onboarding.configureCloudSync(session.profile.id, mode, optionalString(body, "recoveryCode"))
+            }
+            "/api/onboarding/cloud-sync/enable" -> onboardingPost(exchange) { session, _ ->
+                onboarding.enableCloudSyncOnboarding(session.profile.id)
             }
             "/api/onboarding/sources" -> onboardingPost(exchange) { session, body ->
                 val raw = body.opt("sourceIds")
@@ -1592,6 +1812,7 @@ class HttpApi(
     private companion object {
         const val SESSION_COOKIE_NAME = "mlib_session"
         const val MAX_BODY_BYTES = 64 * 1024
+        const val ARTWORK_PREPARE_TIMEOUT_MS = 10_000L
         val ADMIN_ACTION = Regex("^/api/admin/accounts/([0-9]+)/(disable|enable|revoke-sessions)$")
         val LIBRARY_TRACK = Regex("^/api/library/tracks/([^/]+)$")
         val LIBRARY_TRACK_FAVORITE = Regex("^/api/library/tracks/([^/]+)/favorite$")

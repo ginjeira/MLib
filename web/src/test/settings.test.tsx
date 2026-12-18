@@ -5,6 +5,18 @@ import type { AuthenticatedSessionResponse, OnboardingStatusResponse } from '../
 import { translate } from '../i18n/translations';
 import { createDeferred, jsonResponse, renderApp } from './testUtils';
 
+const cloudSyncStatus = {
+  available: true,
+  enabled: true,
+  keyConfigured: true,
+  phase: 'ready',
+  lastSync: null,
+  pending: 0,
+  error: null,
+  restoreOnly: false,
+  active: false,
+} as const;
+
 const readySession: AuthenticatedSessionResponse = {
   authenticated: true,
   bootstrapRequired: false,
@@ -56,13 +68,16 @@ describe('settings server status', () => {
     const health = createDeferred<Response>();
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.endsWith('/api/library/cloud-sync/status')) {
+        return Promise.resolve(jsonResponse(cloudSyncStatus));
+      }
       return url.endsWith('/api/version') ? version.promise : health.promise;
     });
     vi.stubGlobal('fetch', fetchMock);
 
     renderApp('/settings');
     expect(screen.getByRole('heading', { level: 1, name: 'Definições' })).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent('A consultar o servidor…');
+    expect(screen.getByText('A consultar o servidor…')).toBeInTheDocument();
 
     await act(async () => {
       version.resolve(jsonResponse({ version: '0.2.9', format: 1 }));
@@ -80,6 +95,10 @@ describe('settings server status', () => {
     const user = userEvent.setup();
     let attempts = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/library/cloud-sync/status')) {
+        return jsonResponse(cloudSyncStatus);
+      }
       attempts += 1;
       if (attempts <= 2) {
         return jsonResponse(
@@ -87,7 +106,7 @@ describe('settings server status', () => {
           { status: 503 },
         );
       }
-      return String(input).endsWith('/api/version')
+      return url.endsWith('/api/version')
         ? jsonResponse({ version: '0.2.9', format: 1 })
         : jsonResponse({ status: 'ok' });
     });
@@ -102,7 +121,10 @@ describe('settings server status', () => {
     await user.click(screen.getByRole('button', { name: 'Tentar novamente' }));
     expect(await screen.findByText('Servidor disponível')).toBeInTheDocument();
     expect(screen.getByText('0.2.9')).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    const serverCalls = fetchMock.mock.calls.filter(
+      ([url]) => !String(url).endsWith('/api/library/cloud-sync/status'),
+    );
+    expect(serverCalls).toHaveLength(4);
   });
 });
 
@@ -125,6 +147,9 @@ describe('account onboarding reconfiguration', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/api/library/cloud-sync/status')) {
+        return jsonResponse(cloudSyncStatus);
+      }
       if (url.endsWith('/api/version')) return jsonResponse({ version: '0.2.9', format: 1 });
       if (url.endsWith('/healthz')) return jsonResponse({ status: 'ok' });
       if (url === '/api/onboarding/reconfigure' && method === 'POST') {

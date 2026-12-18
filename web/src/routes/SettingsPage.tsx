@@ -2,6 +2,7 @@ import { APP_VERSION } from '../appInfo';
 import { useI18n } from '../i18n/I18nProvider';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import { ServerStatusPanel } from '../components/ServerStatusPanel';
+import { CloudSyncPanel } from '../components/settings/CloudSyncPanel';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { PwaInstallButton } from '../pwa/PwaInstallButton';
 import { AccountDetails } from '../components/AccountDetails';
@@ -82,6 +83,14 @@ export function SettingsPage() {
                 : t('settings.playback.volumeValue', { percent: volumePercent })}
             </p>
           </div>
+        </section>
+
+        <section className="card stack" aria-labelledby="settings-cloudsync-title">
+          <div className="card-header">
+            <h2 id="settings-cloudsync-title">{t('cloudSync.title')}</h2>
+            <p>{t('cloudSync.description')}</p>
+          </div>
+          <CloudSyncPanel />
         </section>
 
         <section className="card stack" aria-labelledby="settings-install-title">

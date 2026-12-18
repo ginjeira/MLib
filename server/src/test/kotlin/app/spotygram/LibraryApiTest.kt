@@ -97,9 +97,29 @@ class LibraryApiTest {
         private var nextPlaylistId = (initial.playlists.maxOfOrNull { it.id } ?: 0L) + 1L
         private var clock = 1_700_000_000_000L
         var stateWrites = AtomicInteger()
+        val prepareCalls = AtomicInteger()
+        var artworkHandler: (suspend (String) -> ArtworkFetchResult)? = null
 
         override val state: LibraryState
             get() = current
+
+        override val telegramArtworkCapable: Boolean
+            get() = artworkHandler != null
+
+        override suspend fun prepareTrackArtwork(trackId: String): ArtworkFetchResult {
+            prepareCalls.incrementAndGet()
+            return artworkHandler?.invoke(trackId) ?: ArtworkFetchResult.Unavailable
+        }
+
+        fun updateArt(trackId: String, art: String) {
+            current =
+                current.copy(
+                    tracks =
+                        current.tracks.map {
+                            if (it.id == trackId) it.copy(art = art) else it
+                        },
+                )
+        }
 
         private fun now(): Long {
             clock += 1000L
@@ -1440,6 +1460,216 @@ class LibraryApiTest {
             assertFalse("$path leaks outside path", text.contains(outside.absolutePath))
             assertFalse("$path leaks fileId", text.contains("fileId"))
         }
+        outside.delete()
+    }
+
+    @Test
+    fun telegramArtworkIsAdvertisedFetchedLazilyAndThenServedLocally() {
+        val profileRoot = config.profileRoot(1)
+        val png = pngBytes(48)
+        val image = File(profileRoot, "art/tg.png").apply {
+            parentFile.mkdirs()
+            writeBytes(png)
+        }
+        val secondImage = File(profileRoot, "art/tg2.png").apply {
+            parentFile.mkdirs()
+            writeBytes(png)
+        }
+        val tg = track("tg", title = "Tg", artist = "Telegram Artist", chatId = 1L)
+        val tg2 = track("tg2", title = "Tg2", artist = "Telegram Artist", chatId = 1L)
+        val unavailable = track("offline", chatId = 1L, available = false)
+        val imported = track("imported", chatId = 0L, messageId = 0L)
+        val library =
+            state.install(
+                1,
+                LibraryState(
+                    tracks = listOf(tg, tg2, unavailable, imported),
+                    playlists = listOf(Playlist(1, "List", listOf("tg"))),
+                    albums =
+                        listOf(
+                            Album(
+                                id = "alb",
+                                title = "Album",
+                                artist = "Telegram Artist",
+                                createdAt = 0L,
+                                updatedAt = 0L,
+                                tracks = listOf("tg"),
+                            )
+                        ),
+                ),
+            )
+        library.artworkHandler = { trackId ->
+            when (trackId) {
+                "tg" -> {
+                    library.updateArt("tg", image.absolutePath)
+                    ArtworkFetchResult.Ready(image.absolutePath)
+                }
+                "tg2" -> {
+                    library.updateArt("tg2", secondImage.absolutePath)
+                    ArtworkFetchResult.Ready(secondImage.absolutePath)
+                }
+                else -> ArtworkFetchResult.NoThumbnail
+            }
+        }
+        val otherLibrary =
+            state.install(
+                2,
+                LibraryState(
+                    tracks = listOf(track("other", chatId = 2L)),
+                ),
+            )
+        otherLibrary.artworkHandler = { ArtworkFetchResult.Unavailable }
+        val admin = bootstrap()
+        markReady(admin.profileId)
+        val listener = readyListener(admin, "listener")
+
+        val tracks = json(request("/api/library/tracks", cookie = admin.cookie))
+        val items = tracks.getJSONArray("items")
+        fun artworkOf(id: String): Any? {
+            for (i in 0 until items.length()) {
+                val item = items.getJSONObject(i)
+                if (item.getString("id") == id) return item.opt("artworkUrl")
+            }
+            error("missing track $id")
+        }
+        assertEquals("/api/library/artwork/track/tg", artworkOf("tg"))
+        assertEquals("/api/library/artwork/track/tg2", artworkOf("tg2"))
+        val trackList = json(request("/api/library/tracks", cookie = admin.cookie)).getJSONArray("items")
+        for (i in 0 until trackList.length()) {
+            val item = trackList.getJSONObject(i)
+            if (item.getString("id") in setOf("offline", "imported")) {
+                assertTrue(item.isNull("artworkUrl"))
+            }
+        }
+        val playlistDto = json(request("/api/library/playlists", cookie = admin.cookie))
+            .getJSONArray("items").getJSONObject(0)
+        assertEquals("/api/library/artwork/track/tg", playlistDto.getString("artworkUrl"))
+        val albumDto = json(request("/api/library/albums", cookie = admin.cookie))
+            .getJSONArray("items").getJSONObject(0)
+        assertEquals("/api/library/artwork/track/tg", albumDto.getString("artworkUrl"))
+        val artists = json(request("/api/library/artists", cookie = admin.cookie))
+            .getJSONArray("items")
+        var artistArtwork: String? = null
+        for (i in 0 until artists.length()) {
+            val artist = artists.getJSONObject(i)
+            if (artist.getString("name") == "Telegram Artist") {
+                artistArtwork = artist.getString("artworkUrl")
+            }
+        }
+        assertEquals("/api/library/artwork/track/tg", artistArtwork)
+
+        // HEAD only serves the fast path and never triggers a Telegram fetch.
+        val headBefore = request("/api/library/artwork/track/tg", method = "HEAD", cookie = admin.cookie)
+        assertEquals(404, headBefore.statusCode())
+        assertEquals(0, library.prepareCalls.get())
+
+        val first = request("/api/library/artwork/track/tg", cookie = admin.cookie)
+        assertEquals(200, first.statusCode())
+        assertTrue(first.body().contentEquals(png))
+        assertEquals("image/png", first.headers().firstValue("Content-Type").orElse(""))
+        assertEquals("private, max-age=300", first.headers().firstValue("Cache-Control").orElse(""))
+        assertEquals("nosniff", first.headers().firstValue("X-Content-Type-Options").orElse(""))
+        assertEquals(1, library.prepareCalls.get())
+
+        val cached = request("/api/library/artwork/track/tg", cookie = admin.cookie)
+        assertEquals(200, cached.statusCode())
+        assertTrue(cached.body().contentEquals(png))
+        assertEquals(1, library.prepareCalls.get())
+        val headCached = request("/api/library/artwork/track/tg", method = "HEAD", cookie = admin.cookie)
+        assertEquals(200, headCached.statusCode())
+        assertEquals(0, headCached.body().size)
+        assertEquals(png.size.toLong(), headCached.headers().firstValueAsLong("Content-Length").orElse(-1))
+        assertEquals(1, library.prepareCalls.get())
+
+        // Collection fallback lazily prepares its first eligible blank member track.
+        val playlistArt = request("/api/library/artwork/playlist/1", cookie = admin.cookie)
+        assertEquals(200, playlistArt.statusCode())
+        assertTrue(playlistArt.body().contentEquals(png))
+        val detailAfter = json(request("/api/library/tracks/tg", cookie = admin.cookie))
+            .getJSONObject("track")
+        assertEquals("/api/library/artwork/track/tg", detailAfter.getString("artworkUrl"))
+
+        // Another blank track triggers its own preparation and fallback path.
+        val secondHead = request("/api/library/artwork/album/alb", method = "HEAD", cookie = admin.cookie)
+        assertEquals(200, secondHead.statusCode())
+        val second = request("/api/library/artwork/album/alb", cookie = admin.cookie)
+        assertEquals(200, second.statusCode())
+        assertTrue(second.body().contentEquals(png))
+
+        // Cross-profile requests only see their own profile library and never prepare other tracks.
+        val cross = request("/api/library/artwork/track/other", cookie = admin.cookie)
+        error(cross, 404, "not_found")
+        assertEquals(0, otherLibrary.prepareCalls.get())
+        val otherTracks = json(request("/api/library/tracks", cookie = listener.cookie))
+        assertEquals(
+            "/api/library/artwork/track/other",
+            otherTracks.getJSONArray("items").getJSONObject(0).getString("artworkUrl"),
+        )
+        val otherArt = request("/api/library/artwork/track/other", cookie = listener.cookie)
+        assertEquals(404, otherArt.statusCode())
+        assertEquals(1, otherLibrary.prepareCalls.get())
+
+        val plain = createListener(admin, "plain-listener")
+        val plainLibrary =
+            state.install(plain.profileId, LibraryState(tracks = listOf(track("fake", chatId = plain.profileId))))
+        markReady(plain.profileId)
+        val plainTracks = json(request("/api/library/tracks", cookie = plain.cookie))
+        assertTrue(plainTracks.getJSONArray("items").getJSONObject(0).isNull("artworkUrl"))
+        val plainArt = request("/api/library/artwork/track/fake", cookie = plain.cookie)
+        error(plainArt, 404, "not_found")
+        assertEquals(0, plainLibrary.prepareCalls.get())
+
+        // Auth/setup gates still reject before any artwork preparation.
+        val before = library.prepareCalls.get()
+        assertEquals(401, request("/api/library/artwork/track/tg2").statusCode())
+        val incomplete = createListener(admin, "art-notready")
+        error(request("/api/library/artwork/track/tg2", cookie = incomplete.cookie), 403, "setup_required")
+        assertEquals(before, library.prepareCalls.get())
+    }
+
+    @Test
+    fun telegramArtworkNoThumbnailTimeoutAndInvalidPathsReturn404WithoutLeaks() {
+        val profileRoot = config.profileRoot(1)
+        val outside = File(directory.parentFile, "mlib-art-lazy-outside-${System.nanoTime()}.png").apply {
+            writeBytes(pngBytes(32))
+        }
+        val library =
+            state.install(
+                1,
+                LibraryState(
+                    tracks =
+                        listOf(
+                            track("none", chatId = 1L),
+                            track("slow", chatId = 1L),
+                            track("broken", chatId = 1L),
+                            track("escape", chatId = 1L),
+                        )
+                ),
+            )
+        library.artworkHandler = { trackId ->
+            when (trackId) {
+                "none" -> ArtworkFetchResult.NoThumbnail
+                "slow" -> {
+                    throw IllegalStateException("timeout at /secret/path/cover.png")
+                }
+                "broken" -> ArtworkFetchResult.Unavailable
+                "escape" -> ArtworkFetchResult.Ready(outside.absolutePath)
+                else -> ArtworkFetchResult.Unavailable
+            }
+        }
+        val admin = bootstrap()
+        markReady(admin.profileId)
+
+        for (id in listOf("none", "slow", "broken", "escape")) {
+            val response = request("/api/library/artwork/track/$id", cookie = admin.cookie)
+            val body = String(response.body())
+            assertEquals(body, 404, response.statusCode())
+            assertTrue(body.contains("not_found"))
+            assertFalse(body.contains("secret"))
+            assertFalse(body.contains(outside.absolutePath))
+            assertFalse(body.contains(profileRoot.absolutePath))
+        }
+        assertEquals(4, library.prepareCalls.get())
         outside.delete()
     }
 

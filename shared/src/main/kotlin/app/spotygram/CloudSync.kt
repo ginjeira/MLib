@@ -126,6 +126,12 @@ private class SyncKeyMismatchException(message: String) : Exception(message)
 /** Restore-only needs an existing storage channel; creating one is never implicit. */
 class CloudSyncUnavailableException(message: String) : Exception(message)
 
+/** A different sync key is already configured on this device. */
+class SyncKeyConflictException(message: String) : IllegalArgumentException(message)
+
+/** A recovery code is malformed or does not encode a 32-byte sync key. */
+class SyncInvalidRecoveryCodeException(message: String) : IllegalArgumentException(message)
+
 class CloudSync(private val app: SpotygramApp) {
     val state = MutableStateFlow(SyncState())
     private val signals = Channel<Unit>(Channel.CONFLATED)
@@ -139,6 +145,13 @@ class CloudSync(private val app: SpotygramApp) {
     private var failures = 0
     private var retryAt = 0L
     private var floodAt = 0L
+    @Volatile private var enabledFlag: Boolean = app.prefs.getBoolean(ENABLED_PREF_KEY, true)
+    @Volatile private var restoreOnlyFlag: Boolean =
+        app.prefs.getBoolean(RESTORE_ONLY_PREF_KEY, false)
+    val enabled: Boolean
+        get() = enabledFlag
+    val restoreOnly: Boolean
+        get() = restoreOnlyFlag
     private var rooms = emptyList<Long>()
     private val inspected = mutableSetOf<Long>()
     private var lastPreferences = emptyMap<String, String>()
@@ -150,6 +163,10 @@ class CloudSync(private val app: SpotygramApp) {
 
     private val prefix = "${SyncProtocol.CAPTION_PREFIX}/${SyncProtocol.FORMAT}"
     private val marker = "mlib-storage/1"
+    companion object {
+        const val ENABLED_PREF_KEY = "cloud_sync_enabled"
+        const val RESTORE_ONLY_PREF_KEY = "cloud_sync_restore_only"
+    }
     private val settleMillis = 60_000L
     private val maxTail = 16
     private val heads = mutableMapOf<Long, List<JSONObject>>()
@@ -160,12 +177,124 @@ class CloudSync(private val app: SpotygramApp) {
     private val maxExpanded = SYNC_MAX_EXPANDED
 
     init {
-        scope.launch { for (ignored in store.changes) signal() }
-        scope.launch { for (ignored in telegram.cloudUpdates) signal() }
+        scope.launch {
+            while (runCatching { app.library }.isFailure) delay(20)
+            for (ignored in store.changes) signal()
+        }
+        scope.launch {
+            while (runCatching { app.telegram }.isFailure) delay(20)
+            for (ignored in telegram.cloudUpdates) signal()
+        }
     }
 
     fun signal() {
         signals.trySend(Unit)
+    }
+
+    fun setEnabled(value: Boolean) {
+        enabledFlag = value
+        if (value) restoreOnlyFlag = false
+        val editor = app.prefs.edit().putBoolean(ENABLED_PREF_KEY, value)
+        if (value) editor.putBoolean(RESTORE_ONLY_PREF_KEY, false)
+        editor.commit()
+        if (!value) {
+            worker?.cancel()
+            worker = null
+            retry?.cancel()
+            retry = null
+            maintenance?.cancel()
+            maintenance = null
+            initialized = false
+            retryAt = 0
+            failures = 0
+            state.value = state.value.copy(phase = "disabled", error = "")
+        } else {
+            if (state.value.phase == "disabled") {
+                state.value = state.value.copy(phase = "offline", error = "")
+            }
+            if (connected) startWorker()
+            signal()
+        }
+    }
+
+    fun setRestoreOnly(value: Boolean) {
+        restoreOnlyFlag = value
+        app.prefs.edit().putBoolean(RESTORE_ONLY_PREF_KEY, value).commit()
+    }
+
+    fun enable() {
+        setEnabled(true)
+        connection(true)
+        signal()
+    }
+
+    private fun startWorker() {
+        if (worker?.isActive == true) return
+        worker =
+            scope.launch(Dispatchers.IO) {
+                for (ignored in signals) {
+                    if (!connected || !enabledFlag) continue
+                    if (System.currentTimeMillis() < retryAt) continue
+                    delay(800)
+                    while (signals.tryReceive().isSuccess) {
+                        /* Coalesce a burst of library and native events. */
+                    }
+                    try {
+                        if (app.platform.syncEncryptionKey() == null) {
+                            state.value = SyncState("key_required")
+                            continue
+                        }
+                        synchronize()
+                        failures = 0
+                        retry?.cancel()
+                        retry = null
+                        retryAt = 0
+                    } catch (e: SyncPayloadTooLargeException) {
+                        initialized = false
+                        state.value =
+                            state.value.copy(
+                                phase = "error",
+                                error = tr(R.string.sync_payload_too_large),
+                            )
+                        retry?.cancel()
+                        retry = null
+                        // Do not spin on a library that cannot fit the protocol bound.
+                        // The explicit repair action resets this gate.
+                        retryAt = Long.MAX_VALUE
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        initialized = false
+                        failures++
+                        state.value = state.value.copy(phase = "error", error = friendly(e))
+                        retry?.cancel()
+                        val flood =
+                            Regex(
+                                    "(?:FLOOD_WAIT_|retry after )([0-9]+)",
+                                    RegexOption.IGNORE_CASE,
+                                )
+                                .find(e.message.orEmpty())
+                                ?.groupValues
+                                ?.get(1)
+                                ?.toLongOrNull()
+                                ?.coerceAtMost(Int.MAX_VALUE.toLong())
+                                ?.times(1000)
+                        val wait =
+                            maxOf(
+                                flood ?: 0L,
+                                minOf(900_000L, 15_000L * (1L shl minOf(failures, 5))),
+                            )
+                        retryAt = System.currentTimeMillis() + wait
+                        if (flood != null) {
+                            floodAt = System.currentTimeMillis() + flood
+                            store.meta("flood/${store.account}", floodAt.toString())
+                        }
+                        retry = scope.launch {
+                            delay(wait)
+                            signal()
+                        }
+                    }
+                }
+            }
     }
 
     fun connection(ready: Boolean) {
@@ -179,83 +308,51 @@ class CloudSync(private val app: SpotygramApp) {
             maintenance = null
             initialized = false
             state.value = state.value.copy(phase = "offline")
+        } else if (!enabledFlag) {
+            worker?.cancel()
+            worker = null
+            retry?.cancel()
+            retry = null
+            maintenance?.cancel()
+            maintenance = null
+            initialized = false
+            state.value = state.value.copy(phase = "disabled", error = "")
         } else {
-            if (worker?.isActive != true)
-                worker =
-                    scope.launch(Dispatchers.IO) {
-                        for (ignored in signals) {
-                            if (!connected) continue
-                            if (System.currentTimeMillis() < retryAt) continue
-                            delay(800)
-                            while (signals.tryReceive().isSuccess) {
-                                /* Coalesce a burst of library and native events. */
-                            }
-                            try {
-                                if (app.platform.syncEncryptionKey() == null) {
-                                    state.value = SyncState("key_required")
-                                    continue
-                                }
-                                synchronize()
-                                failures = 0
-                                retry?.cancel()
-                                retry = null
-                                retryAt = 0
-                            } catch (e: SyncPayloadTooLargeException) {
-                                initialized = false
-                                state.value =
-                                    state.value.copy(
-                                        phase = "error",
-                                        error = tr(R.string.sync_payload_too_large),
-                                    )
-                                retry?.cancel()
-                                retry = null
-                                // Do not spin on a library that cannot fit the protocol bound.
-                                // The explicit repair action resets this gate.
-                                retryAt = Long.MAX_VALUE
-                            } catch (e: Exception) {
-                                if (e is CancellationException) throw e
-                                initialized = false
-                                failures++
-                                state.value = state.value.copy(phase = "error", error = friendly(e))
-                                retry?.cancel()
-                                val flood =
-                                    Regex(
-                                            "(?:FLOOD_WAIT_|retry after )([0-9]+)",
-                                            RegexOption.IGNORE_CASE,
-                                        )
-                                        .find(e.message.orEmpty())
-                                        ?.groupValues
-                                        ?.get(1)
-                                        ?.toLongOrNull()
-                                        ?.coerceAtMost(Int.MAX_VALUE.toLong())
-                                        ?.times(1000)
-                                val wait =
-                                    maxOf(
-                                        flood ?: 0L,
-                                        minOf(900_000L, 15_000L * (1L shl minOf(failures, 5))),
-                                    )
-                                retryAt = System.currentTimeMillis() + wait
-                                if (flood != null) {
-                                    floodAt = System.currentTimeMillis() + flood
-                                    store.meta("flood/${store.account}", floodAt.toString())
-                                }
-                                retry = scope.launch {
-                                    delay(wait)
-                                    signal()
-                                }
-                            }
-                        }
-                    }
+            startWorker()
             signal()
         }
     }
 
-    fun retry() {
-        if (System.currentTimeMillis() < floodAt) return
-        retry?.cancel()
-        retryAt = 0
-        signal()
+    fun retryAfterSeconds(now: Long = System.currentTimeMillis()): Long =
+        if (now < floodAt) ((floodAt - now + 999) / 1000).coerceAtLeast(1) else 0
+
+    suspend fun refreshFloodDeadline() {
+        val user = store.account
+        if (user == 0L) return
+        val persisted = store.meta("flood/$user").toLongOrNull() ?: return
+        if (persisted > floodAt) floodAt = persisted
     }
+
+    fun resetBackoff() {
+        retry?.cancel()
+        retry = null
+        retryAt = 0
+        failures = 0
+    }
+
+    fun retry(): Boolean {
+        if (retryAfterSeconds() > 0) return false
+        resetBackoff()
+        if (connected && enabledFlag) startWorker()
+        signal()
+        return true
+    }
+
+    val keyConfigured: Boolean
+        get() = runCatching { app.platform.syncEncryptionKey() != null }.getOrDefault(false)
+
+    suspend fun pendingCount(): Int =
+        runCatching { app.library.sync.pendingCount() }.getOrDefault(0)
 
     /** Returns a portable recovery code; it is never sent to Telegram. */
     fun recoveryCode(): String? =
@@ -273,13 +370,31 @@ class CloudSync(private val app: SpotygramApp) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(key)
     }
 
+    /** Creates a fresh key, refusing to return an already-configured device's key. */
+    fun createRecoveryCodeStrict(): String {
+        if (app.platform.syncEncryptionKey() != null) {
+            throw SyncKeyConflictException(tr(R.string.sync_recovery_already_configured))
+        }
+        return createRecoveryCode()
+    }
+
     fun importRecoveryCode(code: String) {
-        val normalized = code.trim().replace(" ", "").replace("\n", "").replace("\r", "").replace("\t", "")
-        val key = Base64.getUrlDecoder().decode(normalized)
-        require(key.size == 32) { tr(R.string.sync_recovery_invalid) }
+        val normalized = code.filterNot { it.isWhitespace() }
+        if (normalized.isEmpty()) {
+            throw SyncInvalidRecoveryCodeException(tr(R.string.sync_recovery_invalid))
+        }
+        val key =
+            try {
+                Base64.getUrlDecoder().decode(normalized)
+            } catch (_: IllegalArgumentException) {
+                throw SyncInvalidRecoveryCodeException(tr(R.string.sync_recovery_invalid))
+            }
+        if (key.size != 32) {
+            throw SyncInvalidRecoveryCodeException(tr(R.string.sync_recovery_invalid))
+        }
         val existing = app.platform.syncEncryptionKey()
-        require(existing == null || existing.contentEquals(key)) {
-            tr(R.string.sync_recovery_already_configured)
+        if (existing != null && !existing.contentEquals(key)) {
+            throw SyncKeyConflictException(tr(R.string.sync_recovery_already_configured))
         }
         if (existing == null) app.platform.storeSyncEncryptionKey(key)
         signal()
@@ -313,6 +428,7 @@ class CloudSync(private val app: SpotygramApp) {
         inspected.clear()
         heads.clear()
         lastPreferences = emptyMap()
+        failures = 0
         retryAt = 0
         floodAt = 0
         telegram.storageChats.clear()
@@ -538,6 +654,8 @@ class CloudSync(private val app: SpotygramApp) {
      */
     suspend fun restoreOnly(recoveryCode: String? = null) {
         stop()
+        setEnabled(false)
+        setRestoreOnly(true)
         if (recoveryCode != null) importRecoveryCode(recoveryCode)
         requireSyncKey()
         val user = telegram.request(json("getMe")).getLong("id")

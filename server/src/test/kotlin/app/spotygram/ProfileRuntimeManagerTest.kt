@@ -3,6 +3,11 @@ package app.spotygram
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -150,6 +155,133 @@ class ProfileRuntimeManagerTest {
         }
         assertTrue(marker.isFile)
         assertEquals("stay", marker.readText())
+    }
+
+    @Test
+    fun concurrentLeasesSameProfileDoNotBlockOnGlobalLock() = runBlocking {
+        val directory = tempDir()
+        val config = config(directory)
+        val events = CopyOnWriteArrayList<String>()
+        val manager =
+            ProfileRuntimeManager(
+                config,
+                runtimeFactory = { profileId, _ -> FakeRuntime(profileId, events) },
+            )
+        try {
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val slow = async {
+                manager.withRuntimeLease(1) {
+                    entered.complete(Unit)
+                    release.await()
+                    "slow"
+                }
+            }
+            withTimeout(5_000) { entered.await() }
+            val fast = withTimeout(2_000) { manager.withRuntimeLease(1) { "fast" } }
+            assertEquals("fast", fast)
+            assertEquals(1, events.count { it == "open1" })
+            release.complete(Unit)
+            assertEquals("slow", withTimeout(2_000) { slow.await() })
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
+    fun profileSwitchWaitsForActiveLeaseToDrain() = runBlocking {
+        val directory = tempDir()
+        val config = config(directory)
+        val events = CopyOnWriteArrayList<String>()
+        val manager =
+            ProfileRuntimeManager(
+                config,
+                runtimeFactory = { profileId, _ -> FakeRuntime(profileId, events) },
+            )
+        try {
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val lease = async {
+                manager.withRuntimeLease(1) {
+                    entered.complete(Unit)
+                    release.await()
+                    "lease"
+                }
+            }
+            withTimeout(5_000) { entered.await() }
+            val switchEntered = CompletableDeferred<Unit>()
+            val switch =
+                async {
+                    manager.withRuntime(2) {
+                        switchEntered.complete(Unit)
+                        "switch"
+                    }
+                }
+            delay(200)
+            assertFalse(switchEntered.isCompleted)
+            assertEquals(listOf("open1"), events.toList())
+            release.complete(Unit)
+            assertEquals("lease", withTimeout(2_000) { lease.await() })
+            assertEquals("switch", withTimeout(5_000) { switch.await() })
+            assertTrue(switchEntered.isCompleted)
+            assertEquals(listOf("open1", "close1", "open2"), events.toList())
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
+    fun leaseExceptionReleasesLeaseAndAllowsSwitchAndClose() = runBlocking {
+        val directory = tempDir()
+        val config = config(directory)
+        val events = CopyOnWriteArrayList<String>()
+        val manager =
+            ProfileRuntimeManager(
+                config,
+                runtimeFactory = { profileId, _ -> FakeRuntime(profileId, events) },
+            )
+        try {
+            val failure =
+                runCatching {
+                    manager.withRuntimeLease(1) { throw IllegalStateException("boom") }
+                }
+            assertTrue(failure.isFailure)
+            assertEquals("same", withTimeout(2_000) { manager.withRuntimeLease(1) { "same" } })
+            assertEquals(1, events.count { it == "open1" })
+            withTimeout(5_000) { manager.withRuntimeLease(2) { } }
+            assertEquals(listOf("open1", "close1", "open2"), events.toList())
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
+    fun closeWaitsForActiveLeaseDrain() = runBlocking {
+        val directory = tempDir()
+        val config = config(directory)
+        val events = CopyOnWriteArrayList<String>()
+        val manager =
+            ProfileRuntimeManager(
+                config,
+                runtimeFactory = { profileId, _ -> FakeRuntime(profileId, events) },
+            )
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val lease = async {
+            manager.withRuntimeLease(1) {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        withTimeout(5_000) { entered.await() }
+        val closing = async { manager.close() }
+        delay(200)
+        assertFalse(events.contains("close1"))
+        release.complete(Unit)
+        withTimeout(2_000) { lease.await() }
+        withTimeout(5_000) { closing.await() }
+        assertEquals(listOf("open1", "close1"), events.toList())
+        assertNull(manager.peekRuntime(1))
     }
 
     @Test

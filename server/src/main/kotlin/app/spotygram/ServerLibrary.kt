@@ -12,8 +12,23 @@ import org.json.JSONObject
  * implementations wrap the profile's shared [Library]; tests may provide distinct
  * in-memory or real libraries per profile.
  */
+sealed interface ArtworkFetchResult {
+    data class Ready(val path: String) : ArtworkFetchResult
+    data object NoThumbnail : ArtworkFetchResult
+    data object Unavailable : ArtworkFetchResult
+}
+
 interface ServerLibraryAccess {
     val state: LibraryState
+
+    /** True only when this access is backed by a real runtime able to fetch Telegram thumbnails. */
+    val telegramArtworkCapable: Boolean get() = false
+
+    fun telegramArtworkAvailable(track: Track): Boolean =
+        ServerLibrary.telegramArtworkAvailable(track, telegramArtworkCapable)
+
+    suspend fun prepareTrackArtwork(trackId: String): ArtworkFetchResult =
+        ArtworkFetchResult.Unavailable
 
     suspend fun setFavorite(track: Track, liked: Boolean)
 
@@ -42,9 +57,18 @@ interface ServerLibraryAccess {
     )
 }
 
-internal class RealServerLibraryAccess(private val library: Library) : ServerLibraryAccess {
+internal class RealServerLibraryAccess(
+    private val library: Library,
+    private val prepareArtwork: (suspend (String) -> ArtworkFetchResult)? = null,
+) : ServerLibraryAccess {
     override val state: LibraryState
         get() = library.state.value
+
+    override val telegramArtworkCapable: Boolean
+        get() = prepareArtwork != null
+
+    override suspend fun prepareTrackArtwork(trackId: String): ArtworkFetchResult =
+        prepareArtwork?.invoke(trackId) ?: ArtworkFetchResult.Unavailable
 
     override suspend fun setFavorite(track: Track, liked: Boolean) {
         if (liked) {
@@ -145,6 +169,12 @@ object ServerLibrary {
     private val WINDOWS_ABSOLUTE = Regex("^[A-Za-z]:[\\\\/].*")
 
     data class Paging(val limit: Int, val offset: Int)
+
+    fun telegramArtworkAvailable(track: Track, telegramArtworkCapable: Boolean): Boolean =
+        telegramArtworkCapable &&
+            !track.imported &&
+            track.available &&
+            (track.chatId != 0L || track.profileUserId != 0L)
 
     fun encodeId(value: String): String =
         Base64.getUrlEncoder().withoutPadding().encodeToString(value.toByteArray(Charsets.UTF_8))
@@ -363,14 +393,22 @@ object ServerLibrary {
         state: LibraryState,
         profileRoot: File?,
         paging: Paging,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
     ): JSONObject =
-        paged(items, items.size, paging) { trackDto(it, state, profileRoot) }
+        paged(items, items.size, paging) {
+            trackDto(it, state, profileRoot, telegramArtworkAvailable)
+        }
 
     // ---- DTOs ---------------------------------------------------------------
 
-    fun trackDto(track: Track, state: LibraryState, profileRoot: File?): JSONObject {
+    fun trackDto(
+        track: Track,
+        state: LibraryState,
+        profileRoot: File?,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
+    ): JSONObject {
         val sourceKey = track.sourceKey
-        val artwork = trackArtworkUrl(track, profileRoot)
+        val artwork = trackArtworkUrl(track, profileRoot, telegramArtworkAvailable)
         return JSONObject()
             .put("id", track.id)
             .put("title", track.title)
@@ -389,7 +427,12 @@ object ServerLibrary {
             .put("artworkUrl", artwork ?: JSONObject.NULL)
     }
 
-    fun playlistDto(playlist: Playlist, state: LibraryState, profileRoot: File?): JSONObject {
+    fun playlistDto(
+        playlist: Playlist,
+        state: LibraryState,
+        profileRoot: File?,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
+    ): JSONObject {
         val count = state.playlistCounts[playlist.id] ?: playlist.tracks.count { it in state.byId }
         val artwork =
             collectionArtworkUrl(
@@ -398,6 +441,7 @@ object ServerLibrary {
                 "playlist",
                 playlist.id.toString(),
                 profileRoot,
+                telegramArtworkAvailable,
             )
         return JSONObject()
             .put("id", playlist.id.toString())
@@ -410,9 +454,14 @@ object ServerLibrary {
             .put("updatedAt", isoTime(playlist.updatedAt))
     }
 
-    fun albumDto(album: Album, state: LibraryState, profileRoot: File?): JSONObject {
+    fun albumDto(
+        album: Album,
+        state: LibraryState,
+        profileRoot: File?,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
+    ): JSONObject {
         val count = state.albumCounts[album.id] ?: album.tracks.count { it in state.byId }
-        val artwork = albumArtworkUrl(album, state, profileRoot)
+        val artwork = albumArtworkUrl(album, state, profileRoot, telegramArtworkAvailable)
         return JSONObject()
             .put("id", album.id)
             .put("title", album.title)
@@ -426,16 +475,37 @@ object ServerLibrary {
             .put("updatedAt", isoTime(album.updatedAt))
     }
 
-    private fun albumArtworkUrl(album: Album, state: LibraryState, profileRoot: File?): String? {
+    private fun albumArtworkUrl(
+        album: Album,
+        state: LibraryState,
+        profileRoot: File?,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
+    ): String? {
         val members = album.tracks.mapNotNull(state.byId::get)
-        return collectionArtworkUrl(album.coverUrl, members, "album", album.id, profileRoot)
+        return collectionArtworkUrl(
+            album.coverUrl,
+            members,
+            "album",
+            album.id,
+            profileRoot,
+            telegramArtworkAvailable,
+        )
     }
 
-    fun artistDto(artist: ArtistProfile, state: LibraryState, profileRoot: File?): JSONObject {
+    fun artistDto(
+        artist: ArtistProfile,
+        state: LibraryState,
+        profileRoot: File?,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
+    ): JSONObject {
         val artwork =
-            artist.tracks.asSequence().mapNotNull { trackArtworkUrl(it, profileRoot) }.firstOrNull()
-                ?: artist.albums.asSequence()
-                    .mapNotNull { albumArtworkUrl(it, state, profileRoot) }
+            artist.tracks
+                .asSequence()
+                .mapNotNull { trackArtworkUrl(it, profileRoot, telegramArtworkAvailable) }
+                .firstOrNull()
+                ?: artist.albums
+                    .asSequence()
+                    .mapNotNull { albumArtworkUrl(it, state, profileRoot, telegramArtworkAvailable) }
                     .firstOrNull()
         return JSONObject()
             .put("id", encodeId(artist.key))
@@ -506,9 +576,16 @@ object ServerLibrary {
     private fun isDataImage(value: String): Boolean =
         value.startsWith("data:image/", ignoreCase = true)
 
-    private fun trackArtworkUrl(track: Track, profileRoot: File?): String? {
+    private fun trackArtworkUrl(
+        track: Track,
+        profileRoot: File?,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
+    ): String? {
         val art = track.art.trim()
-        if (art.isEmpty()) return null
+        if (art.isEmpty()) {
+            return if (telegramArtworkAvailable(track)) artworkEndpoint("track", track.id)
+            else null
+        }
         return when {
             isRemoteArt(art) -> art
             isDataImage(art) -> artworkEndpoint("track", track.id)
@@ -523,6 +600,7 @@ object ServerLibrary {
         kind: String,
         id: String,
         profileRoot: File?,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
     ): String? {
         val cover = ownCover.trim()
         if (cover.isNotEmpty()) {
@@ -534,8 +612,56 @@ object ServerLibrary {
                 else -> null
             }
         }
-        return fallbackTracks.firstNotNullOfOrNull { trackArtworkUrl(it, profileRoot) }
+        return fallbackTracks.firstNotNullOfOrNull {
+            trackArtworkUrl(it, profileRoot, telegramArtworkAvailable)
+        }
     }
+
+    /**
+     * Returns the member track that a blank-artwork GET may lazily fetch, mirroring the
+     * DTO fallback order (existing artwork first, then an eligible blank Telegram track).
+     */
+    fun telegramArtworkTarget(
+        state: LibraryState,
+        profileRoot: File?,
+        kind: String,
+        id: String,
+        telegramArtworkAvailable: (Track) -> Boolean,
+    ): String? {
+        val fallbackTrack =
+            when (kind) {
+                "track" -> libraryTrack(state, id)
+                "playlist" -> {
+                    val playlist =
+                        id.toLongOrNull()?.let { target ->
+                            state.playlists.firstOrNull { it.id == target }
+                        } ?: return null
+                    if (playlist.coverUrl.trim().isNotEmpty()) return null
+                    playlist.tracks
+                        .asSequence()
+                        .mapNotNull(state.byId::get)
+                        .firstOrNull {
+                            trackArtworkUrl(it, profileRoot, telegramArtworkAvailable) != null
+                        }
+                }
+                "album" -> {
+                    val album = state.albums.firstOrNull { it.id == id } ?: return null
+                    if (album.coverUrl.trim().isNotEmpty()) return null
+                    album.tracks
+                        .asSequence()
+                        .mapNotNull(state.byId::get)
+                        .firstOrNull {
+                            trackArtworkUrl(it, profileRoot, telegramArtworkAvailable) != null
+                        }
+                }
+                else -> return null
+            } ?: return null
+        if (fallbackTrack.art.trim().isNotEmpty()) return null
+        return if (telegramArtworkAvailable(fallbackTrack)) fallbackTrack.id else null
+    }
+
+    fun resolveArtworkPath(rawPath: String, profileRoot: File?): ArtworkPayload? =
+        decodeArtwork(rawPath, profileRoot)
 
     private fun effectiveCollectionArt(
         ownCover: String,
@@ -668,6 +794,7 @@ object ServerLibrary {
         profileId: Long,
         profileName: String,
         profileRoot: File?,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
     ): JSONObject {
         val tracks = libraryTracks(state)
         val recent =
@@ -693,13 +820,17 @@ object ServerLibrary {
         val sources = sortedSources(state)
 
         val recentArray = JSONArray()
-        recent.forEach { recentArray.put(trackDto(it, state, profileRoot)) }
+        recent.forEach {
+            recentArray.put(trackDto(it, state, profileRoot, telegramArtworkAvailable))
+        }
         val playlistArray = JSONArray()
         playlists.forEach {
-            playlistArray.put(playlistDto(it, state, profileRoot))
+            playlistArray.put(playlistDto(it, state, profileRoot, telegramArtworkAvailable))
         }
         val albumArray = JSONArray()
-        albums.forEach { albumArray.put(albumDto(it, state, profileRoot)) }
+        albums.forEach {
+            albumArray.put(albumDto(it, state, profileRoot, telegramArtworkAvailable))
+        }
         val sourceArray = JSONArray()
         sources.forEach { sourceArray.put(sourceDto(it, state)) }
 
@@ -728,6 +859,7 @@ object ServerLibrary {
         state: LibraryState,
         profileRoot: File?,
         params: Map<String, String>,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
     ): JSONObject {
         val paging = parsePaging(params)
         val sort = parseSort(params, TRACK_SORTS, "date")
@@ -773,7 +905,9 @@ object ServerLibrary {
                 }
                 .toList()
         val sorted = sortTracks(filtered, state, sort, order)
-        return paged(sorted, sorted.size, paging) { trackDto(it, state, profileRoot) }
+        return paged(sorted, sorted.size, paging) {
+            trackDto(it, state, profileRoot, telegramArtworkAvailable)
+        }
     }
 
     private fun parseSourceFilter(raw: String?): String? {
@@ -837,9 +971,11 @@ object ServerLibrary {
         state: LibraryState,
         profileRoot: File?,
         id: String,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
     ): JSONObject {
         val track = requireTrack(state, id)
-        return JSONObject().put("track", trackDto(track, state, profileRoot))
+        return JSONObject()
+            .put("track", trackDto(track, state, profileRoot, telegramArtworkAvailable))
     }
 
     private fun playlistCounts(state: LibraryState): Map<Long, Int> =
@@ -859,6 +995,7 @@ object ServerLibrary {
         state: LibraryState,
         profileRoot: File?,
         params: Map<String, String>,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
     ): JSONObject {
         val paging = parsePaging(params)
         val sort = parseSort(params, setOf("title", "created", "updated", "tracks"), "title")
@@ -879,7 +1016,9 @@ object ServerLibrary {
                     playlist.description.contains(query, ignoreCase = true)
             }
         val sorted = LibrarySort.playlists(filtered, SortSpec(field, order), playlistCounts(state))
-        return paged(sorted, sorted.size, paging) { playlistDto(it, state, profileRoot) }
+        return paged(sorted, sorted.size, paging) {
+            playlistDto(it, state, profileRoot, telegramArtworkAvailable)
+        }
     }
 
     fun playlistDetail(
@@ -887,19 +1026,24 @@ object ServerLibrary {
         profileRoot: File?,
         playlistId: Long,
         params: Map<String, String>,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
     ): JSONObject {
         val paging = parsePaging(params)
         val playlist = requirePlaylist(state, playlistId)
         val members = playlist.tracks.mapNotNull(state.byId::get)
         return JSONObject()
-            .put("playlist", playlistDto(playlist, state, profileRoot))
-            .put("tracks", pageOnly(members, state, profileRoot, paging))
+            .put("playlist", playlistDto(playlist, state, profileRoot, telegramArtworkAvailable))
+            .put(
+                "tracks",
+                pageOnly(members, state, profileRoot, paging, telegramArtworkAvailable),
+            )
     }
 
     fun albums(
         state: LibraryState,
         profileRoot: File?,
         params: Map<String, String>,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
     ): JSONObject {
         val paging = parsePaging(params)
         val sort =
@@ -926,7 +1070,9 @@ object ServerLibrary {
                     album.artist.contains(query, ignoreCase = true)
             }
         val sorted = LibrarySort.albums(filtered, SortSpec(field, order), albumCounts(state))
-        return paged(sorted, sorted.size, paging) { albumDto(it, state, profileRoot) }
+        return paged(sorted, sorted.size, paging) {
+            albumDto(it, state, profileRoot, telegramArtworkAvailable)
+        }
     }
 
     fun albumDetail(
@@ -934,6 +1080,7 @@ object ServerLibrary {
         profileRoot: File?,
         albumId: String,
         params: Map<String, String>,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
     ): JSONObject {
         val paging = parsePaging(params)
         val album =
@@ -941,14 +1088,18 @@ object ServerLibrary {
                 ?: throw notFound("Album not found.")
         val members = album.tracks.mapNotNull(state.byId::get)
         return JSONObject()
-            .put("album", albumDto(album, state, profileRoot))
-            .put("tracks", pageOnly(members, state, profileRoot, paging))
+            .put("album", albumDto(album, state, profileRoot, telegramArtworkAvailable))
+            .put(
+                "tracks",
+                pageOnly(members, state, profileRoot, paging, telegramArtworkAvailable),
+            )
     }
 
     fun artists(
         state: LibraryState,
         profileRoot: File?,
         params: Map<String, String>,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
     ): JSONObject {
         val paging = parsePaging(params)
         val sort = parseSort(params, setOf("name", "tracks", "albums"), "name")
@@ -966,7 +1117,9 @@ object ServerLibrary {
                 query.isEmpty() || artist.name.contains(query, ignoreCase = true)
             }
         val sorted = LibrarySort.artists(filtered, SortSpec(field, order))
-        return paged(sorted, sorted.size, paging) { artistDto(it, state, profileRoot) }
+        return paged(sorted, sorted.size, paging) {
+            artistDto(it, state, profileRoot, telegramArtworkAvailable)
+        }
     }
 
     fun artistDetail(
@@ -974,6 +1127,7 @@ object ServerLibrary {
         profileRoot: File?,
         artistId: String,
         params: Map<String, String>,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
     ): JSONObject {
         val paging = parsePaging(params)
         val decoded = decodeId(artistId) ?: throw notFound("Artist not found.")
@@ -984,11 +1138,16 @@ object ServerLibrary {
         val tracks =
             LibrarySort.tracks(artist.tracks, SortSpec(SortField.TITLE, SortDirection.ASC))
         val albums = JSONArray()
-        artist.albums.forEach { albums.put(albumDto(it, state, profileRoot)) }
+        artist.albums.forEach {
+            albums.put(albumDto(it, state, profileRoot, telegramArtworkAvailable))
+        }
         return JSONObject()
-            .put("artist", artistDto(artist, state, profileRoot))
+            .put("artist", artistDto(artist, state, profileRoot, telegramArtworkAvailable))
             .put("albums", albums)
-            .put("tracks", pageOnly(tracks, state, profileRoot, paging))
+            .put(
+                "tracks",
+                pageOnly(tracks, state, profileRoot, paging, telegramArtworkAvailable),
+            )
     }
 
     fun sortedSources(state: LibraryState): List<Source> =
@@ -1009,6 +1168,7 @@ object ServerLibrary {
         state: LibraryState,
         profileRoot: File?,
         params: Map<String, String>,
+        telegramArtworkAvailable: (Track) -> Boolean = { false },
     ): JSONObject {
         val rawQuery = params["q"].orEmpty()
         val query = rawQuery.trim()
@@ -1080,19 +1240,27 @@ object ServerLibrary {
             .put("query", rawQuery)
             .put(
                 "tracks",
-                searchSection(sortedTracks, take) { trackDto(it, state, profileRoot) },
+                searchSection(sortedTracks, take) {
+                    trackDto(it, state, profileRoot, telegramArtworkAvailable)
+                },
             )
             .put(
                 "albums",
-                searchSection(sortedAlbums, take) { albumDto(it, state, profileRoot) },
+                searchSection(sortedAlbums, take) {
+                    albumDto(it, state, profileRoot, telegramArtworkAvailable)
+                },
             )
             .put(
                 "artists",
-                searchSection(sortedArtists, take) { artistDto(it, state, profileRoot) },
+                searchSection(sortedArtists, take) {
+                    artistDto(it, state, profileRoot, telegramArtworkAvailable)
+                },
             )
             .put(
                 "playlists",
-                searchSection(sortedPlaylists, take) { playlistDto(it, state, profileRoot) },
+                searchSection(sortedPlaylists, take) {
+                    playlistDto(it, state, profileRoot, telegramArtworkAvailable)
+                },
             )
     }
 

@@ -16,6 +16,7 @@ import {
   type NormalizedOnboardingStatus,
 } from '../utils/onboarding';
 import { setupStateLabel } from '../utils/labels';
+import { dispatchLibraryChanged } from '../utils/library';
 
 type LoadState =
   | { status: 'loading' }
@@ -82,7 +83,9 @@ export function OnboardingPage() {
   const [actionBusy, setActionBusy] = useState(false);
   const [rateRemaining, setRateRemaining] = useState(0);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [outboundEnablePolling, setOutboundEnablePolling] = useState(false);
   const loadRequestRef = useRef<AbortController | null>(null);
+  const previousCloudSyncEnabledRef = useRef<boolean | undefined>(undefined);
   const actionBusyRef = useRef(false);
   const readyRefreshedRef = useRef(false);
   const hadRateLimitRef = useRef(false);
@@ -254,9 +257,29 @@ export function OnboardingPage() {
     data && data.state === 'pending_telegram' && data.telegram?.status === 'waiting_qr',
   );
   const indexingPolling = Boolean(data && data.indexing.active);
+  const cloudSyncPolling = Boolean(
+    data &&
+      (data.cloudsync.phase === 'syncing' ||
+        (outboundEnablePolling &&
+          data.cloudsync.enabled !== true &&
+          data.cloudsync.phase !== 'error')),
+  );
 
   useStatusPolling(telegramPolling, 1500, handlePolledStatus, handlePollError);
   useStatusPolling(indexingPolling, 1500, handlePolledStatus, handlePollError);
+  useStatusPolling(cloudSyncPolling, 2000, handlePolledStatus, handlePollError);
+
+  useEffect(() => {
+    if (!data) return;
+    if (data.cloudsync.enabled === true) {
+      setOutboundEnablePolling(false);
+    }
+    const enabled = data.cloudsync.enabled;
+    if (enabled === true && previousCloudSyncEnabledRef.current === false) {
+      dispatchLibraryChanged();
+    }
+    previousCloudSyncEnabledRef.current = enabled;
+  }, [data]);
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -280,7 +303,24 @@ export function OnboardingPage() {
         mode === 'restore' ? { mode, recoveryCode } : { mode },
       ),
     );
+    if (result !== null && mode === 'restore') {
+      dispatchLibraryChanged();
+    }
     return result !== null;
+  };
+
+  const handleEnableOnboardingCloudSync = async (): Promise<boolean> => {
+    const result = await runMutation(() => apiClient.enableOnboardingCloudSync());
+    if (result === null) return false;
+    dispatchLibraryChanged();
+    const sync = result.cloudsync;
+    const stillEnabling = Boolean(
+      sync.enabled === false ||
+        sync.phase === 'syncing' ||
+        (sync.pending !== undefined && sync.pending > 0),
+    );
+    setOutboundEnablePolling(stillEnabling);
+    return true;
   };
 
   const handleSaveSources = async (sourceIds: string[]): Promise<boolean> => {
@@ -292,6 +332,9 @@ export function OnboardingPage() {
 
   const handleComplete = async (): Promise<boolean> => {
     const result = await runMutation(() => apiClient.completeOnboarding());
+    if (result !== null) {
+      dispatchLibraryChanged();
+    }
     return result !== null;
   };
 
@@ -455,6 +498,7 @@ export function OnboardingPage() {
               pollError={pollError}
               rateRemaining={rateRemaining}
               onCloudSync={handleCloudSync}
+              onEnableCloudSync={handleEnableOnboardingCloudSync}
               onSaveSources={handleSaveSources}
               onComplete={handleComplete}
               onRefreshStatus={refreshSilently}

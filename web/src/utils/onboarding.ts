@@ -12,6 +12,12 @@ import {
   type TelegramOnboardingStatus,
 } from '../api/types';
 import type { TranslationKey } from '../i18n/translations';
+import {
+  cloudSyncErrorMessage,
+  normalizeCloudSyncPhase,
+} from './cloudSync';
+
+export { cloudSyncErrorMessage, normalizeCloudSyncStatus } from './cloudSync';
 
 type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string;
 
@@ -34,7 +40,7 @@ const BOT_STATUSES: BotOnboardingStatus[] = [
   'error',
 ];
 
-const CLOUDSYNC_STATES: CloudSyncState['state'][] = ['none', 'available', 'restored', 'error'];
+const CLOUDSYNC_STATES: CloudSyncState['state'][] = ['none', 'available', 'restored', 'enabled', 'error'];
 const INDEXING_STATES: IndexingState['state'][] = ['idle', 'running', 'done', 'error'];
 
 export interface NormalizedOnboardingStatus {
@@ -104,6 +110,16 @@ function normalizeSources(raw: unknown): OnboardingSource[] {
   });
 }
 
+const CLOUDSYNC_EXTENDED_KEYS = [
+  'enabled',
+  'keyConfigured',
+  'phase',
+  'lastSync',
+  'pending',
+  'error',
+  'restoreOnly',
+] as const;
+
 export function normalizeCloudSync(raw: unknown): CloudSyncState {
   if (!isRecord(raw)) {
     return { available: false, state: 'none', message: null };
@@ -111,10 +127,23 @@ export function normalizeCloudSync(raw: unknown): CloudSyncState {
   const state = CLOUDSYNC_STATES.includes(raw.state as CloudSyncState['state'])
     ? (raw.state as CloudSyncState['state'])
     : 'none';
-  return {
+  const base: CloudSyncState = {
     available: Boolean(raw.available),
     state,
     message: optionalString(raw.message),
+  };
+  const hasExtended = CLOUDSYNC_EXTENDED_KEYS.some((key) => key in raw);
+  if (!hasExtended) return base;
+  const pendingRaw = optionalNumber(raw.pending);
+  return {
+    ...base,
+    enabled: Boolean(raw.enabled),
+    keyConfigured: Boolean(raw.keyConfigured),
+    phase: normalizeCloudSyncPhase(raw.phase),
+    lastSync: optionalNumber(raw.lastSync),
+    pending: pendingRaw === null ? 0 : Math.max(0, Math.floor(pendingRaw)),
+    error: optionalString(raw.error),
+    restoreOnly: Boolean(raw.restoreOnly),
   };
 }
 
@@ -243,12 +272,24 @@ export function onboardingErrorMessage(
       return t('onboarding.error.invalidSources');
     case 'chat_not_found':
       return t('onboarding.error.chatNotFound');
+    case 'recovery_key_exists':
+      return cloudSyncErrorMessage(t, error);
+    case 'recovery_key_conflict':
+      return cloudSyncErrorMessage(t, error);
+    case 'sync_key_required':
+      return cloudSyncErrorMessage(t, error);
+    case 'telegram_required':
+      return cloudSyncErrorMessage(t, error);
+    case 'sync_disabled':
+      return cloudSyncErrorMessage(t, error);
+    case 'cloud_sync_unavailable':
+      return cloudSyncErrorMessage(t, error);
+    case 'invalid_recovery_code':
+    case 'recovery_code_invalid':
+      return cloudSyncErrorMessage(t, error);
     case 'cloudsync_error':
     case 'cloud_sync_error':
     case 'cloud_sync_failed':
-    case 'cloud_sync_unavailable':
-    case 'invalid_recovery_code':
-    case 'recovery_code_invalid':
       return t('onboarding.error.cloudsync');
     case 'network_error':
     case 'timeout':

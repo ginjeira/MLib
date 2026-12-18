@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DependencyList } from 'react';
 import type { ApiError } from '../api/types';
-import { toApiError } from '../utils/library';
+import { LIBRARY_CHANGED_EVENT, toApiError } from '../utils/library';
 
 export type ApiQueryState<T> =
   | { status: 'loading' }
@@ -34,5 +34,12 @@ export function useApiQuery<T>(
   }, [...deps, nonce]);
 
   const reload = useCallback(() => setNonce((value) => value + 1), []);
+
+  useEffect(() => {
+    const handleLibraryChanged = () => setNonce((value) => value + 1);
+    window.addEventListener(LIBRARY_CHANGED_EVENT, handleLibraryChanged);
+    return () => window.removeEventListener(LIBRARY_CHANGED_EVENT, handleLibraryChanged);
+  }, []);
+
   return { state, reload };
 }

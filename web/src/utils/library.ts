@@ -4,6 +4,13 @@ import { MAX_COVER_URL_LENGTH } from './artwork';
 
 export type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string;
 
+export const LIBRARY_CHANGED_EVENT = 'mlib:library-changed';
+
+export function dispatchLibraryChanged(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new Event(LIBRARY_CHANGED_EVENT));
+}
+
 export function toApiError(error: unknown): ApiError {
   return isApiError(error)
     ? error
@@ -114,3 +121,5 @@ export function formatLibraryDate(value: string, locale: string): string {
     return value;
   }
 }
+
+export { cloudSyncErrorMessage } from './cloudSync';

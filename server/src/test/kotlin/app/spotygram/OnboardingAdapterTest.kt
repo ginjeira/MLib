@@ -6,7 +6,15 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -33,6 +41,9 @@ class OnboardingAdapterTest {
         val users = ConcurrentHashMap<Long, Boolean>()
         val requests = CopyOnWriteArrayList<String>()
         val memberLookups = ConcurrentHashMap<Long, Long>()
+        val messages = ConcurrentHashMap<String, JSONObject>()
+        @Volatile var requestHandler: ((JSONObject) -> JSONObject?)? = null
+        @Volatile var deferDownload: ((JSONObject, FakeTdClient) -> Unit)? = null
         private val queue = ConcurrentLinkedQueue<String>()
 
         fun add(fixture: Fixture): Fixture {
@@ -75,8 +86,16 @@ class OnboardingAdapterTest {
             val obj = JSONObject(request)
             val type = obj.optString("@type")
             requests += type
+            if (type == "downloadFile") {
+                val deferred = deferDownload
+                if (deferred != null) {
+                    deferred(obj, this)
+                    return
+                }
+            }
             val response =
-                when (type) {
+                requestHandler?.invoke(obj)
+                    ?: when (type) {
                     "getMe" ->
                         JSONObject()
                             .put("@type", "user")
@@ -148,6 +167,11 @@ class OnboardingAdapterTest {
                                     .put("user_id", meId),
                             )
                     "getChatHistory" -> JSONObject().put("messages", JSONArray())
+                    "getMessage" -> {
+                        val key =
+                            "${obj.optLong("chat_id")}:${obj.optLong("message_id")}"
+                        messages[key] ?: error(400, "MESSAGE_NOT_FOUND")
+                    }
                     "setOption" -> JSONObject().put("@type", "ok")
                     else -> JSONObject().put("@type", "ok")
                 }
@@ -178,6 +202,21 @@ class OnboardingAdapterTest {
         }
 
         override fun execute(request: String): String? = null
+
+        fun respondOk(query: JSONObject) {
+            val response =
+                JSONObject()
+                    .put("@type", "ok")
+                    .put("@client_id", 1)
+            val extra = query.optString("@extra")
+            if (extra.isNotEmpty()) response.put("@extra", extra)
+            queue += response.toString()
+        }
+
+        fun emit(update: JSONObject) {
+            val response = JSONObject(update.toString()).put("@client_id", 1)
+            queue += response.toString()
+        }
     }
 
     private class MemoryPrefs : Preferences {
@@ -456,6 +495,233 @@ class OnboardingAdapterTest {
                 memberStatus = statusLeft(),
             )
         )
+    }
+
+    @Test
+    fun prepareTrackArtworkLimitsConcurrentTelegramFetchesToTwo() {
+        val entered = CountDownLatch(2)
+        val release = CountDownLatch(1)
+        val active = AtomicInteger()
+        val maxActive = AtomicInteger()
+        val started = AtomicInteger()
+        val tdlib = FakeTdClient()
+        tdlib.deferDownload = { query, client ->
+            started.incrementAndGet()
+            val current = active.incrementAndGet()
+            maxActive.updateAndGet { existing -> maxOf(existing, current) }
+            entered.countDown()
+            Thread {
+                    release.await(5, TimeUnit.SECONDS)
+                    active.decrementAndGet()
+                    client.respondOk(query)
+                }
+                .apply {
+                    isDaemon = true
+                    start()
+                }
+        }
+        val directory = Files.createTempDirectory("mlib-artwork-concurrency").toFile()
+        System.setProperty(property, directory.absolutePath)
+        val platform = FakePlatform(directory, tdlib)
+        val config = ServerConfig()
+        val runtime = RealOnboardingRuntime(1L, platform, config)
+        runBlocking {
+            try {
+                runtime.open()
+                runtime.startTelegram()
+                val profileRoot = config.profileRoot(1)
+                val image = File(profileRoot, "art/cover.png").apply {
+                    parentFile.mkdirs()
+                    writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47))
+                }
+                val tracks =
+                    (1..3).map { index ->
+                        val thumbId = 70 + index
+                        val message =
+                            JSONObject()
+                                .put("@type", "message")
+                                .put("id", index.toLong())
+                                .put("chat_id", 1L)
+                                .put("date", 0L)
+                                .put(
+                                    "content",
+                                    JSONObject()
+                                        .put("@type", "messageAudio")
+                                        .put(
+                                            "audio",
+                                            JSONObject()
+                                                .put(
+                                                    "audio",
+                                                    JSONObject()
+                                                        .put("@type", "audio")
+                                                        .put("id", 100 + index)
+                                                        .put("title", "Track $index")
+                                                        .put("performer", "Artist")
+                                                        .put("duration", 10)
+                                                        .put("size", 100)
+                                                        .put(
+                                                            "local",
+                                                            JSONObject()
+                                                                .put("@type", "localFile")
+                                                                .put("path", "")
+                                                                .put("is_downloading_completed", false),
+                                                        ),
+                                                )
+                                                .put(
+                                                    "album_cover_thumbnail",
+                                                    JSONObject().put(
+                                                        "file",
+                                                        JSONObject()
+                                                            .put("@type", "file")
+                                                            .put("id", thumbId)
+                                                            .put(
+                                                                "local",
+                                                                JSONObject()
+                                                                    .put("@type", "localFile")
+                                                                    .put("path", "")
+                                                                    .put("is_downloading_completed", false),
+                                                            ),
+                                                    ),
+                                                ),
+                                        ),
+                                )
+                        runtime.app.parseTrack(message, "Source")!!
+                    }
+                runtime.app.library.state.value = LibraryState(tracks = tracks)
+                val jobs =
+                    tracks.map { track ->
+                        async(Dispatchers.Default) { runtime.prepareTrackArtwork(track.id) }
+                    }
+                withTimeout(5_000) {
+                    while (entered.count > 0L) delay(10)
+                }
+                delay(150)
+                assertEquals(2, started.get())
+                assertEquals(2, maxActive.get())
+                release.countDown()
+                for (index in 1..3) {
+                    val thumbId = 70 + index
+                    tdlib.emit(
+                        JSONObject()
+                            .put("@type", "updateFile")
+                            .put(
+                                "file",
+                                JSONObject()
+                                    .put("@type", "file")
+                                    .put("id", thumbId)
+                                    .put("size", image.length())
+                                    .put(
+                                        "local",
+                                        JSONObject()
+                                            .put("@type", "localFile")
+                                            .put("path", image.path)
+                                            .put("downloaded_size", image.length())
+                                            .put("is_downloading_completed", true),
+                                    ),
+                            )
+                    )
+                }
+                val results = withTimeout(5_000) { jobs.map { it.await() } }
+                assertTrue(
+                    results.all { it == ArtworkFetchResult.Ready(image.absolutePath) }
+                )
+                assertTrue(maxActive.get() <= 2)
+            } finally {
+                runCatching { runtime.close() }
+                directory.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
+    fun prepareTrackArtworkCachesNoThumbnailWithoutRefetching() {
+        withRuntime({ tdlib ->
+            tdlib.messages["1:5"] =
+                JSONObject()
+                    .put("@type", "message")
+                    .put("id", 5L)
+                    .put("chat_id", 1L)
+                    .put("date", 0L)
+                    .put(
+                        "content",
+                        JSONObject()
+                            .put("@type", "messageAudio")
+                            .put(
+                                "audio",
+                                JSONObject().put(
+                                    "audio",
+                                    JSONObject()
+                                        .put("@type", "audio")
+                                        .put("id", 500)
+                                        .put("title", "No Cover")
+                                        .put("performer", "Artist")
+                                        .put("duration", 10)
+                                        .put("size", 100)
+                                        .put(
+                                            "local",
+                                            JSONObject()
+                                                .put("@type", "localFile")
+                                                .put("path", "")
+                                                .put("is_downloading_completed", false),
+                                        ),
+                                ),
+                            ),
+                    )
+        }) { runtime, tdlib ->
+            runtime.app.library.state.value =
+                LibraryState(
+                    tracks =
+                        listOf(
+                            Track(
+                                id = "1:5",
+                                chatId = 1L,
+                                messageId = 5L,
+                                fileId = 500,
+                                title = "No Cover",
+                                artist = "Artist",
+                                duration = 10,
+                                size = 100,
+                                source = "Source",
+                                date = 0L,
+                            )
+                        )
+                )
+            assertEquals(ArtworkFetchResult.NoThumbnail, runtime.prepareTrackArtwork("1:5"))
+            assertEquals(ArtworkFetchResult.NoThumbnail, runtime.prepareTrackArtwork("1:5"))
+            assertEquals(1, tdlib.requests.count { it == "getMessage" })
+            assertEquals(
+                ArtworkFetchResult.Unavailable,
+                runtime.prepareTrackArtwork("missing"),
+            )
+        }
+    }
+
+    @Test
+    fun prepareTrackArtworkDefaultsUnavailableForNonTelegramTracks() {
+        withRuntime({}) { runtime, _ ->
+            runtime.app.library.state.value =
+                LibraryState(
+                    tracks =
+                        listOf(
+                            Track(
+                                id = "imported",
+                                chatId = 0L,
+                                messageId = 0L,
+                                fileId = 0,
+                                title = "Local",
+                                artist = "Artist",
+                                duration = 10,
+                                size = 10,
+                                source = "Device",
+                                date = 0L,
+                            )
+                        )
+                )
+            assertEquals(
+                ArtworkFetchResult.Unavailable,
+                runtime.prepareTrackArtwork("imported"),
+            )
+        }
     }
 
     @Test

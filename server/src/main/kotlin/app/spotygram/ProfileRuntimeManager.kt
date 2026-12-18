@@ -2,6 +2,7 @@ package app.spotygram
 
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -13,9 +14,11 @@ import kotlinx.coroutines.sync.withLock
  * session per server process: switching closes the previous runtime/telegram cleanly before
  * opening the next profile's directories. Profile directories persist across switches.
  *
- * A per-profile mutex serializes actions within one profile; the global runtime mutex
- * serializes activation/switching and active operations across profiles. Runtime creation
- * is strictly lazy: status GET and gated incomplete product requests never call this class.
+ * A per-profile mutex serializes actions within one profile; [globalMutex] guards the active
+ * runtime/lease counters only for short state transitions, while [withRuntimeLease] pins the
+ * active runtime for the duration of a block without holding it. Profile switches and close
+ * wait for active leases to drain outside [globalMutex]. Runtime creation is strictly lazy:
+ * status GET and gated incomplete product requests never call this class.
  */
 class ProfileRuntimeManager(
     private val config: ServerConfig,
@@ -23,16 +26,22 @@ class ProfileRuntimeManager(
         { profileId, platform -> RealOnboardingRuntime(profileId, platform, config) },
     override val cloudSyncRestoreSupported: Boolean = true,
 ) : OnboardingRuntimeProvider {
-    private data class ActiveRuntime(
+    private class ActiveRuntime(
         val profileId: Long,
         val runtime: OnboardingRuntime,
         val platform: ServerPlatform,
-    )
+    ) {
+        var retiring: Boolean = false
+    }
+
+    private class LeaseHandle(val runtime: ActiveRuntime, val openedNow: Boolean)
 
     private val globalMutex = Mutex()
+    private val transitionMutex = Mutex()
     private val profileMutexes = ConcurrentHashMap<Long, Mutex>()
-    private val activeLock = Any()
     @Volatile private var active: ActiveRuntime? = null
+    private var activeLeases = 0
+    private var leaseDrained: CompletableDeferred<Unit>? = null
     private val cacheLock = Any()
     private val caches = ConcurrentHashMap<Long, MediaCache>()
     @Volatile private var runtimeOpenedListener: ((Long) -> Unit)? = null
@@ -42,11 +51,10 @@ class ProfileRuntimeManager(
         runtimeOpenedListener = listener
     }
 
-    override fun peekRuntime(profileId: Long): OnboardingRuntime? =
-        synchronized(activeLock) {
-            val current = active
-            if (current != null && current.profileId == profileId) current.runtime else null
-        }
+    override fun peekRuntime(profileId: Long): OnboardingRuntime? {
+        val current = active
+        return if (current != null && current.profileId == profileId) current.runtime else null
+    }
 
     /** Test seam: number of live runtime media caches, keyed per profile. */
     internal fun cachedProfileIds(): Set<Long> = caches.keys.toSet()
@@ -57,16 +65,25 @@ class ProfileRuntimeManager(
     ): T {
         check(!closed) { "Profile runtime manager is closed" }
         val profileMutex = profileMutexes.computeIfAbsent(profileId) { Mutex() }
+        return profileMutex.withLock { withRuntimeLease(profileId, block) }
+    }
+
+    /**
+     * Pins the active runtime for [profileId] without holding the global state mutex while
+     * [block] runs. Concurrent leases for the same profile are allowed; a profile switch or
+     * [close] waits outside [globalMutex] until the active lease count drains to zero.
+     */
+    override suspend fun <T> withRuntimeLease(
+        profileId: Long,
+        block: suspend (OnboardingRuntime) -> T,
+    ): T {
+        check(!closed) { "Profile runtime manager is closed" }
         var openedNow = false
+        val handle = acquireLease(profileId).also { openedNow = it.openedNow }
         try {
-            return profileMutex.withLock {
-                globalMutex.withLock {
-                    val current = ensureActiveLocked(profileId)
-                    openedNow = current.first
-                    block(current.second.runtime)
-                }
-            }
+            return block(handle.runtime.runtime)
         } finally {
+            releaseLease()
             if (openedNow) {
                 runtimeOpenedListener?.let { listener ->
                     runCatching { listener(profileId) }
@@ -75,48 +92,134 @@ class ProfileRuntimeManager(
         }
     }
 
-    private suspend fun ensureActiveLocked(profileId: Long): Pair<Boolean, ActiveRuntime> {
-        val current = active
-        if (current != null && current.profileId == profileId) {
-            return false to current
+    private suspend fun acquireLease(profileId: Long): LeaseHandle {
+        check(!closed) { "Profile runtime manager is closed" }
+        var fast: ActiveRuntime? = null
+        globalMutex.withLock {
+            check(!closed) { "Profile runtime manager is closed" }
+            val current = active
+            if (current != null && current.profileId == profileId && !current.retiring) {
+                activeLeases++
+                fast = current
+            }
         }
-        if (current != null) {
-            closeActive(current)
-        }
-        ServerDataMigrator.migrate(config)
-        val platform = ServerPlatform.forProfile(config, profileId)
-        val runtime = runtimeFactory(profileId, platform)
-        try {
-            runtime.open()
-        } catch (error: Throwable) {
-            runCatching { runtime.close() }
-            runCatching { (platform.tdlib as? ServerTdClient)?.close() }
-            throw error
-        }
-        val created = ActiveRuntime(profileId, runtime, platform)
-        synchronized(activeLock) { active = created }
-        if (runtime is RealOnboardingRuntime) {
-            val cache =
-                synchronized(cacheLock) {
-                    caches.remove(profileId)?.close()
-                    MediaCache(
-                        config,
-                        ProfileMediaSource(runtime.app, config.profileRoot(profileId)),
-                    ).also { it.start() }
-                        .also { caches[profileId] = it }
+        fast?.let { return LeaseHandle(it, openedNow = false) }
+
+        return transitionMutex.withLock {
+            check(!closed) { "Profile runtime manager is closed" }
+            var chosen: ActiveRuntime? = null
+            globalMutex.withLock {
+                check(!closed) { "Profile runtime manager is closed" }
+                val current = active
+                if (current != null && current.profileId == profileId && !current.retiring) {
+                    activeLeases++
+                    chosen = current
                 }
-            @Suppress("UNUSED_VARIABLE") val initialized = cache
+            }
+            chosen?.let { return@withLock LeaseHandle(it, openedNow = false) }
+
+            var old: ActiveRuntime? = null
+            var waiter: CompletableDeferred<Unit>? = null
+            globalMutex.withLock {
+                val current = active
+                if (current != null) {
+                    current.retiring = true
+                    old = current
+                    if (activeLeases > 0) {
+                        waiter =
+                            leaseDrained
+                                ?: CompletableDeferred<Unit>().also { leaseDrained = it }
+                    } else {
+                        active = null
+                        leaseDrained = null
+                    }
+                }
+            }
+            waiter?.let { drain ->
+                drain.await()
+                globalMutex.withLock {
+                    if (active === old && activeLeases == 0) {
+                        active = null
+                        leaseDrained = null
+                    }
+                }
+            }
+            old?.let { closeRuntime(it) }
+
+            check(!closed) { "Profile runtime manager is closed" }
+            ServerDataMigrator.migrate(config)
+            val platform = ServerPlatform.forProfile(config, profileId)
+            val runtime = runtimeFactory(profileId, platform)
+            try {
+                runtime.open()
+            } catch (error: Throwable) {
+                runCatching { runtime.close() }
+                runCatching { (platform.tdlib as? ServerTdClient)?.close() }
+                throw error
+            }
+
+            val created = ActiveRuntime(profileId, runtime, platform)
+            var installed = false
+            globalMutex.withLock {
+                if (!closed) {
+                    active = created
+                    activeLeases = 1
+                    leaseDrained = null
+                    installed = true
+                }
+            }
+            if (!installed) {
+                closeRuntime(created)
+                throw IllegalStateException("Profile runtime manager is closed")
+            }
+            try {
+                setupMediaCache(created)
+            } catch (error: Throwable) {
+                globalMutex.withLock {
+                    if (active === created) {
+                        active = null
+                        activeLeases = 0
+                        leaseDrained = null
+                    }
+                }
+                closeRuntime(created)
+                throw error
+            }
+            LeaseHandle(created, openedNow = true)
         }
-        return true to created
     }
 
-    private suspend fun closeActive(target: ActiveRuntime) {
-        synchronized(activeLock) {
-            if (active === target) active = null
+    private suspend fun releaseLease() {
+        var drained: CompletableDeferred<Unit>? = null
+        globalMutex.withLock {
+            if (activeLeases > 0) activeLeases--
+            if (activeLeases == 0) {
+                drained = leaseDrained
+                leaseDrained = null
+            }
         }
+        drained?.complete(Unit)
+    }
+
+    private fun setupMediaCache(created: ActiveRuntime) {
+        val runtime = created.runtime as? RealOnboardingRuntime ?: return
+        synchronized(cacheLock) {
+            caches.remove(created.profileId)?.close()
+            val cache =
+                MediaCache(
+                    config,
+                    ProfileMediaSource(runtime.app, config.profileRoot(created.profileId)),
+                ).also { it.start() }
+            caches[created.profileId] = cache
+        }
+    }
+
+    private suspend fun closeRuntime(target: ActiveRuntime) {
         runCatching { target.runtime.close() }
         runCatching { (target.platform.tdlib as? ServerTdClient)?.close() }
-        synchronized(cacheLock) { caches[target.profileId]?.close() }
+        synchronized(cacheLock) {
+            caches.remove(target.profileId)?.let { runCatching { it.close() } }
+        }
     }
 
     private fun mediaCacheFor(profileId: Long, runtime: RealOnboardingRuntime): MediaCache {
@@ -159,9 +262,34 @@ class ProfileRuntimeManager(
     suspend fun close() {
         if (closed) return
         closed = true
-        globalMutex.withLock {
-            active?.let { runCatching { closeActive(it) } }
-            synchronized(activeLock) { active = null }
+        transitionMutex.withLock {
+            var old: ActiveRuntime? = null
+            var waiter: CompletableDeferred<Unit>? = null
+            globalMutex.withLock {
+                val current = active
+                if (current != null) {
+                    current.retiring = true
+                    old = current
+                    if (activeLeases > 0) {
+                        waiter =
+                            leaseDrained
+                                ?: CompletableDeferred<Unit>().also { leaseDrained = it }
+                    } else {
+                        active = null
+                        leaseDrained = null
+                    }
+                }
+            }
+            waiter?.let { drain ->
+                drain.await()
+                globalMutex.withLock {
+                    if (active === old && activeLeases == 0) {
+                        active = null
+                        leaseDrained = null
+                    }
+                }
+            }
+            old?.let { closeRuntime(it) }
             synchronized(cacheLock) {
                 caches.values.forEach { runCatching { it.close() } }
                 caches.clear()

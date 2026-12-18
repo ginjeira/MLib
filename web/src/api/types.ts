@@ -249,11 +249,65 @@ export interface OnboardingSource {
   selected: boolean;
 }
 
+export type CloudSyncPhase =
+  | 'offline'
+  | 'key_required'
+  | 'syncing'
+  | 'ready'
+  | 'error'
+  | 'disabled';
+
 export interface CloudSyncState {
   available: boolean;
-  state: 'none' | 'available' | 'restored' | 'error';
+  state: 'none' | 'available' | 'restored' | 'enabled' | 'error';
   message?: string | null;
+  enabled?: boolean;
+  keyConfigured?: boolean;
+  phase?: CloudSyncPhase;
+  lastSync?: number | null;
+  pending?: number;
+  error?: string | null;
+  restoreOnly?: boolean;
 }
+
+export interface CloudSyncStatus {
+  available: boolean;
+  enabled: boolean;
+  keyConfigured: boolean;
+  phase: CloudSyncPhase;
+  lastSync: number | null;
+  pending: number;
+  error: string | null;
+  restoreOnly: boolean;
+  active: boolean;
+}
+
+export interface CloudSyncStatusResponse {
+  status: CloudSyncStatus;
+}
+
+export type CloudSyncRecoveryCodeRequest = Record<string, never>;
+
+export interface CloudSyncRecoveryCodeResponse {
+  recoveryCode: string;
+  status: CloudSyncStatus;
+}
+
+export interface CloudSyncImportRequest {
+  recoveryCode: string;
+}
+
+export type CloudSyncEnableRequest = Record<string, never>;
+
+export type CloudSyncRetryRequest = Record<string, never>;
+
+export type OnboardingCloudSyncEnableRequest = Record<string, never>;
+
+export type CloudSyncCreateRecoveryCodeRequest = CloudSyncRecoveryCodeRequest;
+export type CloudSyncCreateRecoveryCodeResponse = CloudSyncRecoveryCodeResponse;
+export type CloudSyncImportResponse = CloudSyncStatusResponse;
+export type CloudSyncEnableResponse = CloudSyncStatusResponse;
+export type CloudSyncRetryResponse = CloudSyncStatusResponse;
 
 export type IndexingStatus = 'idle' | 'running' | 'done' | 'error';
 

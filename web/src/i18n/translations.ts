@@ -210,6 +210,88 @@ export const ptPT = {
   'settings.playback.unmute': 'Ativar som',
   'settings.playback.mutedStatus': 'Sem som',
   'settings.playback.volumeValue': '{percent}%',
+  'cloudSync.title': 'Sincronização na nuvem',
+  'cloudSync.description': 'Faça cópias de segurança e restaure a biblioteca entre dispositivos.',
+  'cloudSync.regionLabel': 'Controlo da sincronização na nuvem',
+  'cloudSync.loading': 'A consultar o estado da sincronização…',
+  'cloudSync.loadError': 'Não foi possível consultar o estado da sincronização.',
+  'cloudSync.statusLabel': 'Estado',
+  'cloudSync.phase.offline': 'Offline',
+  'cloudSync.phase.key_required': 'Código necessário',
+  'cloudSync.phase.syncing': 'A sincronizar…',
+  'cloudSync.phase.ready': 'Sincronizado',
+  'cloudSync.phase.error': 'Erro',
+  'cloudSync.phase.disabled': 'Desativado',
+  'cloudSync.lastSyncLabel': 'Última sincronização',
+  'cloudSync.lastSyncNever': 'Ainda sem sincronização',
+  'cloudSync.pendingLabel': 'Alterações pendentes',
+  'cloudSync.pendingValue': '{count}',
+  'cloudSync.keyLabel': 'Chave de sincronização',
+  'cloudSync.keyConfiguredYes': 'Configurada',
+  'cloudSync.keyConfiguredNo': 'Não configurada',
+  'cloudSync.unavailableNotice': 'A sincronização na nuvem está indisponível neste servidor.',
+  'cloudSync.restoreOnlyNotice':
+    'Os dados restaurados estão apenas de leitura. Ativa a sincronização para sincronizar alterações nos dois sentidos.',
+  'cloudSync.enableRestoreOnlyBody':
+    'Ativa a sincronização para enviar e receber alterações neste perfil.',
+  'cloudSync.disabledNotice':
+    'A sincronização na nuvem está desativada neste perfil. Ativa-a para sincronizar alterações nos dois sentidos.',
+  'cloudSync.enableAction': 'Ativar sincronização',
+  'cloudSync.enabling': 'A ativar sincronização…',
+  'cloudSync.enabledSuccess': 'Sincronização ativada.',
+  'cloudSync.errorTitle': 'Erro de sincronização',
+  'cloudSync.retry': 'Tentar novamente',
+  'cloudSync.retrying': 'A tentar novamente…',
+  'cloudSync.setupTitle': 'Configurar sincronização',
+  'cloudSync.setupBody':
+    'Cria um novo código de recuperação neste dispositivo ou importa o código gerado na aplicação Android.',
+  'cloudSync.createAction': 'Criar código de recuperação',
+  'cloudSync.creating': 'A criar código…',
+  'cloudSync.createConfirmTitle': 'Criar código de recuperação',
+  'cloudSync.createConfirmBody': 'Vais gerar um novo código de recuperação para este perfil.',
+  'cloudSync.createWarning':
+    'O código será mostrado apenas uma vez. Guarda-o num local seguro e offline antes de fechar.',
+  'cloudSync.createConfirmAction': 'Criar código',
+  'cloudSync.cancel': 'Cancelar',
+  'cloudSync.close': 'Fechar',
+  'cloudSync.codeTitle': 'Código de recuperação criado',
+  'cloudSync.codeBody': 'Usa este código para restaurar a sincronização noutro dispositivo.',
+  'cloudSync.codeWarning':
+    'Mostrado apenas uma vez. Guarda o código offline agora. Depois de fechares, não voltará a ser mostrado.',
+  'cloudSync.codeLabel': 'Código de recuperação',
+  'cloudSync.copyCode': 'Copiar código',
+  'cloudSync.codeClose': 'Guardar/Fechei',
+  'cloudSync.importLabel': 'Importar código de recuperação do Android',
+  'cloudSync.importHint':
+    'Cola o código de recuperação gerado na aplicação Android. O código não é guardado no navegador.',
+  'cloudSync.importAction': 'Importar código',
+  'cloudSync.importing': 'A importar código…',
+  'cloudSync.importRequired': 'Introduz o código de recuperação.',
+  'cloudSync.importSuccess': 'Código de recuperação importado. A sincronização foi iniciada.',
+  'cloudSync.error.invalidRecoveryCode':
+    'Código de recuperação inválido. Verifica o código e tenta novamente.',
+  'cloudSync.error.payloadTooLarge':
+    'A biblioteca é demasiado grande para sincronizar.',
+  'cloudSync.error.recoveryKeyExists':
+    'Já existe uma chave de sincronização neste perfil. O estado foi atualizado.',
+  'cloudSync.error.recoveryKeyConflict':
+    'Conflito de chave: já existe uma chave de sincronização diferente neste perfil.',
+  'cloudSync.error.syncKeyRequired':
+    'É necessário configurar a chave (código de recuperação) antes de ativar a sincronização.',
+  'cloudSync.error.telegramRequired':
+    'Liga a conta Telegram antes de ativar a sincronização.',
+  'cloudSync.error.syncDisabled': 'A sincronização na nuvem está desativada.',
+  'cloudSync.error.cloudSyncUnavailable':
+    'A sincronização na nuvem está indisponível neste servidor.',
+  'cloudSync.error.rateLimited': 'Demasiados pedidos. Tenta novamente mais tarde.',
+  'cloudSync.error.rateLimitedRetry':
+    'Demasiados pedidos. Tenta novamente dentro de {seconds} segundos.',
+  'cloudSync.error.floodWait': 'O Telegram limitou os pedidos. Tenta novamente mais tarde.',
+  'cloudSync.error.floodWaitRetry':
+    'O Telegram limitou os pedidos. Tenta novamente dentro de {seconds} segundos.',
+  'cloudSync.error.network': 'Não foi possível contactar o servidor. Tenta novamente.',
+  'cloudSync.error.generic': 'Não foi possível concluir a operação de sincronização.',
+
 
   'notFound.eyebrow': 'Erro 404',
   'notFound.title': 'Página não encontrada',
@@ -450,6 +532,7 @@ export const ptPT = {
   'onboarding.cloudsync.state.none': 'Sem cópia',
   'onboarding.cloudsync.state.available': 'Disponível',
   'onboarding.cloudsync.state.restored': 'Restaurada',
+  'onboarding.cloudsync.state.enabled': 'Ativa',
   'onboarding.cloudsync.state.error': 'Erro',
   'onboarding.cloudsync.restore': 'Restaurar cópia',
   'onboarding.cloudsync.restoring': 'A restaurar cópia…',
@@ -459,8 +542,15 @@ export const ptPT = {
   'onboarding.cloudsync.recoveryHint': 'O código só é enviado ao servidor e nunca fica guardado no navegador.',
   'onboarding.cloudsync.recoveryRequired': 'Introduz o código de recuperação.',
   'onboarding.cloudsync.restoredNotice': 'Sincronização na nuvem restaurada.',
+  'onboarding.cloudsync.enabledNotice': 'Sincronização na nuvem ativa.',
   'onboarding.cloudsync.skippedNotice': 'Sincronização na nuvem ignorada.',
   'onboarding.cloudsync.errorMessage': 'Não foi possível concluir a sincronização na nuvem.',
+  'onboarding.cloudsync.restoreOnlyNotice':
+    'O restauro foi apenas de leitura. Ativa a sincronização para enviar alterações nos dois sentidos.',
+  'onboarding.cloudsync.disabledNotice':
+    'A sincronização está desativada. Ativa-a para enviar alterações nos dois sentidos.',
+  'onboarding.cloudsync.enableOutbound': 'Ativar sincronização',
+  'onboarding.cloudsync.enablingOutbound': 'A ativar sincronização…',
 
   'onboarding.sources.description': 'Escolhe pelo menos uma fonte de música para o perfil.',
   'onboarding.sources.searchLabel': 'Procurar fontes',
@@ -1013,6 +1103,85 @@ export const en: Record<TranslationKey, string> = {
   'settings.playback.unmute': 'Unmute',
   'settings.playback.mutedStatus': 'Muted',
   'settings.playback.volumeValue': '{percent}%',
+  'cloudSync.title': 'Cloud sync',
+  'cloudSync.description': 'Back up and restore your library across devices.',
+  'cloudSync.regionLabel': 'Cloud sync controls',
+  'cloudSync.loading': 'Checking sync status…',
+  'cloudSync.loadError': 'Could not load sync status.',
+  'cloudSync.statusLabel': 'Status',
+  'cloudSync.phase.offline': 'Offline',
+  'cloudSync.phase.key_required': 'Recovery code required',
+  'cloudSync.phase.syncing': 'Syncing…',
+  'cloudSync.phase.ready': 'Synced',
+  'cloudSync.phase.error': 'Error',
+  'cloudSync.phase.disabled': 'Disabled',
+  'cloudSync.lastSyncLabel': 'Last sync',
+  'cloudSync.lastSyncNever': 'Not synced yet',
+  'cloudSync.pendingLabel': 'Pending changes',
+  'cloudSync.pendingValue': '{count}',
+  'cloudSync.keyLabel': 'Sync key',
+  'cloudSync.keyConfiguredYes': 'Configured',
+  'cloudSync.keyConfiguredNo': 'Not configured',
+  'cloudSync.unavailableNotice': 'Cloud sync is unavailable on this server.',
+  'cloudSync.restoreOnlyNotice':
+    'Restored data is read-only. Enable sync to synchronize changes both ways.',
+  'cloudSync.enableRestoreOnlyBody':
+    'Enable sync to send and receive changes for this profile.',
+  'cloudSync.disabledNotice':
+    'Cloud sync is disabled for this profile. Enable it to synchronize changes both ways.',
+  'cloudSync.enableAction': 'Enable sync',
+  'cloudSync.enabling': 'Enabling sync…',
+  'cloudSync.enabledSuccess': 'Sync enabled.',
+  'cloudSync.errorTitle': 'Sync error',
+  'cloudSync.retry': 'Try again',
+  'cloudSync.retrying': 'Retrying…',
+  'cloudSync.setupTitle': 'Set up sync',
+  'cloudSync.setupBody':
+    'Create a new recovery code on this device or import the code generated in the Android app.',
+  'cloudSync.createAction': 'Create recovery code',
+  'cloudSync.creating': 'Creating code…',
+  'cloudSync.createConfirmTitle': 'Create recovery code',
+  'cloudSync.createConfirmBody': 'You are about to generate a new recovery code for this profile.',
+  'cloudSync.createWarning':
+    'The code is shown only once. Store it safely offline before closing.',
+  'cloudSync.createConfirmAction': 'Create code',
+  'cloudSync.cancel': 'Cancel',
+  'cloudSync.close': 'Close',
+  'cloudSync.codeTitle': 'Recovery code created',
+  'cloudSync.codeBody': 'Use this code to restore sync on another device.',
+  'cloudSync.codeWarning':
+    'Shown only once. Store the code offline now. After you close this, it will not be shown again.',
+  'cloudSync.codeLabel': 'Recovery code',
+  'cloudSync.copyCode': 'Copy code',
+  'cloudSync.codeClose': 'Saved/Close',
+  'cloudSync.importLabel': 'Import Android recovery code',
+  'cloudSync.importHint':
+    'Paste the recovery code generated in the Android app. The code is not stored in the browser.',
+  'cloudSync.importAction': 'Import code',
+  'cloudSync.importing': 'Importing code…',
+  'cloudSync.importRequired': 'Enter the recovery code.',
+  'cloudSync.importSuccess': 'Recovery code imported. Sync has started.',
+  'cloudSync.error.invalidRecoveryCode':
+    'Invalid recovery code. Check the code and try again.',
+  'cloudSync.error.payloadTooLarge':
+    'The library is too large to sync.',
+  'cloudSync.error.recoveryKeyExists':
+    'A sync key already exists for this profile. The status has been refreshed.',
+  'cloudSync.error.recoveryKeyConflict':
+    'Sync key conflict: a different sync key already exists for this profile.',
+  'cloudSync.error.syncKeyRequired':
+    'A sync key (recovery code) is required before enabling sync.',
+  'cloudSync.error.telegramRequired': 'Link your Telegram account before enabling sync.',
+  'cloudSync.error.syncDisabled': 'Cloud sync is disabled.',
+  'cloudSync.error.cloudSyncUnavailable': 'Cloud sync is unavailable on this server.',
+  'cloudSync.error.rateLimited': 'Too many requests. Try again later.',
+  'cloudSync.error.rateLimitedRetry': 'Too many requests. Try again in {seconds} seconds.',
+  'cloudSync.error.floodWait': 'Telegram rate-limited requests. Try again later.',
+  'cloudSync.error.floodWaitRetry':
+    'Telegram rate-limited requests. Try again in {seconds} seconds.',
+  'cloudSync.error.network': 'Could not reach the server. Try again.',
+  'cloudSync.error.generic': 'Could not complete the sync operation.',
+
 
   'notFound.eyebrow': 'Error 404',
   'notFound.title': 'Page not found',
@@ -1252,6 +1421,7 @@ export const en: Record<TranslationKey, string> = {
   'onboarding.cloudsync.state.none': 'None',
   'onboarding.cloudsync.state.available': 'Available',
   'onboarding.cloudsync.state.restored': 'Restored',
+  'onboarding.cloudsync.state.enabled': 'Enabled',
   'onboarding.cloudsync.state.error': 'Error',
   'onboarding.cloudsync.restore': 'Restore backup',
   'onboarding.cloudsync.restoring': 'Restoring backup…',
@@ -1261,8 +1431,15 @@ export const en: Record<TranslationKey, string> = {
   'onboarding.cloudsync.recoveryHint': 'The code is only sent to the server and is never stored in the browser.',
   'onboarding.cloudsync.recoveryRequired': 'Enter the recovery code.',
   'onboarding.cloudsync.restoredNotice': 'Cloud sync restored.',
+  'onboarding.cloudsync.enabledNotice': 'Cloud sync enabled.',
   'onboarding.cloudsync.skippedNotice': 'Cloud sync skipped.',
   'onboarding.cloudsync.errorMessage': 'Could not complete cloud sync.',
+  'onboarding.cloudsync.restoreOnlyNotice':
+    'The restore was read-only. Enable sync to send changes both ways.',
+  'onboarding.cloudsync.disabledNotice':
+    'Sync is disabled. Enable it to send changes both ways.',
+  'onboarding.cloudsync.enableOutbound': 'Enable sync',
+  'onboarding.cloudsync.enablingOutbound': 'Enabling sync…',
 
   'onboarding.sources.description': 'Choose at least one music source for the profile.',
   'onboarding.sources.searchLabel': 'Search sources',

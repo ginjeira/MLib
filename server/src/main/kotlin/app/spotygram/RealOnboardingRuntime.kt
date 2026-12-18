@@ -1,5 +1,6 @@
 package app.spotygram
 
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -20,6 +21,9 @@ class RealOnboardingRuntime(
     override val profileId: Long,
     val platform: Platform,
     private val config: ServerConfig,
+    private val artworkTimeoutMs: Long = 8_000L,
+    private val artworkNegativeTtlMs: Long = 5 * 60_000L,
+    private val artworkClock: () -> Long = { System.currentTimeMillis() },
 ) : OnboardingRuntime {
     private var instance: SpotygramApp? = null
     private var opened = false
@@ -28,6 +32,10 @@ class RealOnboardingRuntime(
     @Volatile private var lastTelegramError: String? = null
     @Volatile private var resolvedBotChatId: Long? = null
     @Volatile private var cachedUserId: Long? = null
+    private val artworkSlots = Semaphore(2)
+    private val noThumbnailArtwork = ConcurrentHashMap<String, Long>()
+
+    override val supportsTelegramArtwork: Boolean = true
 
     val app: SpotygramApp
         get() = instance ?: error("Profile runtime is not open")
@@ -49,9 +57,60 @@ class RealOnboardingRuntime(
         cachedUserId = null
         val created = instance
         instance = null
+        noThumbnailArtwork.clear()
         if (created != null) runCatching { created.close() }
         runCatching { (platform.tdlib as? ServerTdClient)?.close() }
         telegramStarted = false
+    }
+
+    override suspend fun prepareTrackArtwork(trackId: String): ArtworkFetchResult {
+        if (closed || !opened) return ArtworkFetchResult.Unavailable
+        val now = artworkClock()
+        noThumbnailArtwork[trackId]?.let { expiresAt ->
+            if (expiresAt > now) return ArtworkFetchResult.NoThumbnail
+            noThumbnailArtwork.remove(trackId, expiresAt)
+        }
+        val application = instance ?: return ArtworkFetchResult.Unavailable
+        val track = application.library.state.value.byId[trackId]
+            ?: return ArtworkFetchResult.Unavailable
+        if (
+            track.imported ||
+                !track.available ||
+                (track.chatId == 0L && track.profileUserId == 0L)
+        ) {
+            return ArtworkFetchResult.Unavailable
+        }
+        if (application.telegram.auth.value.type != "authorizationStateReady") {
+            return ArtworkFetchResult.Unavailable
+        }
+        val timeout = artworkTimeoutMs.coerceAtLeast(1L)
+        val result =
+            try {
+                withTimeoutOrNull(timeout) {
+                        artworkSlots.withPermit { application.ensureArtwork(track, timeout) }
+                    } ?: ArtworkResult.Unavailable
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                ArtworkResult.Unavailable
+            }
+        return when (result) {
+            is ArtworkResult.Ready -> {
+                runCatching { application.library.reload() }
+                val confined =
+                    MediaPaths.confinedToRoot(config.profileRoot(profileId), result.path)
+                if (confined != null && confined.isFile) {
+                    ArtworkFetchResult.Ready(confined.path)
+                } else {
+                    ArtworkFetchResult.Unavailable
+                }
+            }
+            ArtworkResult.NoThumbnail -> {
+                noThumbnailArtwork[trackId] = artworkClock() + artworkNegativeTtlMs
+                ArtworkFetchResult.NoThumbnail
+            }
+            ArtworkResult.Unavailable -> ArtworkFetchResult.Unavailable
+        }
     }
 
     override fun telegramAuthState(): AuthState? {
@@ -571,6 +630,118 @@ class RealOnboardingRuntime(
 
     override fun cloudSyncAvailable(): Boolean = true
 
+    override suspend fun cloudSyncStatus(): CloudSyncStatus? {
+        if (!opened || closed) return null
+        val cloud = app.cloudSync
+        val state = cloud.state.value
+        val key = cloud.keyConfigured
+        val enabled = cloud.enabled && key && !cloud.restoreOnly
+        val phase =
+            when {
+                !key -> "key_required"
+                cloud.restoreOnly || !enabled -> "disabled"
+                state.phase in
+                    setOf("offline", "syncing", "ready", "error") -> state.phase
+                else -> "offline"
+            }
+        val pending = cloud.pendingCount()
+        val error = if (phase == "error") safeCloudSyncError(state.error) else null
+        return CloudSyncStatus(
+            enabled = enabled,
+            keyConfigured = key,
+            phase = phase,
+            lastSync = state.lastSync.takeIf { it > 0 },
+            pending = pending,
+            error = error,
+            restoreOnly = cloud.restoreOnly,
+        )
+    }
+
+    override suspend fun createCloudSyncRecoveryCode(): CloudSyncResult =
+        try {
+            val code = app.cloudSync.createRecoveryCodeStrict()
+            app.cloudSync.setEnabled(true)
+            val ready = app.telegram.auth.value.type == "authorizationStateReady"
+            app.cloudSync.resetBackoff()
+            app.cloudSync.connection(ready)
+            app.cloudSync.signal()
+            CloudSyncResult.Ok(recoveryCode = code)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: SyncKeyConflictException) {
+            CloudSyncResult.KeyExists
+        } catch (_: Throwable) {
+            CloudSyncResult.Failed()
+        }
+
+    override suspend fun importCloudSyncRecoveryCode(recoveryCode: String): CloudSyncResult =
+        try {
+            app.cloudSync.importRecoveryCode(recoveryCode)
+            app.cloudSync.setEnabled(true)
+            val ready = app.telegram.auth.value.type == "authorizationStateReady"
+            app.cloudSync.resetBackoff()
+            app.cloudSync.connection(ready)
+            app.cloudSync.signal()
+            CloudSyncResult.Ok()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: SyncKeyConflictException) {
+            CloudSyncResult.KeyConflict
+        } catch (_: SyncInvalidRecoveryCodeException) {
+            CloudSyncResult.InvalidCode
+        } catch (_: IllegalArgumentException) {
+            CloudSyncResult.InvalidCode
+        } catch (_: Throwable) {
+            CloudSyncResult.Failed()
+        }
+
+    override suspend fun enableCloudSync(): CloudSyncResult =
+        try {
+            if (!app.cloudSync.keyConfigured) return CloudSyncResult.KeyRequired
+            val ready = ensureTelegramReady()
+            ready.floodWaitSeconds?.let { return CloudSyncResult.FloodWait(it) }
+            if (ready.busy) return CloudSyncResult.TelegramRequired
+            val auth = ready.auth ?: telegramAuthState()
+            if (auth?.type != "authorizationStateReady") {
+                return CloudSyncResult.TelegramRequired
+            }
+            app.cloudSync.setEnabled(true)
+            app.cloudSync.resetBackoff()
+            app.cloudSync.connection(true)
+            app.cloudSync.signal()
+            CloudSyncResult.Ok()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            CloudSyncResult.Failed()
+        }
+
+    override suspend fun retryCloudSync(): CloudSyncResult =
+        try {
+            if (!app.cloudSync.keyConfigured) return CloudSyncResult.KeyRequired
+            if (!app.cloudSync.enabled) return CloudSyncResult.Disabled
+            app.cloudSync.refreshFloodDeadline()
+            val remaining = app.cloudSync.retryAfterSeconds()
+            if (remaining > 0) return CloudSyncResult.FloodWait(remaining)
+            val ready = app.telegram.auth.value.type == "authorizationStateReady"
+            app.cloudSync.connection(ready)
+            if (!app.cloudSync.retry()) {
+                val wait = app.cloudSync.retryAfterSeconds()
+                return if (wait > 0) CloudSyncResult.FloodWait(wait) else CloudSyncResult.Failed()
+            }
+            CloudSyncResult.Ok()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            CloudSyncResult.Failed()
+        }
+
+    override suspend fun disableCloudSync(): CloudSyncResult {
+        app.cloudSync.setEnabled(false)
+        app.cloudSync.setRestoreOnly(false)
+        return CloudSyncResult.Ok()
+    }
+
     override suspend fun restoreCloudSync(recoveryCode: String): CloudSyncRestoreResult =
         try {
             app.cloudSync.restoreOnly(recoveryCode)
@@ -579,6 +750,10 @@ class RealOnboardingRuntime(
             throw error
         } catch (error: CloudSyncUnavailableException) {
             CloudSyncRestoreResult.Unavailable(error.message)
+        } catch (_: SyncKeyConflictException) {
+            CloudSyncRestoreResult.Failed("Recovery key conflict.")
+        } catch (_: SyncInvalidRecoveryCodeException) {
+            CloudSyncRestoreResult.InvalidCode
         } catch (_: IllegalArgumentException) {
             CloudSyncRestoreResult.InvalidCode
         } catch (error: TelegramException) {
@@ -590,6 +765,20 @@ class RealOnboardingRuntime(
         } catch (_: Throwable) {
             CloudSyncRestoreResult.Failed("CloudSync restore failed.")
         }
+
+    private fun safeCloudSyncError(raw: String): String {
+        val text = raw.lowercase()
+        return when {
+            "too large" in text || "payload" in text -> "Sync payload is too large."
+            "flood" in text || "retry after" in text || "rate limit" in text ->
+                "Telegram rate limit reached."
+            "mismatch" in text || "does not match" in text ->
+                "Recovery key does not match existing sync data."
+            "not configured" in text || "key_required" in text ->
+                "Recovery key is not configured."
+            else -> "Cloud sync failed."
+        }
+    }
 
     companion object {
         private val CHAT_TYPES = setOf("group", "supergroup", "channel")
