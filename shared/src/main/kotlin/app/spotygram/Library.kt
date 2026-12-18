@@ -1206,7 +1206,11 @@ class Library(private val platform: Platform) : AutoCloseable {
                 val values =
                     linkedMapOf<String, Any?>(
                         "playlist/$uid/name" to name.trim().take(80),
-                        "playlist/$uid/metadata" to JSONObject().put("description", description.trim().take(512)).put("cover", coverUrl.trim().take(400_000)),
+                        "playlist/$uid/metadata" to JSONObject()
+                            .put("description", description.trim().take(512))
+                            .put("cover", coverUrl.trim().take(400_000))
+                            .put("created", now)
+                            .put("updated", now),
                         "playlist/$uid/mix" to mixEnabled,
                         "playlist/$uid/order" to JSONArray(ids),
                     )
@@ -2718,12 +2722,21 @@ class Library(private val platform: Platform) : AutoCloseable {
         require(coverUrl.length <= 400_000) { tr(R.string.playlist_cover_too_long) }
         writableDatabase.transaction {
             val uid = sync.playlistId(this, id)
+            val now = System.currentTimeMillis()
+            val createdAt =
+                rawQuery(
+                        "SELECT created_at FROM playlists WHERE id=? AND account=?",
+                        arrayOf(id.toString(), sync.account.toString()),
+                    )
+                    .use { c ->
+                        if (c.moveToFirst() && c.getLong(0) > 0L) c.getLong(0) else now
+                    }
             update(
                 "playlists",
                 Values().apply {
                     put("description", description.trim())
                     put("cover_url", coverUrl.trim())
-                    put("updated_at", System.currentTimeMillis())
+                    put("updated_at", now)
                 },
                 "id=? AND account=?",
                 arrayOf(id.toString(), sync.account.toString()),
@@ -2733,7 +2746,9 @@ class Library(private val platform: Platform) : AutoCloseable {
                 mapOf(
                     "playlist/$uid/metadata" to JSONObject()
                         .put("description", description.trim())
-                        .put("cover", coverUrl.trim()),
+                        .put("cover", coverUrl.trim())
+                        .put("created", createdAt)
+                        .put("updated", now),
                 ),
             )
         }

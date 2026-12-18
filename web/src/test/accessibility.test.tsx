@@ -72,12 +72,12 @@ describe('library selection and removal accessibility', () => {
     renderApp('/library');
     const table = await screen.findByRole('table', { name: 'Faixas' });
 
-    const enter = screen.getByRole('button', { name: 'Selecionar' });
-    await user.click(enter);
+    expect(screen.queryByRole('button', { name: 'Selecionar' })).not.toBeInTheDocument();
     const selectAll = within(table).getByRole('checkbox', {
       name: 'Selecionar todas as faixas da página',
     });
     expect(selectAll).toBeEnabled();
+    expect(selectAll.closest('label')).toHaveClass('row-select-target');
     const rowCheckbox = within(table).getByRole('checkbox', {
       name: 'Selecionar faixa Canção',
     });

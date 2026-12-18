@@ -1910,6 +1910,8 @@ h3 {
   justify-content: center;
   width: var(--target-min);
   height: var(--target-min);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   cursor: pointer;
   border-radius: var(--radius-sm);
 }
@@ -2751,6 +2753,21 @@ a.player-track-title:hover {
 
   .selection-toolbar-actions .button {
     flex: 1 1 auto;
+  }
+
+  .row-select-target,
+  .row-select-target.select-all-target {
+    width: var(--target-min);
+    height: var(--target-min);
+    min-width: var(--target-min);
+    min-height: var(--target-min);
+  }
+
+  .track-table th.track-select-cell,
+  .track-table td.track-select-cell {
+    width: var(--target-min);
+    min-width: var(--target-min);
+    padding: 0;
   }
 }
 

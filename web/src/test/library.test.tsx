@@ -747,24 +747,29 @@ describe('library multi-select and bulk track deletion', () => {
     };
   }
 
-  it('supports selection mode, select-all indeterminate state, live count and clearing on filter changes', async () => {
+  it('always exposes selection controls, select-all indeterminate state, live count and clearing on filter changes', async () => {
     const user = userEvent.setup();
     installLibraryFetch({});
     renderApp('/library');
     const table = await screen.findByRole('table', { name: 'Faixas' });
-    expect(within(table).queryAllByRole('checkbox')).toHaveLength(0);
-
-    await user.click(screen.getByRole('button', { name: 'Selecionar' }));
     expect(within(table).getAllByRole('checkbox')).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: 'Selecionar' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancelar seleção' })).not.toBeInTheDocument();
     const selectAll = within(table).getByRole('checkbox', {
       name: 'Selecionar todas as faixas da página',
     }) as HTMLInputElement;
     expect(selectAll.indeterminate).toBe(false);
+    expect(screen.getByText('0 selecionada(s)')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Selecionar página' })).toBeEnabled();
 
     await user.click(within(table).getByRole('checkbox', { name: 'Selecionar faixa Zulu' }));
     expect(within(table).getByText('Zulu').closest('tr')).toHaveClass('track-selected');
     expect(screen.getByText('1 selecionada(s)')).toBeInTheDocument();
     expect(selectAll.indeterminate).toBe(true);
+    expect(selectAll.closest('label')).toHaveClass('row-select-target');
+    expect(
+      within(table).getByRole('checkbox', { name: 'Selecionar faixa Zulu' }).closest('label'),
+    ).toHaveClass('row-select-target');
 
     await user.click(selectAll);
     expect(selectAll).toBeChecked();
@@ -786,8 +791,12 @@ describe('library multi-select and bulk track deletion', () => {
     expect(within(refreshedTable).queryByText('Zulu')?.closest('tr')).not.toHaveClass(
       'track-selected',
     );
-    await user.click(screen.getByRole('button', { name: 'Cancelar seleção' }));
-    expect(screen.queryByRole('checkbox', { name: 'Selecionar faixa Zulu' })).not.toBeInTheDocument();
+    expect(
+      within(refreshedTable).getByRole('checkbox', {
+        name: 'Selecionar todas as faixas da página',
+      }),
+    ).toBeInTheDocument();
+    expect(within(refreshedTable).getByRole('checkbox', { name: 'Selecionar faixa Zulu' })).toBeInTheDocument();
   });
 
   it('adds selected tracks to a playlist using the existing dialog with multiple ids', async () => {
@@ -803,7 +812,6 @@ describe('library multi-select and bulk track deletion', () => {
     });
     renderApp('/library');
     const table = await screen.findByRole('table', { name: 'Faixas' });
-    await user.click(screen.getByRole('button', { name: 'Selecionar' }));
     await user.click(screen.getByRole('button', { name: 'Selecionar página' }));
     expect(screen.getByText('2 selecionada(s)')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Adicionar à playlist (2)' }));
@@ -831,7 +839,6 @@ describe('library multi-select and bulk track deletion', () => {
     installLibraryFetch({});
     renderApp('/library', { playerEngine: engine });
     await screen.findByRole('table', { name: 'Faixas' });
-    await user.click(screen.getByRole('button', { name: 'Selecionar' }));
     await user.click(screen.getByRole('button', { name: 'Selecionar página' }));
     await user.click(screen.getByRole('button', { name: 'Tocar a seguir' }));
     await waitFor(() => {
@@ -888,7 +895,6 @@ describe('library multi-select and bulk track deletion', () => {
     });
     renderApp('/library', { playerEngine: engine });
     const table = await screen.findByRole('table', { name: 'Faixas' });
-    await user.click(screen.getByRole('button', { name: 'Selecionar' }));
     await user.click(screen.getByRole('button', { name: 'Selecionar página' }));
     await user.click(screen.getByRole('button', { name: 'Eliminar selecionadas (2)' }));
     const dialog = await screen.findByRole('dialog', {
@@ -953,7 +959,6 @@ describe('library multi-select and bulk track deletion', () => {
     });
     renderApp('/library');
     const table = await screen.findByRole('table', { name: 'Faixas' });
-    await user.click(screen.getByRole('button', { name: 'Selecionar' }));
     await user.click(screen.getByRole('button', { name: 'Selecionar página' }));
     await user.click(screen.getByRole('button', { name: 'Eliminar selecionadas (2)' }));
     const dialog = await screen.findByRole('dialog', {
@@ -1044,7 +1049,6 @@ describe('library multi-select and bulk track deletion', () => {
     });
     renderApp('/library?tab=favorites');
     await screen.findByRole('table', { name: 'Faixas favoritas' });
-    await user.click(screen.getByRole('button', { name: 'Selecionar' }));
     await user.click(screen.getByRole('button', { name: 'Selecionar página' }));
     await user.click(screen.getByRole('button', { name: 'Eliminar selecionadas (2)' }));
     const dialog = await screen.findByRole('dialog', {
@@ -1057,15 +1061,39 @@ describe('library multi-select and bulk track deletion', () => {
     expect(await screen.findByText('Ainda não tens faixas favoritas.')).toBeInTheDocument();
   });
 
+  it('keeps row and select-all checkboxes visible without a selection mode and reveals bulk actions once selected', async () => {
+    const user = userEvent.setup();
+    installLibraryFetch({});
+    renderApp('/library?tab=favorites');
+    const table = await screen.findByRole('table', { name: 'Faixas favoritas' });
+    expect(within(table).getAllByRole('checkbox')).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: 'Selecionar' })).not.toBeInTheDocument();
+    expect(within(table).getByRole('checkbox', { name: 'Selecionar todas as faixas da página' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Eliminar selecionadas (1)' })).not.toBeInTheDocument();
+
+    const row = within(table).getByRole('checkbox', { name: 'Selecionar faixa Zulu' });
+    await user.click(row);
+    expect(row).toBeChecked();
+    expect(within(table).getByText('Zulu').closest('tr')).toHaveClass('track-selected');
+    expect(screen.getByRole('button', { name: 'Eliminar selecionadas (1)' })).toBeInTheDocument();
+    await user.click(row);
+    expect(row).not.toBeChecked();
+    expect(screen.getByText('0 selecionada(s)')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Eliminar selecionadas (1)' })).not.toBeInTheDocument();
+  });
+
   it('renders selection and deletion strings in English', async () => {
     const user = userEvent.setup();
     window.localStorage.setItem('mlib.locale', 'en');
     installLibraryFetch({});
     renderApp('/library');
     const table = await screen.findByRole('table', { name: 'Tracks' });
-    await user.click(screen.getByRole('button', { name: 'Select' }));
+    expect(screen.queryByRole('button', { name: 'Select' })).not.toBeInTheDocument();
     expect(
       within(table).getByRole('checkbox', { name: 'Select all tracks on the page' }),
+    ).toBeInTheDocument();
+    expect(
+      within(table).getByRole('checkbox', { name: 'Select track Zulu' }),
     ).toBeInTheDocument();
     expect(screen.getByText('0 selected')).toBeInTheDocument();
     await user.click(

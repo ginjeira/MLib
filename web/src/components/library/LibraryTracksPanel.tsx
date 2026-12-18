@@ -80,7 +80,6 @@ export function LibraryTracksPanel({
   const [errorMessage, setErrorMessage] = useState('');
   const [announcement, setAnnouncement] = useState('');
   const [addTrackIds, setAddTrackIds] = useState<string[] | null>(null);
-  const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
   const [deleteTelegram, setDeleteTelegram] = useState(false);
@@ -334,47 +333,37 @@ export function LibraryTracksPanel({
     <div className="stack">
       {notices}
       <div className="library-selection-bar">
-        <button
-          type="button"
-          className="button"
-          aria-pressed={selectionMode}
-          onClick={() => {
-            if (selectionMode) {
-              setSelectedIds(new Set());
-            }
-            setSelectionMode((previous) => !previous);
-          }}
-        >
-          {selectionMode ? t('library.selection.exit') : t('library.selection.enter')}
-        </button>
-        {selectionMode && (
-          <div className="selection-toolbar">
-            <p className="selection-count" role="status" aria-live="polite">
-              {t('library.selection.count', { count: selectedCount })}
-            </p>
-            <div className="selection-toolbar-actions">
+        <div className="selection-toolbar">
+          <p
+            className="selection-count"
+            role={selectedCount > 0 ? 'status' : undefined}
+            aria-live={selectedCount > 0 ? 'polite' : undefined}
+          >
+            {t('library.selection.count', { count: selectedCount })}
+          </p>
+          <div className="selection-toolbar-actions">
+            <button
+              type="button"
+              className="button"
+              disabled={allSelected}
+              onClick={() =>
+                setSelectedIds(new Set(effectiveTracks.map((track) => track.id)))
+              }
+            >
+              {t('library.selection.selectPage')}
+            </button>
+            {selectedCount > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => setSelectedIds(new Set())}
+                >
+                  {t('library.selection.clear')}
+                </button>
               <button
                 type="button"
                 className="button"
-                disabled={allSelected}
-                onClick={() =>
-                  setSelectedIds(new Set(effectiveTracks.map((track) => track.id)))
-                }
-              >
-                {t('library.selection.selectPage')}
-              </button>
-              <button
-                type="button"
-                className="button"
-                disabled={selectedCount === 0}
-                onClick={() => setSelectedIds(new Set())}
-              >
-                {t('library.selection.clear')}
-              </button>
-              <button
-                type="button"
-                className="button"
-                disabled={selectedCount === 0}
                 onClick={() =>
                   setAddTrackIds(selectedTracks.map((track) => track.id))
                 }
@@ -384,7 +373,6 @@ export function LibraryTracksPanel({
               <button
                 type="button"
                 className="button"
-                disabled={selectedCount === 0}
                 onClick={() => {
                   if (selectedTracks.length === 0) return;
                   setErrorMessage('');
@@ -402,7 +390,6 @@ export function LibraryTracksPanel({
               <button
                 type="button"
                 className="button"
-                disabled={selectedCount === 0}
                 onClick={() => {
                   if (selectedTracks.length === 0) return;
                   setErrorMessage('');
@@ -417,18 +404,18 @@ export function LibraryTracksPanel({
               >
                 {t('library.selection.playNext')}
               </button>
-              <button
-                type="button"
-                className="button button-danger"
-                disabled={selectedCount === 0}
-                onClick={() => openDelete(selectedTracks.map((track) => track.id))}
-              >
-                <Trash2 size={18} aria-hidden="true" />
-                {t('library.selection.delete', { count: selectedCount })}
-              </button>
-            </div>
+                <button
+                  type="button"
+                  className="button button-danger"
+                  onClick={() => openDelete(selectedTracks.map((track) => track.id))}
+                >
+                  <Trash2 size={18} aria-hidden="true" />
+                  {t('library.selection.delete', { count: selectedCount })}
+                </button>
+              </>
+            )}
           </div>
-        )}
+        </div>
       </div>
       <TrackList
         label={mode === 'favorites' ? t('library.favoritesTable') : t('library.tracksTable')}
@@ -437,7 +424,7 @@ export function LibraryTracksPanel({
         order={order}
         currentTrackId={snapshot.currentTrack?.id}
         isPlaying={snapshot.isPlaying}
-        selectable={selectionMode}
+        selectable
         selectedIds={selectedIds}
         onToggleSelect={(track) => {
           setSelectedIds((previous) => {
@@ -447,7 +434,7 @@ export function LibraryTracksPanel({
             return next;
           });
         }}
-        showSelectAll={selectionMode}
+        showSelectAll
         onToggleSelectAll={(selected) => {
           setSelectedIds(
             selected ? new Set(effectiveTracks.map((track) => track.id)) : new Set(),

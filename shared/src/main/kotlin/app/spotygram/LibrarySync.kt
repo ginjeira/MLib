@@ -156,6 +156,13 @@ class LibrarySync(
             JSONObject(value.toString()).apply {
                 put("description", optString("description").take(MAX_DESCRIPTION))
                 put("cover", sanitizeArt(optString("cover")))
+                for (field in listOf("created", "updated")) {
+                    if (has(field)) {
+                        val number = opt(field) as? Number
+                        if (number != null && optLong(field) > 0L) put(field, optLong(field))
+                        else remove(field)
+                    }
+                }
             }
 
         private fun sanitizeOrder(value: JSONArray): JSONArray =
@@ -342,6 +349,16 @@ class LibrarySync(
                             require(value.optString("description").length <= 512)
                             val cover = value.optString("cover")
                             require(sanitizeArt(cover) == cover)
+                            if (value.has("created"))
+                                require(
+                                    value.opt("created") is Number &&
+                                        value.optLong("created") > 0L
+                                )
+                            if (value.has("updated"))
+                                require(
+                                    value.opt("updated") is Number &&
+                                        value.optLong("updated") > 0L
+                                )
                         }
                         "deleted" -> require(parts.size == 3 && value is Boolean)
                         "mix" -> require(parts.size == 3 && value is Boolean)
@@ -432,40 +449,143 @@ class LibrarySync(
             .put("updated", updatedAt)
     }
 
-    /**
-     * Legacy databases can contain albums and pre-Mix playlists that were never written to
-     * sync_values. Return the missing metadata/mix values without touching existing records
-     * or collection tombstones.
-     */
-    private fun missingCollectionRecords(db: SqlDatabase, user: Long): List<Pair<String, Any>> {
-        val existing = HashMap<String, String>()
+    private fun playlistMetadataValue(
+        description: String,
+        cover: String,
+        created: Long,
+        updated: Long,
+        now: Long,
+    ): JSONObject {
+        val createdAt = if (created > 0L) created else now
+        val updatedAt = if (updated > 0L) updated else createdAt
+        return JSONObject()
+            .put("description", description)
+            .put("cover", cover)
+            .put("created", createdAt)
+            .put("updated", updatedAt)
+    }
+
+    private data class CanonicalCollections(
+        val values: LinkedHashMap<String, Any>,
+        val trackIds: LinkedHashSet<String>,
+    )
+
+    private fun recordValue(record: Record?): Any? =
+        record?.let { runCatching { JSONObject(it.value).opt("v") }.getOrNull() }
+
+    private fun collectionRecords(db: SqlDatabase, user: Long): Map<String, Record> =
         db.rawQuery(
-                "SELECT key,value FROM sync_values WHERE account=? AND (" +
-                    "key LIKE 'album/%/metadata' OR key LIKE 'album/%/deleted' OR " +
-                    "key LIKE 'playlist/%/mix' OR key LIKE 'playlist/%/deleted')",
+                "SELECT key,clock,writer,value FROM sync_values WHERE account=? AND (" +
+                    "key LIKE 'album/%' OR key LIKE 'playlist/%')",
                 arrayOf(user.toString()),
             )
             .use { c ->
-                while (c.moveToNext()) existing[c.getString(0)] = c.getString(1)
+                buildMap {
+                    while (c.moveToNext()) {
+                        val key = c.getString(0)
+                        put(key, Record(key, c.getLong(1), c.getString(2), c.getString(3)))
+                    }
+                }
             }
-        fun tombstoned(key: String): Boolean {
-            val raw = existing[key] ?: return false
-            return runCatching { JSONObject(raw).optBoolean("v") }.getOrDefault(false)
+
+    /**
+     * Legacy rows could be created before collections were account-scoped (account=0) or
+     * while the library was unbound. Re-home those rows and any unbound journal records to
+     * the active account so local tables and sync keys stay consistent.
+     */
+    private fun normalizeLegacyCollectionOwnership(db: SqlDatabase, user: Long) {
+        if (user == 0L) return
+        val unbound = records(db, false, user = 0)
+        if (unbound.isNotEmpty()) {
+            val existing = records(db, false, user = user).associateBy { it.key }
+            db.compileStatement(
+                    "INSERT OR REPLACE INTO sync_values(account,key,clock,writer,value,pending) VALUES(?,?,?,?,?,1)"
+                )
+                .use { s ->
+                    for (r in unbound) {
+                        if (!r.supersedes(existing[r.key])) continue
+                        s.bindLong(1, user)
+                        s.bindString(2, r.key)
+                        s.bindLong(3, r.clock)
+                        s.bindString(4, r.writer)
+                        s.bindString(5, r.value)
+                        s.executeInsert()
+                    }
+                }
+            db.execSQL("DELETE FROM sync_values WHERE account=0")
         }
-        val now = System.currentTimeMillis()
-        val missing = mutableListOf<Pair<String, Any>>()
-        db.rawQuery(
-                "SELECT id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at FROM albums WHERE account=?",
-                arrayOf(user.toString()),
+        db.execSQL("UPDATE albums SET account=? WHERE account=0", arrayOf<Any>(user))
+        db.execSQL("UPDATE playlists SET account=? WHERE account=0", arrayOf<Any>(user))
+    }
+
+    /**
+     * Playlists store their stable sync identity in playlists.sync_id; albums use the
+     * existing UUID primary key directly. Missing/blank/non-UUID legacy playlist ids are
+     * assigned once and persisted.
+     */
+    private fun ensurePlaylistSyncIds(db: SqlDatabase, user: Long) {
+        val query =
+            if (user == 0L) "SELECT id,sync_id FROM playlists WHERE account=0 ORDER BY id"
+            else "SELECT id,sync_id FROM playlists WHERE account=? OR account=0 ORDER BY id"
+        val args = if (user == 0L) null else arrayOf(user.toString())
+        val missing = mutableListOf<Long>()
+        db.rawQuery(query, args).use { c ->
+            while (c.moveToNext()) {
+                if (!uuid.matches(c.getString(1).trim())) missing += c.getLong(0)
+            }
+        }
+        for (id in missing) {
+            var candidate: String
+            do {
+                candidate = UUID.randomUUID().toString()
+            } while (
+                db.rawQuery("SELECT 1 FROM playlists WHERE sync_id=?", arrayOf(candidate))
+                    .use { it.moveToFirst() }
             )
-            .use { c ->
-                while (c.moveToNext()) {
-                    val id = c.getString(0)
-                    val key = "album/$id/metadata"
-                    if (key in existing || tombstoned("album/$id/deleted")) continue
-                    missing +=
-                        key to
-                            albumMetadataValue(
+            db.execSQL(
+                "UPDATE playlists SET sync_id=? WHERE id=?",
+                arrayOf<Any>(candidate, id),
+            )
+        }
+    }
+
+    private fun canonicalCollectionValues(
+        db: SqlDatabase,
+        user: Long,
+        now: Long,
+        existing: Map<String, Record>,
+    ): CanonicalCollections {
+        data class AlbumRow(
+            val id: String,
+            val title: String,
+            val artist: String,
+            val year: String,
+            val cover: String,
+            val genre: String,
+            val auto: Boolean,
+            val created: Long,
+            val updated: Long,
+        )
+        data class PlaylistRow(
+            val id: Long,
+            val uid: String,
+            val name: String,
+            val description: String,
+            val cover: String,
+            val created: Long,
+            val updated: Long,
+            val mix: Boolean,
+        )
+        val albumRows =
+            db.rawQuery(
+                    "SELECT id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at FROM albums WHERE account=? ORDER BY id",
+                    arrayOf(user.toString()),
+                )
+                .use { c ->
+                    buildList {
+                        while (c.moveToNext()) add(
+                            AlbumRow(
+                                c.getString(0),
                                 c.getString(1),
                                 c.getString(2),
                                 c.getString(3),
@@ -474,31 +594,249 @@ class LibrarySync(
                                 c.getInt(6) == 1,
                                 c.getLong(7),
                                 c.getLong(8),
-                                now,
                             )
+                        )
+                    }
                 }
-            }
-        db.rawQuery(
-                "SELECT sync_id,mix_enabled FROM playlists WHERE account=? AND sync_id IS NOT NULL AND TRIM(sync_id)<>''",
-                arrayOf(user.toString()),
-            )
-            .use { c ->
-                while (c.moveToNext()) {
-                    val uid = c.getString(0)
-                    val key = "playlist/$uid/mix"
-                    if (key in existing || tombstoned("playlist/$uid/deleted")) continue
-                    missing += key to (c.getInt(1) == 1)
+        val playlistRows =
+            db.rawQuery(
+                    "SELECT id,sync_id,name,description,cover_url,created_at,updated_at,mix_enabled FROM playlists WHERE account=? ORDER BY id",
+                    arrayOf(user.toString()),
+                )
+                .use { c ->
+                    buildList {
+                        while (c.moveToNext()) {
+                            val uid = c.getString(1).trim()
+                            if (!uuid.matches(uid)) continue
+                            add(
+                                PlaylistRow(
+                                    c.getLong(0),
+                                    uid,
+                                    c.getString(2),
+                                    c.getString(3),
+                                    c.getString(4),
+                                    c.getLong(5),
+                                    c.getLong(6),
+                                    c.getInt(7) == 1,
+                                )
+                            )
+                        }
+                    }
                 }
+        fun members(table: String, column: String, key: String): List<String> =
+            db.rawQuery(
+                    "SELECT track FROM $table WHERE $column=? ORDER BY position",
+                    arrayOf(key),
+                )
+                .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+        val albumMembers =
+            albumRows.associate { it.id to members("album_tracks", "album_id", it.id) }
+        val playlistMembers =
+            playlistRows.associate { it.id to members("playlist_tracks", "playlist", it.id.toString()) }
+        val allTrackIds = linkedSetOf<String>()
+        albumMembers.values.forEach { allTrackIds += it }
+        playlistMembers.values.forEach { allTrackIds += it }
+        val deletedTracks = deletedTrackIds(db, allTrackIds)
+        val localTracks =
+            db.rawQuery("SELECT id FROM tracks", emptyArray<String>())
+                .use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+        val values = LinkedHashMap<String, Any>()
+        val referencedTracks = linkedSetOf<String>()
+        fun memberRemoved(prefix: String, track: String): Boolean =
+            existing["$prefix$track"]?.let { recordValue(it) as? Boolean } == false
+        fun canonicalMemberIds(prefix: String, raw: List<String>): List<String> =
+            raw.distinct().filter {
+                trackId.matches(it) &&
+                    it in localTracks &&
+                    it !in deletedTracks &&
+                    !memberRemoved(prefix, it)
             }
-        return missing
+        fun storedOrderIds(orderKey: String): List<String> {
+            val array = recordValue(existing[orderKey]) as? JSONArray ?: return emptyList()
+            return List(array.length()) { array.optString(it) }
+        }
+        fun collectionMemberIds(prefix: String, orderKey: String, raw: List<String>): List<String> {
+            val local = canonicalMemberIds(prefix, raw)
+            if (local.isNotEmpty()) return local
+            return canonicalMemberIds(prefix, storedOrderIds(orderKey))
+        }
+        for (row in albumRows) {
+            val uid = row.id
+            if (recordValue(existing["album/$uid/deleted"]) == true) continue
+            val metadataKey = "album/$uid/metadata"
+            val metadata =
+                albumMetadataValue(
+                    row.title,
+                    row.artist,
+                    row.year,
+                    row.cover,
+                    row.genre,
+                    row.auto,
+                    row.created,
+                    row.updated,
+                    now,
+                )
+            values[metadataKey] = sanitize(metadataKey, metadata) as? JSONObject ?: metadata
+            val memberPrefix = "album/$uid/member/"
+            val ids =
+                collectionMemberIds(
+                    memberPrefix,
+                    "album/$uid/order",
+                    albumMembers[uid].orEmpty(),
+                )
+            values["album/$uid/order"] = JSONArray(ids)
+            for (track in ids) values["$memberPrefix$track"] = true
+            referencedTracks += ids
+        }
+        for (row in playlistRows) {
+            val uid = row.uid
+            if (recordValue(existing["playlist/$uid/deleted"]) == true) continue
+            val nameKey = "playlist/$uid/name"
+            val canonicalName = sanitize(nameKey, row.name) as? String ?: row.name
+            if (canonicalName.isNotBlank()) values[nameKey] = canonicalName
+            val metadataKey = "playlist/$uid/metadata"
+            val metadata =
+                playlistMetadataValue(
+                    row.description,
+                    row.cover,
+                    row.created,
+                    row.updated,
+                    now,
+                )
+            values[metadataKey] = sanitize(metadataKey, metadata) as? JSONObject ?: metadata
+            values["playlist/$uid/mix"] = row.mix
+            val memberPrefix = "playlist/$uid/member/"
+            val ids =
+                collectionMemberIds(
+                    memberPrefix,
+                    "playlist/$uid/order",
+                    playlistMembers[row.id].orEmpty(),
+                )
+            values["playlist/$uid/order"] = JSONArray(ids)
+            for (track in ids) values["$memberPrefix$track"] = true
+            referencedTracks += ids
+        }
+        return CanonicalCollections(values, referencedTracks)
     }
 
+    private fun sameCanonicalValue(key: String, old: Any?, canonical: Any): Boolean =
+        encoded(sanitize(key, old)) == encoded(sanitize(key, canonical))
+
+    /**
+     * A stored/synced record is usable as-is only when it is complete and passes receiver
+     * validation after sanitization. Older builds could persist partial metadata or local
+     * artwork paths that receivers drop; those records must be repaired from local tables.
+     */
+    private fun isCompleteCollectionValue(key: String, value: Any?): Boolean {
+        if (value == null) return false
+        val parts = key.split('/')
+        return when {
+            parts.size == 3 && parts.first() == "album" && parts[2] == "metadata" -> {
+                val o = value as? JSONObject ?: return false
+                if (!o.has("title") ||
+                    !o.has("artist") ||
+                    !o.has("year") ||
+                    !o.has("cover") ||
+                    !o.has("genre") ||
+                    !o.has("auto") ||
+                    !o.has("created") ||
+                    !o.has("updated")
+                )
+                    return false
+                if (o.optString("title").isBlank()) return false
+                if (encoded(sanitize(key, o)) != encoded(o)) return false
+                runCatching { validate(key, o) }.isSuccess
+            }
+            parts.size == 3 && parts.first() == "playlist" && parts[2] == "metadata" -> {
+                val o = value as? JSONObject ?: return false
+                if (!o.has("description") || !o.has("cover")) return false
+                if (encoded(sanitize(key, o)) != encoded(o)) return false
+                runCatching { validate(key, o) }.isSuccess
+            }
+            parts.size == 3 && parts.first() == "playlist" && parts[2] == "name" -> {
+                val name = value as? String ?: return false
+                if (name.isBlank()) return false
+                if (sanitize(key, name) != name) return false
+                runCatching { validate(key, name) }.isSuccess
+            }
+            parts.size == 3 && parts.first() == "playlist" && parts[2] == "mix" ->
+                value is Boolean
+            else -> false
+        }
+    }
+
+    private fun collectionBackfillValues(
+        db: SqlDatabase,
+        user: Long,
+        now: Long,
+    ): LinkedHashMap<String, Any?> {
+        val existing = collectionRecords(db, user)
+        val canonical = canonicalCollectionValues(db, user, now, existing)
+        val pending = LinkedHashMap<String, Any?>()
+        for ((key, value) in canonical.values) {
+            val record = existing[key]
+            val old = recordValue(record)
+            val parts = key.split('/')
+            when {
+                parts.lastOrNull() == "order" -> {
+                    if (record != null &&
+                        old is JSONArray &&
+                        sameCanonicalValue(key, old, value)
+                    )
+                        continue
+                    pending[key] = value
+                }
+                parts.size == 4 && parts[2] == "member" -> {
+                    if (old == false) continue
+                    if (record != null &&
+                        old is Boolean &&
+                        sameCanonicalValue(key, old, value)
+                    )
+                        continue
+                    pending[key] = value
+                }
+                key.endsWith("/metadata") ||
+                    key.endsWith("/name") ||
+                    key.endsWith("/mix") -> {
+                    if (record != null && isCompleteCollectionValue(key, old)) continue
+                    if (record != null && sameCanonicalValue(key, old, value)) continue
+                    pending[key] = value
+                }
+                else -> {
+                    if (record != null && sameCanonicalValue(key, old, value)) continue
+                    pending[key] = value
+                }
+            }
+        }
+        val existingTrackKeys = HashSet<String>()
+        for (chunk in canonical.trackIds.toList().chunked(400)) {
+            val keys = chunk.map { "track/$it" }
+            db.rawQuery(
+                    "SELECT key FROM sync_values WHERE account=? AND key IN(${keys.joinToString(",") { "?" }})",
+                    (listOf(user.toString()) + keys).toTypedArray(),
+                )
+                .use { c -> while (c.moveToNext()) existingTrackKeys += c.getString(0) }
+        }
+        val missingTracks = canonical.trackIds.filter { "track/$it" !in existingTrackKeys }
+        if (missingTracks.isNotEmpty()) references(db, missingTracks, pending)
+        return pending
+    }
+
+    private fun backfillCollections(db: SqlDatabase, user: Long) {
+        normalizeLegacyCollectionOwnership(db, user)
+        ensurePlaylistSyncIds(db, user)
+        val values = collectionBackfillValues(db, user, System.currentTimeMillis())
+        if (values.isNotEmpty()) edit(db, values)
+    }
+
+    /**
+     * Legacy databases can contain albums/playlists that were never written to sync_values,
+     * account=0 rows, or stale/partial records. Reconcile every local non-tombstoned
+     * collection (metadata/name/mix/order/member/track refs) without touching tombstones or
+     * churning already-complete records.
+     */
     fun backfillMissingCollectionMetadata(db: SqlDatabase) {
-        val missing = missingCollectionRecords(db, account)
-        if (missing.isEmpty()) return
-        val values = linkedMapOf<String, Any?>()
-        for ((key, value) in missing) values[key] = value
-        edit(db, values)
+        backfillCollections(db, account)
     }
 
     fun install(db: SqlDatabase) {
@@ -530,19 +868,71 @@ class LibrarySync(
                     if (c.getInt(1) == 1) seed["favorite/$id"] = true
                 }
             }
-        db.rawQuery("SELECT id,name,description,cover_url,mix_enabled FROM playlists", null).use { c ->
-            while (c.moveToNext()) {
-                val id = c.getLong(0)
-                val uid = UUID.randomUUID().toString()
-                db.execSQL("UPDATE playlists SET sync_id=? WHERE id=?", arrayOf<Any>(uid, id))
-                seed["playlist/$uid/name"] = c.getString(1)
-                seed["playlist/$uid/metadata"] = JSONObject().put("description", c.getString(2)).put("cover", c.getString(3))
-                seed["playlist/$uid/mix"] = c.getInt(4) == 1
-                val ids = playlistTracks(db, id)
-                seed["playlist/$uid/order"] = JSONArray(ids)
-                for (track in ids) seed["playlist/$uid/member/$track"] = true
+        val seededTracks = linkedSetOf<String>()
+        db.rawQuery(
+                "SELECT id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at FROM albums",
+                null,
+            )
+            .use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0)
+                    seed["album/$id/metadata"] =
+                        albumMetadataValue(
+                            c.getString(1),
+                            c.getString(2),
+                            c.getString(3),
+                            c.getString(4),
+                            c.getString(5),
+                            c.getInt(6) == 1,
+                            c.getLong(7),
+                            c.getLong(8),
+                            System.currentTimeMillis(),
+                        )
+                    val ids =
+                        db.rawQuery(
+                                "SELECT track FROM album_tracks WHERE album_id=? ORDER BY position",
+                                arrayOf(id),
+                            )
+                            .use { t -> buildList { while (t.moveToNext()) add(t.getString(0)) } }
+                    seed["album/$id/order"] = JSONArray(ids)
+                    for (track in ids) seed["album/$id/member/$track"] = true
+                    seededTracks += ids
+                }
             }
-        }
+        val hasPlaylistDates =
+            db.rawQuery("PRAGMA table_info(playlists)", null).use { c ->
+                var found = false
+                while (c.moveToNext()) if (c.getString(1) == "created_at") found = true
+                found
+            }
+        val playlistDateColumns = if (hasPlaylistDates) ",created_at,updated_at" else ""
+        db.rawQuery(
+                "SELECT id,name,description,cover_url,mix_enabled$playlistDateColumns FROM playlists",
+                null,
+            )
+            .use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    val uid = UUID.randomUUID().toString()
+                    val now = System.currentTimeMillis()
+                    db.execSQL("UPDATE playlists SET sync_id=? WHERE id=?", arrayOf<Any>(uid, id))
+                    seed["playlist/$uid/name"] = c.getString(1)
+                    seed["playlist/$uid/metadata"] =
+                        playlistMetadataValue(
+                            c.getString(2),
+                            c.getString(3),
+                            if (hasPlaylistDates) c.getLong(5) else 0L,
+                            if (hasPlaylistDates) c.getLong(6) else 0L,
+                            now,
+                        )
+                    seed["playlist/$uid/mix"] = c.getInt(4) == 1
+                    val ids = playlistTracks(db, id)
+                    seed["playlist/$uid/order"] = JSONArray(ids)
+                    for (track in ids) seed["playlist/$uid/member/$track"] = true
+                    seededTracks += ids
+                }
+            }
+        if (seededTracks.isNotEmpty()) references(db, seededTracks.toList(), seed)
         val prefs = platform.preferences("settings")
         for (key in settings) if (prefs.contains(key))
             seed["setting/$key"] =
@@ -672,26 +1062,56 @@ class LibrarySync(
     suspend fun snapshotRecords(): List<Record> =
         withContext(Dispatchers.IO) {
             database().transaction {
-                val stored = portable(this, records(this, false), account)
+                val user = account
+                normalizeLegacyCollectionOwnership(this, user)
+                ensurePlaylistSyncIds(this, user)
+                val existing = collectionRecords(this, user)
+                val stored = records(this, false, user = user)
+                val clock =
+                    maxOf(
+                        1L,
+                        meta(this, "clock").toLongOrNull() ?: 0L,
+                        stored.maxOfOrNull { it.clock } ?: 0L,
+                    )
+                val writer =
+                    meta(this, "device").takeIf { uuid.matches(it) }
+                        ?: "00000000-0000-0000-0000-000000000000"
                 val combined = LinkedHashMap<String, Record>()
-                for (record in stored) combined[record.key] = record
-                val missing = missingCollectionRecords(this, account)
-                if (missing.isNotEmpty()) {
-                    val clock =
-                        maxOf(
-                            1L,
-                            meta(this, "clock").toLongOrNull() ?: 0L,
-                            stored.maxOfOrNull { it.clock } ?: 0L,
-                        )
-                    val writer =
-                        meta(this, "device").takeIf { uuid.matches(it) }
-                            ?: "00000000-0000-0000-0000-000000000000"
-                    for ((key, value) in missing) {
-                        if (key in combined) continue
-                        combined[key] = Record(key, clock, writer, wrapped(value))
+                for (record in stored) {
+                    val parts = record.key.split('/')
+                    if (
+                        parts.size >= 3 &&
+                            (parts[0] == "album" || parts[0] == "playlist") &&
+                            parts[2] != "deleted" &&
+                            recordValue(existing["${parts[0]}/${parts[1]}/deleted"]) == true
+                    ) {
+                        continue
+                    }
+                    combined[record.key] = record
+                }
+                val now = System.currentTimeMillis()
+                val canonical = canonicalCollectionValues(this, user, now, existing)
+                for ((key, value) in canonical.values) {
+                    val sanitized = sanitize(key, value) ?: value
+                    val current = combined[key]
+                    val old = recordValue(current)
+                    if (current != null && sameCanonicalValue(key, old, sanitized)) continue
+                    combined[key] =
+                        Record(key, clock, writer, wrapped(sanitized))
+                }
+                val missingTracks =
+                    canonical.trackIds.filter { "track/$it" !in combined }.toList()
+                if (missingTracks.isNotEmpty()) {
+                    val refs = linkedMapOf<String, Any?>()
+                    references(this, missingTracks, refs)
+                    for ((key, value) in refs) {
+                        val sanitized = sanitize(key, value) ?: value
+                        combined[key] =
+                            Record(key, clock, writer, wrapped(sanitized))
                     }
                 }
-                sanitizeRecords(combined.values.toList())
+                val kept = portable(this, combined.values.toList(), user)
+                sanitizeRecords(kept)
             }
         }
 
@@ -856,6 +1276,9 @@ class LibrarySync(
                         account = user
                         execSQL("UPDATE tracks SET liked=0")
                     }
+                    normalizeLegacyCollectionOwnership(this, user)
+                    ensurePlaylistSyncIds(this, user)
+                    backfillCollections(this, user)
                     materialize(this, records(this, false).map { it.key }.toSet())
                 }
             } catch (error: Throwable) {
@@ -1345,16 +1768,29 @@ class LibrarySync(
             if (name != null) {
                 db.execSQL("UPDATE playlists SET name=?,updated_at=? WHERE id=?", arrayOf<Any>(name, System.currentTimeMillis(), local))
             }
-            val metadata = value("playlist/$uid/metadata") as? JSONObject
-            if (metadata != null) db.execSQL(
-                "UPDATE playlists SET description=?,cover_url=CASE WHEN ?='' THEN cover_url ELSE ? END,updated_at=? WHERE id=?",
-                arrayOf<Any>(metadata.optString("description"), metadata.optString("cover"), metadata.optString("cover"), System.currentTimeMillis(), local),
-            )
             val mix = value("playlist/$uid/mix")
             if (mix != null) {
                 db.execSQL(
                     "UPDATE playlists SET mix_enabled=?,updated_at=? WHERE id=?",
                     arrayOf<Any>(if (mix == true) 1 else 0, System.currentTimeMillis(), local),
+                )
+            }
+            val metadata = value("playlist/$uid/metadata") as? JSONObject
+            if (metadata != null) {
+                val createdAt = metadata.optLong("created").takeIf { it > 0L }
+                val updatedAt = metadata.optLong("updated").takeIf { it > 0L }
+                db.execSQL(
+                    "UPDATE playlists SET description=?,cover_url=CASE WHEN ?='' THEN cover_url ELSE ? END," +
+                        "created_at=CASE WHEN ? IS NULL THEN created_at ELSE ? END,updated_at=? WHERE id=?",
+                    arrayOf<Any?>(
+                        metadata.optString("description"),
+                        metadata.optString("cover"),
+                        metadata.optString("cover"),
+                        createdAt,
+                        createdAt,
+                        updatedAt ?: System.currentTimeMillis(),
+                        local,
+                    ),
                 )
             }
             val prefix = "playlist/$uid/member/"
