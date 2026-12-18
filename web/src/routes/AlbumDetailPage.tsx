@@ -13,6 +13,7 @@ import { TrackList } from '../components/library/TrackList';
 import { Pagination } from '../components/library/Pagination';
 import { AddToPlaylistDialog } from '../components/library/AddToPlaylistDialog';
 import { EmptyState, LibraryError, LibraryLoading } from '../components/library/States';
+import { usePlayer } from '../audio/PlayerProvider';
 
 const PAGE_SIZE = 20;
 
@@ -25,6 +26,7 @@ function parseOffset(value: string | null): number {
 
 export function AlbumDetailPage() {
   const { t } = useI18n();
+  const { snapshot, actions } = usePlayer();
   const params = useParams<{ albumId: string }>();
   const albumId = params.albumId ?? '';
   const [searchParams, setSearchParams] = useSearchParams();
@@ -188,6 +190,25 @@ export function AlbumDetailPage() {
             <TrackList
               label={t('library.album.tracksTable')}
               tracks={displayTracks}
+              currentTrackId={snapshot.currentTrack?.id}
+              isPlaying={snapshot.isPlaying}
+              onPlay={(_track, index) => {
+                actions.playQueue(displayTracks, index);
+              }}
+              onAddToQueue={(track) => {
+                if (actions.addToQueue(track)) {
+                  setErrorMessage('');
+                  setAnnouncement(t('player.queue.added', { title: track.title || track.id }));
+                }
+              }}
+              onPlayNext={(track) => {
+                if (actions.addToQueue(track, { next: true })) {
+                  setErrorMessage('');
+                  setAnnouncement(
+                    t('player.queue.playNextAdded', { title: track.title || track.id }),
+                  );
+                }
+              }}
               onToggleFavorite={handleToggleFavorite}
               onAddToPlaylist={(track) => setAddToPlaylistTrackIds([track.id])}
             />

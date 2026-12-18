@@ -11,9 +11,11 @@ import { AlbumCard } from '../components/library/AlbumCard';
 import { SourceList } from '../components/library/SourceList';
 import { AddToPlaylistDialog } from '../components/library/AddToPlaylistDialog';
 import { libraryErrorMessage, toApiError } from '../utils/library';
+import { usePlayer } from '../audio/PlayerProvider';
 
 export function HomePage() {
   const { t } = useI18n();
+  const { snapshot, actions } = usePlayer();
   const { state, reload } = useApiQuery(
     (signal) => apiClient.getLibraryOverview(signal),
     [],
@@ -38,6 +40,12 @@ export function HomePage() {
   };
 
   const overview = state.status === 'success' ? state.data : null;
+  const recentTracks = overview
+    ? overview.recent.map((track) => ({
+        ...track,
+        liked: likedOverrides[track.id] ?? track.liked,
+      }))
+    : [];
 
   const countCards = overview
     ? [
@@ -99,10 +107,26 @@ export function HomePage() {
             ) : (
               <TrackList
                 label={t('home.recentTitle')}
-                tracks={overview.recent.map((track) => ({
-                  ...track,
-                  liked: likedOverrides[track.id] ?? track.liked,
-                }))}
+                tracks={recentTracks}
+                currentTrackId={snapshot.currentTrack?.id}
+                isPlaying={snapshot.isPlaying}
+                onPlay={(_track, index) => {
+                  actions.playQueue(recentTracks, index);
+                }}
+                onAddToQueue={(track) => {
+                  if (actions.addToQueue(track)) {
+                    setErrorMessage('');
+                    setAnnouncement(t('player.queue.added', { title: track.title || track.id }));
+                  }
+                }}
+                onPlayNext={(track) => {
+                  if (actions.addToQueue(track, { next: true })) {
+                    setErrorMessage('');
+                    setAnnouncement(
+                      t('player.queue.playNextAdded', { title: track.title || track.id }),
+                    );
+                  }
+                }}
                 onToggleFavorite={handleToggleFavorite}
                 onAddToPlaylist={(track) => setAddTrackIds([track.id])}
               />

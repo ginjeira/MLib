@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, Pencil, Play, Plus, Trash2 } from 'lucide-react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { apiClient } from '../api/client';
 import type { Playlist, Track, UpdatePlaylistRequest } from '../api/types';
@@ -15,6 +15,7 @@ import { PlaylistFormModal, type PlaylistFormValues } from '../components/librar
 import { AddTracksDialog } from '../components/library/AddTracksDialog';
 import { AddToPlaylistDialog } from '../components/library/AddToPlaylistDialog';
 import { EmptyState, LibraryError, LibraryLoading } from '../components/library/States';
+import { usePlayer } from '../audio/PlayerProvider';
 
 const PAGE_SIZE = 20;
 
@@ -27,6 +28,7 @@ function parseOffset(value: string | null): number {
 
 export function PlaylistDetailPage() {
   const { t, locale } = useI18n();
+  const { snapshot, actions } = usePlayer();
   const params = useParams<{ playlistId: string }>();
   const playlistId = params.playlistId ?? '';
   const navigate = useNavigate();
@@ -265,7 +267,25 @@ export function PlaylistDetailPage() {
             </span>
           </div>
           <div className="actions">
-            <button type="button" className="button button-primary" onClick={() => setAddTracksOpen(true)}>
+            <button
+              type="button"
+              className="button button-primary"
+              disabled={displayTracks.length === 0}
+              onClick={() => {
+                if (displayTracks.length === 0) return;
+                actions.playQueue(
+                  displayTracks,
+                  0,
+                  playlist.mixEnabled
+                    ? { mixEnabled: true, blendFromCurrent: true }
+                    : { mixEnabled: false },
+                );
+              }}
+            >
+              <Play size={18} aria-hidden="true" />
+              {t('library.playlist.play')}
+            </button>
+            <button type="button" className="button" onClick={() => setAddTracksOpen(true)}>
               <Plus size={18} aria-hidden="true" />
               {t('library.playlist.addTracks')}
             </button>
@@ -338,6 +358,31 @@ export function PlaylistDetailPage() {
               tracks={displayTracks}
               selectable
               selectedIds={selectedIds}
+              currentTrackId={snapshot.currentTrack?.id}
+              isPlaying={snapshot.isPlaying}
+              onPlay={(_track, index) => {
+                actions.playQueue(
+                  displayTracks,
+                  index,
+                  playlist.mixEnabled
+                    ? { mixEnabled: true, blendFromCurrent: true }
+                    : { mixEnabled: false },
+                );
+              }}
+              onAddToQueue={(track) => {
+                if (actions.addToQueue(track)) {
+                  setErrorMessage('');
+                  setAnnouncement(t('player.queue.added', { title: track.title || track.id }));
+                }
+              }}
+              onPlayNext={(track) => {
+                if (actions.addToQueue(track, { next: true })) {
+                  setErrorMessage('');
+                  setAnnouncement(
+                    t('player.queue.playNextAdded', { title: track.title || track.id }),
+                  );
+                }
+              }}
               onToggleSelect={toggleSelect}
               onToggleFavorite={handleToggleFavorite}
               onAddToPlaylist={(track) => setAddToPlaylistTrackIds([track.id])}

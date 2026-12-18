@@ -11,6 +11,7 @@ import { ArtistCard } from '../components/library/ArtistCard';
 import { PlaylistCard } from '../components/library/PlaylistCard';
 import { AddToPlaylistDialog } from '../components/library/AddToPlaylistDialog';
 import { EmptyState, LibraryError, LibraryLoading } from '../components/library/States';
+import { usePlayer } from '../audio/PlayerProvider';
 
 type SearchState =
   | { status: 'idle' }
@@ -20,6 +21,7 @@ type SearchState =
 
 export function SearchPage() {
   const { t } = useI18n();
+  const { snapshot, actions } = usePlayer();
   const [searchParams, setSearchParams] = useSearchParams();
   const query = searchParams.get('q')?.trim() ?? '';
   const [input, setInput] = useState(query);
@@ -96,6 +98,14 @@ export function SearchPage() {
   };
 
   const data = state.status === 'success' ? state.data : null;
+  const searchTracks =
+    data === null
+      ? []
+      : data.tracks.items.map((track) =>
+          likedOverrides[track.id] === undefined
+            ? track
+            : { ...track, liked: likedOverrides[track.id] as boolean },
+        );
   const hasResults =
     data !== null &&
     (data.tracks.items.length > 0 ||
@@ -176,11 +186,26 @@ export function SearchPage() {
               </div>
               <TrackList
                 label={t('search.tracks')}
-                tracks={data.tracks.items.map((track) =>
-                  likedOverrides[track.id] === undefined
-                    ? track
-                    : { ...track, liked: likedOverrides[track.id] as boolean },
-                )}
+                tracks={searchTracks}
+                currentTrackId={snapshot.currentTrack?.id}
+                isPlaying={snapshot.isPlaying}
+                onPlay={(_track, index) => {
+                  actions.playQueue(searchTracks, index);
+                }}
+                onAddToQueue={(track) => {
+                  if (actions.addToQueue(track)) {
+                    setErrorMessage('');
+                    setAnnouncement(t('player.queue.added', { title: track.title || track.id }));
+                  }
+                }}
+                onPlayNext={(track) => {
+                  if (actions.addToQueue(track, { next: true })) {
+                    setErrorMessage('');
+                    setAnnouncement(
+                      t('player.queue.playNextAdded', { title: track.title || track.id }),
+                    );
+                  }
+                }}
                 onToggleFavorite={handleToggleFavorite}
                 onAddToPlaylist={(track) => setAddTrackIds([track.id])}
               />

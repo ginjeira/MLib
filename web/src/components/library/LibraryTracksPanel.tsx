@@ -8,6 +8,7 @@ import { AddToPlaylistDialog } from './AddToPlaylistDialog';
 import { Pagination } from './Pagination';
 import { TrackList } from './TrackList';
 import { EmptyState, LibraryError, LibraryLoading } from './States';
+import { usePlayer } from '../../audio/PlayerProvider';
 
 export const LIBRARY_PAGE_SIZE = 20;
 
@@ -35,6 +36,7 @@ export function LibraryTracksPanel({
   onOffsetChange,
 }: LibraryTracksPanelProps) {
   const { t } = useI18n();
+  const { snapshot, actions } = usePlayer();
   const { state, reload } = useApiQuery(
     (signal) =>
       apiClient.getLibraryTracks(
@@ -140,6 +142,23 @@ export function LibraryTracksPanel({
         tracks={effectiveTracks}
         sort={sort}
         order={order}
+        currentTrackId={snapshot.currentTrack?.id}
+        isPlaying={snapshot.isPlaying}
+        onPlay={(_track, index) => {
+          actions.playQueue(effectiveTracks, index);
+        }}
+        onAddToQueue={(track) => {
+          if (actions.addToQueue(track)) {
+            setErrorMessage('');
+            setAnnouncement(t('player.queue.added', { title: track.title || track.id }));
+          }
+        }}
+        onPlayNext={(track) => {
+          if (actions.addToQueue(track, { next: true })) {
+            setErrorMessage('');
+            setAnnouncement(t('player.queue.playNextAdded', { title: track.title || track.id }));
+          }
+        }}
         onToggleFavorite={handleToggleFavorite}
         onAddToPlaylist={(track) => setAddTrackIds([track.id])}
       />

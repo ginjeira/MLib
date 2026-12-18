@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
+import { PlayerProvider } from '../audio/PlayerProvider';
+import type { PlayerEngine } from '../audio/engine';
 import { useI18n } from '../i18n/I18nProvider';
 import { ForbiddenPage } from '../routes/ForbiddenPage';
 import { useAuth } from './AuthProvider';
@@ -25,7 +27,12 @@ export function AuthLoadingScreen() {
   );
 }
 
-export function ProtectedLayout() {
+export interface ProtectedLayoutProps {
+  playerEngine?: PlayerEngine;
+  playerEngineFactory?: (profileId: string | null) => PlayerEngine;
+}
+
+export function ProtectedLayout({ playerEngine, playerEngineFactory }: ProtectedLayoutProps = {}) {
   const { status, bootstrapRequired, setupRequired, profile } = useAuth();
   const location = useLocation();
 
@@ -45,7 +52,11 @@ export function ProtectedLayout() {
   if (needsSetup && !isSetupAllowedPath(location.pathname)) {
     return <Navigate to="/onboarding" replace />;
   }
-  return <AppShell />;
+  return (
+    <PlayerProvider engine={playerEngine} engineFactory={playerEngineFactory}>
+      <AppShell />
+    </PlayerProvider>
+  );
 }
 
 export function AdminRoute({ children }: { children: ReactNode }) {

@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, ListPlus, Trash2 } from 'lucide-react';
+import { AudioLines, ChevronDown, ChevronUp, ListEnd, ListMusic, ListPlus, Pause, Play, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { SortOrder, Track, TrackSort } from '../../api/types';
 import { useI18n } from '../../i18n/I18nProvider';
@@ -14,6 +14,11 @@ export interface TrackListProps {
   onToggleFavorite?: (track: Track) => void | Promise<void>;
   onAddToPlaylist?: (track: Track) => void;
   onRemoveTrack?: (track: Track) => void;
+  onPlay?: (track: Track, index: number) => void;
+  onAddToQueue?: (track: Track) => void;
+  onPlayNext?: (track: Track) => void;
+  currentTrackId?: string | null;
+  isPlaying?: boolean;
   selectable?: boolean;
   selectedIds?: Set<string>;
   onToggleSelect?: (track: Track) => void;
@@ -28,6 +33,11 @@ export function TrackList({
   onToggleFavorite,
   onAddToPlaylist,
   onRemoveTrack,
+  onPlay,
+  onAddToQueue,
+  onPlayNext,
+  currentTrackId,
+  isPlaying = false,
   selectable = false,
   selectedIds,
   onToggleSelect,
@@ -40,7 +50,14 @@ export function TrackList({
     return order === 'desc' ? 'descending' : 'ascending';
   };
 
-  const hasActions = Boolean(onToggleFavorite || onAddToPlaylist || onRemoveTrack || onMoveTrack);
+  const hasActions = Boolean(
+    onToggleFavorite ||
+      onAddToPlaylist ||
+      onRemoveTrack ||
+      onMoveTrack ||
+      onAddToQueue ||
+      onPlayNext,
+  );
 
   return (
     <div className="table-wrap">
@@ -77,8 +94,19 @@ export function TrackList({
         <tbody>
           {tracks.map((track, index) => {
             const title = track.title || track.id;
+            const isCurrent = currentTrackId === track.id;
+            const rowClasses = [
+              track.available ? '' : 'track-unavailable',
+              isCurrent ? 'track-current' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
             return (
-              <tr key={track.id} className={track.available ? undefined : 'track-unavailable'}>
+              <tr
+                key={track.id}
+                className={rowClasses || undefined}
+                aria-current={isCurrent ? 'true' : undefined}
+              >
                 {selectable && (
                   <td>
                     <input
@@ -92,13 +120,43 @@ export function TrackList({
                 )}
                 <th scope="row">
                   <div className="track-main">
+                    {onPlay && (
+                      <button
+                        type="button"
+                        className="icon-button track-play-button"
+                        aria-label={t('library.track.play', { title })}
+                        title={t('library.track.play', { title })}
+                        onClick={() => onPlay(track, index)}
+                      >
+                        <Play size={18} aria-hidden="true" />
+                      </button>
+                    )}
                     <Artwork
                       src={track.artworkUrl}
                       alt={t('library.artworkAlt', { title })}
                       size="sm"
                     />
                     <div className="track-title-cell">
-                      <span className="track-title">{title}</span>
+                      <span className="track-title-row">
+                        <span className="track-title">{title}</span>
+                        {isCurrent && (
+                          <span
+                            className="track-current-indicator"
+                            data-playing={isPlaying ? 'true' : 'false'}
+                          >
+                            {isPlaying ? (
+                              <AudioLines size={16} aria-hidden="true" />
+                            ) : (
+                              <Pause size={16} aria-hidden="true" />
+                            )}
+                            <span className="visually-hidden">
+                              {isPlaying
+                                ? t('library.track.current', { title })
+                                : t('library.track.currentPaused', { title })}
+                            </span>
+                          </span>
+                        )}
+                      </span>
                       <span className="badge-row">
                         {track.offline && (
                           <span className="badge badge-success">{t('library.badge.offline')}</span>
@@ -167,6 +225,28 @@ export function TrackList({
                             <ChevronDown size={18} aria-hidden="true" />
                           </button>
                         </>
+                      )}
+                      {onPlayNext && (
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={t('player.queue.playNextAction', { title })}
+                          title={t('player.queue.playNextAction', { title })}
+                          onClick={() => onPlayNext(track)}
+                        >
+                          <ListEnd size={18} aria-hidden="true" />
+                        </button>
+                      )}
+                      {onAddToQueue && (
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={t('player.queue.addAction', { title })}
+                          title={t('player.queue.addAction', { title })}
+                          onClick={() => onAddToQueue(track)}
+                        >
+                          <ListMusic size={18} aria-hidden="true" />
+                        </button>
                       )}
                       {onToggleFavorite && (
                         <FavoriteButton

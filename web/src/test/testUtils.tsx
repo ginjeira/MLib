@@ -7,6 +7,8 @@ import type { LibraryOverviewResponse, SessionResponse } from '../api/types';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { ThemeProvider } from '../theme/ThemeProvider';
 import { PwaInstallProvider } from '../pwa/PwaInstallProvider';
+import { createPlayerEngine, type PlayerEngine } from '../audio/engine';
+import { FakeDeckFactory } from '../audio/__tests__/fakeDecks';
 
 export const defaultSession: SessionResponse = {
   authenticated: true,
@@ -30,17 +32,31 @@ export const defaultSession: SessionResponse = {
 
 export interface RenderAppOptions {
   session?: SessionResponse;
+  playerEngine?: PlayerEngine;
+  playerEngineFactory?: (profileId: string | null) => PlayerEngine;
 }
 
 export function renderApp(initialPath = '/', options: RenderAppOptions = {}) {
   const session = 'session' in options ? options.session : defaultSession;
+  const engineFactory =
+    options.playerEngineFactory ??
+    ((profileId: string | null) =>
+      createPlayerEngine({
+        profileId,
+        deckFactory: new FakeDeckFactory(),
+        storage: window.localStorage,
+        mediaSession: null,
+      }));
   return render(
     <ThemeProvider>
       <I18nProvider>
         <PwaInstallProvider>
           <MemoryRouter initialEntries={[initialPath]}>
             <AuthProvider initialSession={session}>
-              <App />
+              <App
+                playerEngine={options.playerEngine}
+                playerEngineFactory={engineFactory}
+              />
             </AuthProvider>
           </MemoryRouter>
         </PwaInstallProvider>

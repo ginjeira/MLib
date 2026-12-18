@@ -17,14 +17,20 @@ import { InvitePage } from './routes/InvitePage';
 import { OnboardingPage } from './routes/OnboardingPage';
 import { AdminPage } from './routes/AdminPage';
 import { AccountPage } from './routes/AccountPage';
+import type { PlayerEngine } from './audio/engine';
 
-export function App() {
+export interface AppProps {
+  playerEngine?: PlayerEngine;
+  playerEngineFactory?: (profileId: string | null) => PlayerEngine;
+}
+
+export function App({ playerEngine, playerEngineFactory }: AppProps = {}) {
   return (
     <Routes>
       <Route path="login" element={<LoginPage />} />
       <Route path="bootstrap" element={<BootstrapPage />} />
       <Route path="invite" element={<InvitePage />} />
-      <Route element={<ProtectedLayout />}>
+      <Route element={<ProtectedLayout playerEngine={playerEngine} playerEngineFactory={playerEngineFactory} />}>
         <Route index element={<HomePage />} />
         <Route path="library" element={<LibraryPage />} />
         <Route path="library/playlists/:playlistId" element={<PlaylistDetailPage />} />
