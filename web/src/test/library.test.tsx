@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type {
@@ -8,6 +8,8 @@ import type {
   Playlist,
   Track,
 } from '../api/types';
+import { AddToPlaylistDialog } from '../components/library/AddToPlaylistDialog';
+import { I18nProvider } from '../i18n/I18nProvider';
 import { createDeferred, jsonResponse, renderApp } from './testUtils';
 
 const trackZ: Track = {
@@ -415,6 +417,179 @@ describe('library favorites and add-to-playlist', () => {
       await screen.findByText('Faixa adicionada à playlist «Playlist Um».'),
     ).toBeInTheDocument();
     expect(calls.some((call) => call.url === '/api/library/playlists?limit=100')).toBe(true);
+  });
+
+  it('creates a new playlist inline from the row action and adds the track', async () => {
+    const user = userEvent.setup();
+    let createBody: unknown = null;
+    let createInit: RequestInit | undefined;
+    installLibraryFetch({
+      onPlaylistCreate: (init) => {
+        createInit = init;
+        createBody = JSON.parse(String(init?.body));
+        const body = createBody as { name: string };
+        return jsonResponse(
+          { playlist: { ...playlists[0], id: 'p2', name: body.name, trackCount: 1 } },
+          { status: 201 },
+        );
+      },
+    });
+    renderApp('/library');
+    const table = await screen.findByRole('table', { name: 'Faixas' });
+    await user.click(within(table).getByRole('button', { name: 'Adicionar Zulu a playlist' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Adicionar a playlist' });
+    expect(within(dialog).getByLabelText('Playlist')).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Criar nova playlist' }));
+    expect(within(dialog).getByRole('heading', { name: 'Nova playlist' })).toBeInTheDocument();
+    const nameInput = within(dialog).getByLabelText('Nome');
+    expect(nameInput).toHaveAttribute('maxlength', '80');
+    await user.type(nameInput, '  Nova Mix  ');
+    await user.click(within(dialog).getByRole('button', { name: 'Criar e adicionar' }));
+
+    await waitFor(() => {
+      expect(createBody).toEqual({ name: 'Nova Mix', trackIds: ['t2'] });
+    });
+    expect(createInit?.credentials).toBe('include');
+    expect((createInit?.headers as Record<string, string>)['X-CSRF-Token']).toBe(
+      'csrf-default-token',
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(
+      await screen.findByText('Faixa adicionada à playlist «Nova Mix».'),
+    ).toBeInTheDocument();
+  });
+
+  it('offers inline creation when the user has no playlists', async () => {
+    const user = userEvent.setup();
+    let createBody: unknown = null;
+    installLibraryFetch({
+      playlists: [],
+      onPlaylistCreate: (init) => {
+        createBody = JSON.parse(String(init?.body));
+        const body = createBody as { name: string };
+        return jsonResponse(
+          { playlist: { ...playlists[0], id: 'p-new', name: body.name, trackCount: 1 } },
+          { status: 201 },
+        );
+      },
+    });
+    renderApp('/library');
+    const table = await screen.findByRole('table', { name: 'Faixas' });
+    await user.click(within(table).getByRole('button', { name: 'Adicionar Zulu a playlist' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Adicionar a playlist' });
+    expect(within(dialog).getByText('Ainda não tens playlists.')).toBeInTheDocument();
+    expect(
+      within(dialog).getByText('Cria uma playlist nova para adicionar já as faixas selecionadas.'),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText('Playlist')).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Criar nova playlist' }));
+    await user.type(within(dialog).getByLabelText('Nome'), 'Primeira Mix');
+    await user.type(within(dialog).getByLabelText('Descrição'), 'Descrição da primeira');
+    await user.click(within(dialog).getByLabelText('Ativar mistura (SmartMix)'));
+    await user.click(within(dialog).getByRole('button', { name: 'Criar e adicionar' }));
+
+    await waitFor(() => {
+      expect(createBody).toEqual({
+        name: 'Primeira Mix',
+        description: 'Descrição da primeira',
+        mixEnabled: true,
+        trackIds: ['t2'],
+      });
+    });
+    expect(
+      await screen.findByText('Faixa adicionada à playlist «Primeira Mix».'),
+    ).toBeInTheDocument();
+  });
+
+  it('blocks blank names, surfaces API errors, clears them on edit and supports back/cancel', async () => {
+    const user = userEvent.setup();
+    let createCalls = 0;
+    installLibraryFetch({
+      onPlaylistCreate: () => {
+        createCalls += 1;
+        return jsonResponse(
+          { error: { code: 'validation_error', message: 'Field name is invalid.' } },
+          { status: 400 },
+        );
+      },
+    });
+    renderApp('/library');
+    const table = await screen.findByRole('table', { name: 'Faixas' });
+    await user.click(within(table).getByRole('button', { name: 'Adicionar Zulu a playlist' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Adicionar a playlist' });
+    await user.click(within(dialog).getByRole('button', { name: 'Criar nova playlist' }));
+
+    await user.click(within(dialog).getByRole('button', { name: 'Criar e adicionar' }));
+    expect(
+      within(dialog).getByText('Introduz um nome para a playlist.'),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Nome')).toHaveFocus();
+    expect(createCalls).toBe(0);
+
+    await user.type(within(dialog).getByLabelText('Nome'), '   ');
+    await user.click(within(dialog).getByRole('button', { name: 'Criar e adicionar' }));
+    expect(
+      within(dialog).getByText('Introduz um nome para a playlist.'),
+    ).toBeInTheDocument();
+    expect(createCalls).toBe(0);
+
+    await user.type(within(dialog).getByLabelText('Nome'), 'Erro');
+    await user.click(within(dialog).getByRole('button', { name: 'Criar e adicionar' }));
+    await waitFor(() => expect(createCalls).toBe(1));
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert).toHaveTextContent('Pedido inválido.');
+    expect(alert).toHaveTextContent('Field name is invalid.');
+
+    await user.type(within(dialog).getByLabelText('Nome'), ' 2');
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Voltar' }));
+    expect(within(dialog).getByLabelText('Playlist')).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: 'Criar nova playlist' }),
+    ).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Criar nova playlist' }));
+    const cancelButtons = within(dialog).getAllByRole('button', { name: 'Cancelar' });
+    await user.click(cancelButtons[cancelButtons.length - 1] as HTMLElement);
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+  });
+
+  it('disables submit with empty trackIds and creates with multiple trackIds', async () => {
+    const user = userEvent.setup();
+    let createBody: unknown = null;
+    installLibraryFetch({
+      onPlaylistCreate: (init) => {
+        createBody = JSON.parse(String(init?.body));
+        return jsonResponse({ playlist: playlists[0] }, { status: 201 });
+      },
+    });
+    const { rerender } = render(
+      <I18nProvider>
+        <AddToPlaylistDialog open trackIds={[]} onClose={() => undefined} />
+      </I18nProvider>,
+    );
+    const dialog = await screen.findByRole('dialog', { name: 'Adicionar a playlist' });
+    await user.click(within(dialog).getByRole('button', { name: 'Criar nova playlist' }));
+    await user.type(within(dialog).getByLabelText('Nome'), 'Multi');
+    expect(within(dialog).getByRole('button', { name: 'Criar e adicionar' })).toBeDisabled();
+
+    rerender(
+      <I18nProvider>
+        <AddToPlaylistDialog open trackIds={['t2', 't1', 't2']} onClose={() => undefined} />
+      </I18nProvider>,
+    );
+    expect(within(dialog).getByRole('button', { name: 'Criar e adicionar' })).toBeEnabled();
+    await user.click(within(dialog).getByRole('button', { name: 'Criar e adicionar' }));
+    await waitFor(() => {
+      expect(createBody).toEqual({ name: 'Multi', trackIds: ['t2', 't1', 't2'] });
+    });
   });
 });
 
