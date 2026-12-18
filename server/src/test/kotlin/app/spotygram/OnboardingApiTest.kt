@@ -650,6 +650,7 @@ class OnboardingApiTest {
                 "/api/onboarding/destination",
                 "/api/onboarding/cloud-sync",
                 "/api/onboarding/sources",
+                "/api/onboarding/reconfigure",
                 "/api/onboarding/complete",
             )
         for (path in writes) {
@@ -1318,6 +1319,259 @@ class OnboardingApiTest {
         val session = json(request("/api/auth/session", cookie = boot.cookie))
         assertFalse(session.getBoolean("setupRequired"))
     }
+
+    @Test
+    fun reconfigureReopensDestinationAndSourcesFromReadyPreservingProfileData() {
+        val boot = bootstrap()
+        val runtime = provider.runtime(boot.profileId)
+        prepareChats(runtime)
+        runtime.botPresent = true
+        loginTelegramToReady(boot, runtime)
+        postOk("/api/onboarding/bot/check", boot)
+        postOk("/api/onboarding/bot/start", boot)
+        postOk("/api/onboarding/destination", boot, JSONObject().put("chatId", "500"))
+        postOk("/api/onboarding/sources", boot, JSONObject().put("sourceIds", JSONArray().put("600")))
+        postOk(
+            "/api/onboarding/cloud-sync",
+            boot,
+            JSONObject().put("mode", "restore").put("recoveryCode", "SECRET-RECOVERY-CODE-XYZ"),
+        )
+        waitFor(boot) {
+            it.getJSONObject("indexing").getString("state") == "done" &&
+                !it.getJSONObject("indexing").getBoolean("active")
+        }
+        postOk("/api/onboarding/complete", boot)
+        waitFor(boot) {
+            it.getJSONObject("indexing").getString("state") == "done" &&
+                !it.getJSONObject("indexing").getBoolean("active")
+        }
+        val readySession = json(request("/api/auth/session", cookie = boot.cookie))
+        assertFalse(readySession.getBoolean("setupRequired"))
+        assertEquals("ready", readySession.getJSONObject("profile").getString("setupState"))
+        val readyAt = profileReadyAt(boot.profileId)
+        assertTrue(readyAt > 0)
+
+        val raw = ServerDatabase(config.serverDbFile)
+        try {
+            raw.execSQL(
+                "UPDATE server_profiles SET updated_at=1234 WHERE id=?",
+                arrayOf<Any?>(boot.profileId),
+            )
+        } finally {
+            raw.close()
+        }
+        val preservedColumns =
+            listOf(
+                "telegram_user_id",
+                "telegram_username",
+                "telegram_linked_at",
+                "bot_username",
+                "bot_status",
+                "destination_id",
+                "destination_title",
+                "destination_can_post",
+                "cloud_sync_mode",
+                "cloud_sync_state",
+                "cloud_sync_message",
+                "indexing_state",
+                "indexing_processed",
+                "indexing_total",
+                "ready_at",
+            )
+        val before = profileColumns(boot.profileId, preservedColumns)
+        val beforeSources =
+            ServerDatabase(config.serverDbFile).use { db ->
+                db.rawQuery(
+                    "SELECT chat_id,title,selected FROM onboarding_sources WHERE profile_id=? ORDER BY chat_id",
+                    arrayOf(boot.profileId.toString()),
+                ).use { cursor ->
+                    buildList {
+                        while (cursor.moveToNext()) add(listOf(cursor.getLong(0), cursor.getString(1), cursor.getInt(2)))
+                    }
+                }
+            }
+
+        val invalidTarget =
+            post(
+                "/api/onboarding/reconfigure",
+                JSONObject().put("target", "other"),
+                boot.cookie,
+                boot.csrf,
+            )
+        assertEquals(400, invalidTarget.statusCode())
+        assertEquals("validation_error", errorCode(invalidTarget))
+        assertEquals("ready", status(boot).getString("state"))
+
+        val reconfigured = postOk("/api/onboarding/reconfigure", boot)
+        assertEquals("pending_destination", reconfigured.getString("state"))
+        assertTrue(reconfigured.getBoolean("telegramLinked"))
+        assertEquals("ready", reconfigured.getJSONObject("telegram").getString("status"))
+        assertEquals("present", reconfigured.getJSONObject("bot").getString("status"))
+        assertEquals("500", reconfigured.getJSONObject("destination").getString("id"))
+        assertEquals("Music Group", reconfigured.getJSONObject("destination").getString("title"))
+        assertTrue(reconfigured.getJSONObject("destination").getBoolean("canPost"))
+        assertEquals(1, reconfigured.getJSONArray("sources").length())
+        assertEquals("restored", reconfigured.getJSONObject("cloudsync").getString("state"))
+        assertTrue(reconfigured.getJSONObject("cloudsync").getBoolean("available"))
+        assertEquals(before, profileColumns(boot.profileId, preservedColumns))
+        assertEquals(readyAt, profileReadyAt(boot.profileId))
+        val updated =
+            profileColumns(boot.profileId, listOf("updated_at")).single().single().toString().toLong()
+        assertTrue(updated > 1234)
+        val afterSources =
+            ServerDatabase(config.serverDbFile).use { db ->
+                db.rawQuery(
+                    "SELECT chat_id,title,selected FROM onboarding_sources WHERE profile_id=? ORDER BY chat_id",
+                    arrayOf(boot.profileId.toString()),
+                ).use { cursor ->
+                    buildList {
+                        while (cursor.moveToNext()) add(listOf(cursor.getLong(0), cursor.getString(1), cursor.getInt(2)))
+                    }
+                }
+            }
+        assertEquals(beforeSources, afterSources)
+
+        val sessionAfterReconfigure = json(request("/api/auth/session", cookie = boot.cookie))
+        assertTrue(sessionAfterReconfigure.getBoolean("setupRequired"))
+        assertEquals(
+            "pending_destination",
+            sessionAfterReconfigure.getJSONObject("profile").getString("setupState"),
+        )
+
+        val destination =
+            postOk("/api/onboarding/destination", boot, JSONObject().put("chatId", "700"))
+        assertEquals("pending_sources", destination.getString("state"))
+        assertEquals("MLib Archive", destination.getJSONObject("destination").getString("title"))
+
+        val gate = CompletableFuture<Unit>()
+        val entered = CompletableFuture<Unit>()
+        runtime.indexGate = gate
+        runtime.indexStarted = entered
+        val indexCallsBefore = runtime.indexCalls
+        val sources =
+            postOk("/api/onboarding/sources", boot, JSONObject().put("sourceIds", JSONArray().put("700")))
+        assertEquals("pending_sources", sources.getString("state"))
+        entered.get()
+        assertTrue(runtime.indexCalls > indexCallsBefore)
+        val running = waitFor(boot) { it.getJSONObject("indexing").getString("state") == "running" }
+        assertTrue(running.getJSONObject("indexing").getBoolean("active"))
+        gate.complete(Unit)
+        runtime.indexGate = null
+        runtime.indexStarted = null
+        waitFor(boot) {
+            it.getJSONObject("indexing").getString("state") == "done" &&
+                !it.getJSONObject("indexing").getBoolean("active")
+        }
+        val completed = postOk("/api/onboarding/complete", boot)
+        assertEquals("ready", completed.getString("state"))
+        assertFalse(completed.getBoolean("canComplete"))
+        assertEquals(readyAt, profileReadyAt(boot.profileId))
+        val sessionAfterComplete = json(request("/api/auth/session", cookie = boot.cookie))
+        assertFalse(sessionAfterComplete.getBoolean("setupRequired"))
+        assertEquals("ready", sessionAfterComplete.getJSONObject("profile").getString("setupState"))
+
+        val sourcesOnly =
+            postOk(
+                "/api/onboarding/reconfigure",
+                boot,
+                JSONObject().put("target", "sources"),
+            )
+        assertEquals("pending_sources", sourcesOnly.getString("state"))
+        val sessionAfterSources = json(request("/api/auth/session", cookie = boot.cookie))
+        assertTrue(sessionAfterSources.getBoolean("setupRequired"))
+        assertEquals(
+            "pending_sources",
+            sessionAfterSources.getJSONObject("profile").getString("setupState"),
+        )
+        val indexCallsBeforeSources = runtime.indexCalls
+        val sourcesAgain =
+            postOk("/api/onboarding/sources", boot, JSONObject().put("sourceIds", JSONArray().put("700")))
+        assertEquals("pending_sources", sourcesAgain.getString("state"))
+        waitFor(boot) { runtime.indexCalls > indexCallsBeforeSources }
+        waitFor(boot) {
+            it.getJSONObject("indexing").getString("state") == "done" &&
+                !it.getJSONObject("indexing").getBoolean("active")
+        }
+        val completedAgain = postOk("/api/onboarding/complete", boot)
+        assertEquals("ready", completedAgain.getString("state"))
+        assertEquals(readyAt, profileReadyAt(boot.profileId))
+        assertFalse(json(request("/api/auth/session", cookie = boot.cookie)).getBoolean("setupRequired"))
+    }
+
+    @Test
+    fun reconfigureRejectsNonReadyStateAndActiveIndexing() {
+        val boot = bootstrap()
+        val runtime = provider.runtime(boot.profileId)
+        prepareChats(runtime)
+        val notReady =
+            post(
+                "/api/onboarding/reconfigure",
+                JSONObject().put("target", "destination"),
+                boot.cookie,
+                boot.csrf,
+            )
+        assertEquals(409, notReady.statusCode())
+        assertEquals("invalid_state", errorCode(notReady))
+
+        runtime.botPresent = true
+        loginTelegramToReady(boot, runtime)
+        assertEquals("pending_destination", status(boot).getString("state"))
+        val stillNotReady = post("/api/onboarding/reconfigure", JSONObject(), boot.cookie, boot.csrf)
+        assertEquals(409, stillNotReady.statusCode())
+        assertEquals("invalid_state", errorCode(stillNotReady))
+
+        val gate = CompletableFuture<Unit>()
+        val entered = CompletableFuture<Unit>()
+        runtime.indexGate = gate
+        runtime.indexStarted = entered
+        postOk("/api/onboarding/bot/check", boot)
+        postOk("/api/onboarding/bot/start", boot)
+        postOk("/api/onboarding/destination", boot, JSONObject().put("chatId", "500"))
+        postOk("/api/onboarding/sources", boot, JSONObject().put("sourceIds", JSONArray().put("600")))
+        entered.get()
+        val complete = postOk("/api/onboarding/complete", boot)
+        assertEquals("ready", complete.getString("state"))
+        assertTrue(complete.getJSONObject("indexing").getBoolean("active"))
+
+        val busy = post("/api/onboarding/reconfigure", JSONObject(), boot.cookie, boot.csrf)
+        assertEquals(409, busy.statusCode())
+        assertEquals("indexing_busy", errorCode(busy))
+        assertEquals("ready", status(boot).getString("state"))
+        assertTrue(status(boot).getJSONObject("indexing").getBoolean("active"))
+        assertFalse(json(request("/api/auth/session", cookie = boot.cookie)).getBoolean("setupRequired"))
+
+        gate.complete(Unit)
+        runtime.indexGate = null
+        runtime.indexStarted = null
+        waitFor(boot) {
+            it.getJSONObject("indexing").getString("state") == "done" &&
+                !it.getJSONObject("indexing").getBoolean("active")
+        }
+        val reconfigured = postOk("/api/onboarding/reconfigure", boot)
+        assertEquals("pending_destination", reconfigured.getString("state"))
+    }
+
+    private fun profileReadyAt(profileId: Long): Long =
+        ServerDatabase(config.serverDbFile).use { db ->
+            db.rawQuery(
+                "SELECT COALESCE(ready_at,0) FROM server_profiles WHERE id=?",
+                arrayOf(profileId.toString()),
+            ).use {
+                assertTrue(it.moveToFirst())
+                it.getLong(0)
+            }
+        }
+
+    private fun profileColumns(profileId: Long, columns: List<String>): List<List<Any?>> =
+        ServerDatabase(config.serverDbFile).use { db ->
+            db.rawQuery(
+                "SELECT ${columns.joinToString(",")} FROM server_profiles WHERE id=?",
+                arrayOf(profileId.toString()),
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                listOf(columns.indices.map { index -> runCatching { cursor.getString(index) }.getOrNull() })
+            }
+        }
 
     @Test
     fun completeValidatesPrerequisitesAndIndexingFailureState() {

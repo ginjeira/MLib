@@ -563,6 +563,9 @@ class HttpApi(
                     }
                 onboarding.setSources(session.profile.id, ids)
             }
+            "/api/onboarding/reconfigure" -> onboardingPost(exchange) { session, body ->
+                onboarding.reconfigure(session.profile.id, optionalString(body, "target"))
+            }
             "/api/onboarding/complete" -> onboardingPost(exchange) { session, _ ->
                 onboarding.complete(session.profile.id)
             }

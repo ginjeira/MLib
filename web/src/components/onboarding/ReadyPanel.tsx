@@ -1,9 +1,12 @@
 import { Link } from 'react-router-dom';
-import { CheckCircle2 } from 'lucide-react';
-import type { Account, IndexingStatus } from '../../api/types';
+import { CheckCircle2, RefreshCw } from 'lucide-react';
+import type { Account, ApiError, IndexingStatus } from '../../api/types';
 import { useI18n } from '../../i18n/I18nProvider';
 import type { TranslationKey } from '../../i18n/translations';
-import type { NormalizedOnboardingStatus } from '../../utils/onboarding';
+import {
+  onboardingErrorMessage,
+  type NormalizedOnboardingStatus,
+} from '../../utils/onboarding';
 
 const INDEXING_STATE_KEYS: Record<IndexingStatus, TranslationKey> = {
   idle: 'onboarding.indexing.state.idle',
@@ -15,9 +18,17 @@ const INDEXING_STATE_KEYS: Record<IndexingStatus, TranslationKey> = {
 export function ReadyPanel({
   data,
   account,
+  busy,
+  actionError,
+  rateRemaining,
+  onReconfigure,
 }: {
   data: NormalizedOnboardingStatus;
   account: Account | null;
+  busy: boolean;
+  actionError: ApiError | null;
+  rateRemaining: number;
+  onReconfigure: () => Promise<unknown>;
 }) {
   const { t } = useI18n();
   const selectedSources = data.sources.filter((source) => source.selected);
@@ -88,10 +99,29 @@ export function ReadyPanel({
           </dd>
         </div>
       </dl>
+      {actionError && (
+        <div className="alert alert-danger" role="alert" aria-live="assertive">
+          <p>{onboardingErrorMessage(t, actionError, rateRemaining)}</p>
+          <p className="error-code">
+            {t('settings.errorCode')}: {actionError.code}
+          </p>
+        </div>
+      )}
+      <p className="muted">{t('onboarding.reconfigureHint')}</p>
       <div className="actions">
         <Link to="/" className="button button-primary">
           {t('onboarding.continue')}
         </Link>
+        <button
+          type="button"
+          className="button"
+          onClick={() => void onReconfigure()}
+          disabled={busy || rateRemaining > 0}
+          aria-busy={busy}
+        >
+          <RefreshCw size={18} aria-hidden="true" />
+          {busy ? t('onboarding.reconfiguring') : t('onboarding.reconfigure')}
+        </button>
       </div>
     </section>
   );

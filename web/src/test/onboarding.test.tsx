@@ -9,7 +9,7 @@ import type {
 } from '../api/types';
 import { translate } from '../i18n/translations';
 import { normalizeOnboardingStatus, onboardingErrorMessage } from '../utils/onboarding';
-import { jsonResponse, renderApp } from './testUtils';
+import { createDeferred, jsonResponse, renderApp } from './testUtils';
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 
@@ -1114,6 +1114,262 @@ describe('onboarding sources, CloudSync and indexing', () => {
     ).toBeInTheDocument();
   });
 
+  it('reconfigures from ready, picks MLib Archive, saves sources and completes', async () => {
+    let reconfigureBody: unknown;
+    let reconfigureHeaders: Record<string, string> = {};
+    let destinationBody: unknown;
+    let sourcesBody: unknown;
+    let completeBody: unknown;
+    let sessionCalls = 0;
+    let currentStatus = baseStatus({
+      state: 'ready',
+      telegramLinked: true,
+      telegram: { status: 'ready', phoneMasked: '+351 *** 678' },
+      bot: { username: 'mlib_bot', status: 'present' },
+      destinationConfigured: true,
+      destination: { id: 'old-dest', title: 'Destino Antigo', canPost: true },
+      cloudsync: { available: true, state: 'restored', message: null },
+      sources: [{ id: 'old-source', title: 'Fonte Antiga', selected: true }],
+      indexing: {
+        active: false,
+        state: 'done',
+        processed: 2,
+        total: 2,
+        currentTitle: null,
+        message: null,
+      },
+      canComplete: false,
+    });
+    let currentSession = readySession;
+    const fetchMock = stubApi({
+      'GET /api/onboarding/status': () => jsonResponse(currentStatus),
+      'GET /api/auth/session': () => {
+        sessionCalls += 1;
+        return jsonResponse(currentSession);
+      },
+      'POST /api/onboarding/reconfigure': (init) => {
+        reconfigureBody = JSON.parse(String(init?.body));
+        reconfigureHeaders = init?.headers as Record<string, string>;
+        currentSession = authenticatedSession({
+          setupRequired: true,
+          setupState: 'pending_destination',
+          csrfToken: 'csrf-pending',
+        });
+        currentStatus = baseStatus({
+          state: 'pending_destination',
+          telegramLinked: true,
+          telegram: { status: 'ready', phoneMasked: '+351 *** 678' },
+          bot: { username: 'mlib_bot', status: 'present' },
+          destinationConfigured: true,
+          destination: { id: 'old-dest', title: 'Destino Antigo', canPost: true },
+          cloudsync: { available: true, state: 'restored', message: null },
+          sources: [{ id: 'old-source', title: 'Fonte Antiga', selected: true }],
+        });
+        return jsonResponse(currentStatus);
+      },
+      'GET /api/onboarding/chats?role=destination&query=': () =>
+        jsonResponse({
+          items: [
+            {
+              id: 'archive-1',
+              title: 'MLib Archive',
+              type: 'channel',
+              canPost: true,
+              isMember: true,
+              isOwnerOrAdmin: true,
+            },
+            {
+              id: 'blocked-1',
+              title: 'Canal Bloqueado',
+              type: 'channel',
+              canPost: false,
+              isMember: true,
+              isOwnerOrAdmin: true,
+            },
+          ],
+        }),
+      'POST /api/onboarding/destination': (init) => {
+        destinationBody = JSON.parse(String(init?.body));
+        currentSession = authenticatedSession({
+          setupRequired: true,
+          setupState: 'pending_sources',
+          csrfToken: 'csrf-sources',
+        });
+        currentStatus = baseStatus({
+          state: 'pending_sources',
+          telegramLinked: true,
+          telegram: { status: 'ready', phoneMasked: '+351 *** 678' },
+          bot: { username: 'mlib_bot', status: 'present' },
+          destinationConfigured: true,
+          destination: { id: 'archive-1', title: 'MLib Archive', canPost: true },
+          cloudsync: { available: true, state: 'restored', message: null },
+          sources: [{ id: 'old-source', title: 'Fonte Antiga', selected: true }],
+        });
+        return jsonResponse(currentStatus);
+      },
+      'GET /api/onboarding/chats?role=source&query=': () =>
+        jsonResponse({
+          items: [
+            {
+              id: 'old-source',
+              title: 'Fonte Antiga',
+              type: 'channel',
+              selected: true,
+            },
+            {
+              id: 'archive-1',
+              title: 'MLib Archive',
+              type: 'channel',
+              selected: false,
+            },
+          ],
+        }),
+      'POST /api/onboarding/sources': (init) => {
+        sourcesBody = JSON.parse(String(init?.body));
+        currentStatus = baseStatus({
+          state: 'pending_sources',
+          telegramLinked: true,
+          telegram: { status: 'ready' },
+          bot: { username: 'mlib_bot', status: 'present' },
+          destinationConfigured: true,
+          destination: { id: 'archive-1', title: 'MLib Archive', canPost: true },
+          cloudsync: { available: true, state: 'restored', message: null },
+          sources: [{ id: 'archive-1', title: 'MLib Archive', selected: true }],
+          indexing: {
+            active: false,
+            state: 'done',
+            processed: 1,
+            total: 1,
+            currentTitle: null,
+            message: null,
+          },
+          canComplete: true,
+        });
+        return jsonResponse(currentStatus);
+      },
+      'POST /api/onboarding/complete': (init) => {
+        completeBody = JSON.parse(String(init?.body));
+        currentSession = readySession;
+        currentStatus = baseStatus({
+          state: 'ready',
+          telegramLinked: true,
+          telegram: { status: 'ready' },
+          bot: { username: 'mlib_bot', status: 'present' },
+          destinationConfigured: true,
+          destination: { id: 'archive-1', title: 'MLib Archive', canPost: true },
+          cloudsync: { available: true, state: 'restored', message: null },
+          sources: [{ id: 'archive-1', title: 'MLib Archive', selected: true }],
+          indexing: {
+            active: false,
+            state: 'done',
+            processed: 1,
+            total: 1,
+            currentTitle: null,
+            message: null,
+          },
+          canComplete: false,
+        });
+        return jsonResponse(currentStatus);
+      },
+    });
+    const user = userEvent.setup();
+    renderApp('/onboarding', { session: readySession });
+    const reconfigure = await screen.findByRole('button', {
+      name: 'Reconfigurar destino/origens',
+    });
+    expect(screen.getByText(/Reabre a escolha do destino/)).toBeInTheDocument();
+    const sessionsBefore = sessionCalls;
+    await user.click(reconfigure);
+
+    const archive = await screen.findByRole('radio', { name: /MLib Archive/ });
+    expect(archive).toBeEnabled();
+    expect(screen.getByRole('radio', { name: /Canal Bloqueado/ })).toBeDisabled();
+    expect(reconfigureBody).toEqual({});
+    expect(reconfigureHeaders['X-CSRF-Token']).toBe('csrf-ready');
+    expect(reconfigureHeaders['Content-Type']).toBe('application/json');
+    const reconfigureCall = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url) === '/api/onboarding/reconfigure' && init?.method === 'POST',
+    );
+    expect(reconfigureCall?.[1]?.credentials).toBe('include');
+    expect(sessionCalls).toBeGreaterThan(sessionsBefore);
+
+    await user.click(archive);
+    await user.click(screen.getByRole('button', { name: 'Guardar destino' }));
+    expect(destinationBody).toEqual({ chatId: 'archive-1' });
+    const oldSource = await screen.findByRole('checkbox', { name: /Fonte Antiga/ });
+    expect(oldSource).toBeChecked();
+    await user.click(oldSource);
+    const sourceCheckbox = screen.getByRole('checkbox', { name: /MLib Archive/ });
+    expect(sourceCheckbox).not.toBeChecked();
+    await user.click(sourceCheckbox);
+    expect(sourceCheckbox).toBeChecked();
+    await user.click(
+      screen.getByRole('button', { name: 'Guardar fontes e iniciar indexação' }),
+    );
+    expect(sourcesBody).toEqual({ sourceIds: ['archive-1'] });
+    const complete = await screen.findByRole('button', { name: 'Concluir configuração' });
+    await user.click(complete);
+    expect(completeBody).toEqual({});
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Pronto' }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('MLib Archive').length).toBeGreaterThan(0);
+    expect(sessionCalls).toBeGreaterThan(sessionsBefore + 1);
+  });
+
+  it('shows loading and indexing_busy errors when reconfiguring from ready', async () => {
+    const pending = createDeferred<Response>();
+    stubApi({
+      'GET /api/onboarding/status': () =>
+        jsonResponse(
+          baseStatus({
+            state: 'ready',
+            telegramLinked: true,
+            telegram: { status: 'ready' },
+            bot: { username: 'mlib_bot', status: 'present' },
+            destinationConfigured: true,
+            destination: { id: 'dest', title: 'Destino', canPost: true },
+            cloudsync: { available: true, state: 'none', message: null },
+            sources: [{ id: 's1', title: 'Fonte', selected: true }],
+            indexing: {
+              active: false,
+              state: 'done',
+              processed: 1,
+              total: 1,
+              currentTitle: null,
+              message: null,
+            },
+          }),
+        ),
+      'GET /api/auth/session': () => jsonResponse(readySession),
+      'POST /api/onboarding/reconfigure': () => pending.promise,
+    });
+    const user = userEvent.setup();
+    renderApp('/onboarding', { session: readySession });
+    await user.click(
+      await screen.findByRole('button', { name: 'Reconfigurar destino/origens' }),
+    );
+    const busy = screen.getByRole('button', { name: 'A reconfigurar…' });
+    expect(busy).toBeDisabled();
+    expect(busy).toHaveAttribute('aria-busy', 'true');
+    await act(async () => {
+      pending.resolve(
+        jsonResponse(
+          { error: { code: 'indexing_busy', message: 'Indexing is running.' } },
+          { status: 409 },
+        ),
+      );
+    });
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(
+      'A indexação está em curso. Aguarda que termine antes de reconfigurar.',
+    );
+    expect(
+      await screen.findByRole('button', { name: 'Reconfigurar destino/origens' }),
+    ).toBeEnabled();
+  });
+
   it('refreshes auth when polling transitions the status to ready', async () => {
     vi.useFakeTimers();
     let statusCalls = 0;
@@ -1200,6 +1456,8 @@ describe('onboarding i18n, errors and accessibility', () => {
       'concluir a configuração inicial',
     );
     expect(onboardingErrorMessage(pt, make('invalid_state', 409))).toContain('mudou no servidor');
+    expect(onboardingErrorMessage(pt, make('indexing_busy', 409))).toContain('indexação');
+    expect(onboardingErrorMessage(en, make('indexing_busy', 409))).toContain('Indexing is running');
     expect(onboardingErrorMessage(pt, make('invalid_source'))).toContain('fontes');
     expect(onboardingErrorMessage(pt, make('invalid_destination'))).toContain('destino');
     expect(onboardingErrorMessage(pt, make('source_not_accessible'))).toContain('fontes');

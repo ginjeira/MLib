@@ -295,6 +295,13 @@ export function OnboardingPage() {
     return result !== null;
   };
 
+  const handleReconfigure = async (): Promise<boolean> => {
+    const result = await runMutation(() => apiClient.reconfigureOnboarding());
+    if (result === null) return false;
+    await refresh();
+    return true;
+  };
+
   return (
     <section className="page onboarding-page">
       <header className="page-header">
@@ -454,7 +461,16 @@ export function OnboardingPage() {
             />
           )}
 
-          {data.state === 'ready' && <ReadyPanel data={data} account={account} />}
+          {data.state === 'ready' && (
+            <ReadyPanel
+              data={data}
+              account={account}
+              busy={actionBusy}
+              actionError={actionError}
+              rateRemaining={rateRemaining}
+              onReconfigure={handleReconfigure}
+            />
+          )}
 
           {!['pending_telegram', 'pending_destination', 'pending_sources', 'ready'].includes(
             data.state,

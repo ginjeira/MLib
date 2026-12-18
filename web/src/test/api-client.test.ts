@@ -374,6 +374,8 @@ describe('onboarding API contract', () => {
     await client.updateCloudSync({ mode: 'skip' });
     await client.setOnboardingSources({ sourceIds: ['src-1', 'src-2'] });
     await client.completeOnboarding();
+    await client.reconfigureOnboarding();
+    await client.reconfigureOnboarding({ target: 'sources' });
     const chats = await client.getOnboardingChats('destination', 'fado');
     expect(chats.items[0]).toMatchObject({ id: 'c1', canPost: true });
     const chatsNoQuery = await client.getOnboardingChats('source');
@@ -395,6 +397,8 @@ describe('onboarding API contract', () => {
       ['/api/onboarding/cloud-sync', { mode: 'skip' }],
       ['/api/onboarding/sources', { sourceIds: ['src-1', 'src-2'] }],
       ['/api/onboarding/complete', {}],
+      ['/api/onboarding/reconfigure', {}],
+      ['/api/onboarding/reconfigure', { target: 'sources' }],
     ];
 
     const writes = calls.filter((call) => {
@@ -450,6 +454,10 @@ describe('onboarding API contract', () => {
       field: 'phone',
     });
     await expect(client.completeOnboarding()).rejects.toMatchObject({
+      code: 'invalid_state',
+      status: 409,
+    });
+    await expect(client.reconfigureOnboarding()).rejects.toMatchObject({
       code: 'invalid_state',
       status: 409,
     });

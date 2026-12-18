@@ -43,13 +43,14 @@ Cada perfil liga a sua conta Telegram e fica operacional:
 | `POST /api/onboarding/cloud-sync` | `{mode: "skip" | "restore", recoveryCode?}`; restauro opcional `restoreOnly`. |
 | `POST /api/onboarding/sources` | Guarda `{sourceIds}` e inicia indexação em background. |
 | `POST /api/onboarding/complete` | Valida Telegram/bot/destino/origens e marca o perfil `ready` (inicia/retoma indexação). |
+| `POST /api/onboarding/reconfigure` | Disponível apenas em `ready` (sessão + CSRF); `{target?: "destination" | "sources"}` reabre o passo escolhido (`pending_destination`/`pending_sources`), preservando ligação Telegram/bot/campos/dados e `ready_at`; rejeita indexação ativa com `409 indexing_busy`. |
 | `GET /api/onboarding/chats?role=destination` ou `role=source` com `query=` | Pesquisa chats Telegram filtrados para destino ou origem. |
 
 Rotas de produto: `GET /api/tracks` e `GET /api/stream/{trackId}` com gate `403 setup_required` para sessões incompletas; `ready` usa o runtime/cache do perfil; Bearer W1 mantém o perfil 1.
 
 ## Implementação
 
-- `server/src/main/kotlin/app/spotygram/Onboarding.kt` — serviço/estados de onboarding, normalização de telefone, definições de runtime/provider, `statusJson`, ações Telegram/bot/destino/CloudSync/origens, `complete` e indexação em background.
+- `server/src/main/kotlin/app/spotygram/Onboarding.kt` — serviço/estados de onboarding, normalização de telefone, definições de runtime/provider, `statusJson`, ações Telegram/bot/destino/CloudSync/origens, `complete`, `reconfigure` pós-ready e indexação em background.
 - `server/src/main/kotlin/app/spotygram/ProfileRuntimeManager.kt` — registo preguiçoso de runtimes por perfil com serialização single-active-runtime, cache de média por perfil e fecho limpo.
 - `server/src/main/kotlin/app/spotygram/RealOnboardingRuntime.kt` — adaptador real sobre `SpotygramApp`/Telegram/Library/CloudSync com verificação de identidade Telegram e operações de bot/chat/indexação.
 - `server/src/main/kotlin/app/spotygram/ServerDataMigrator.kt` — migração idempotente legacy para `<data>/profiles/<id>/` + `<data>/server.db`.
@@ -96,3 +97,12 @@ O owner reportou, na validação real do onboarding, que as listas de destino e 
 - **Testes:** servidor **92 testes** e Web **83 testes**, 0 falhas (`OnboardingApiTest`, `OnboardingAdapterTest` e testes de onboarding Web atualizados).
 - **Deploy/validação do owner:** servidor CT de teste reimplantado preservando `/root/mlib-e2e`; o owner concluiu o onboarding com sucesso no ambiente real, com o perfil 1 (`owner GinjMusic`) pronto e destino configurado para o canal `MLib Archive`.
 - **Bug latente conhecido (não corrigido nesta alteração):** Android/desktop partilham ainda o comportamento de `Telegram.rememberChat` para `canPost` em canais e de `Telegram.isOwnerOrAdmin` baseado em `savedChatId`; fica registado para correção partilhada separada.
+
+## Reconfiguração pós-ready — 18-12-2026
+
+Adicionada a ação de reconfiguração para perfis já `ready`, sem alterar o comportamento dos passos existentes:
+
+- **Servidor:** `POST /api/onboarding/reconfigure` (sessão + CSRF, `Cache-Control: no-store`, perfil derivado da sessão) aceita `{target?: "destination" | "sources"}` (por omissão `destination`). Só é permitido em `state=ready`; devolve `409 indexing_busy` quando existe indexação ativa/em curso para o perfil. A atualização altera apenas `setup_state` (para `pending_destination` ou `pending_sources`) e `updated_at`, preservando a ligação Telegram, o estado do bot, os campos/dados do perfil e `ready_at`; devolve o `status` atualizado.
+- **Web:** botão **Reconfigurar destino/origens** disponível em Definições/Conta (`AccountDetails`, apenas para perfil `ready`) e no `ReadyPanel` de `/onboarding`; chama a nova ação com cookie same-origin/CSRF, atualiza a sessão/estado e reabre o wizard; erro `indexing_busy` mapeado em PT-PT/EN.
+- **Testes:** `:server:test` **13 suites / 94 testes, 0 falhas** (novos testes cobrem reconfiguração preservando dados e rejeição de estado não-ready/indexação ativa); Web **9 ficheiros / 88 testes, 0 falhas** (`npm test -- --run`), incluindo fluxo de reconfiguração no onboarding e em Definições.
+- **Deploy:** servidor CT de teste reimplantado preservando `/root/mlib-e2e`.

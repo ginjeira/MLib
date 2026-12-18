@@ -315,6 +315,10 @@ export interface OnboardingDestinationRequest {
   chatId: string;
 }
 
+export interface OnboardingReconfigureRequest {
+  target?: 'destination' | 'sources';
+}
+
 export interface OnboardingCloudSyncRequest {
   mode: 'skip' | 'restore';
   recoveryCode?: string;

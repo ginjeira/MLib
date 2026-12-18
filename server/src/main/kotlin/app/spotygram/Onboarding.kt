@@ -724,6 +724,39 @@ class OnboardingService(
 
     // ---- Chats / destination / sources -------------------------------------
 
+    fun reconfigure(profileId: Long, target: String?): JSONObject {
+        val resolvedTarget = target ?: "destination"
+        if (resolvedTarget != "destination" && resolvedTarget != "sources") {
+            throw ApiError(
+                400,
+                "validation_error",
+                "Field 'target' must be 'destination' or 'sources'.",
+                field = "target",
+            )
+        }
+        val profile = loadProfile(profileId)
+        if (profile.setupState != ServerAuthSchema.STATE_READY) {
+            throw invalidState("Onboarding can only be reconfigured when the profile is ready.")
+        }
+        val indexing =
+            synchronized(indexLock) { profileId in activeIndexing } ||
+                profile.indexingState == "running"
+        if (indexing) {
+            throw ApiError(409, "indexing_busy", "Indexing is currently running for this profile.")
+        }
+        val nextState =
+            when (resolvedTarget) {
+                "destination" -> ServerAuthSchema.STATE_PENDING_DESTINATION
+                else -> ServerAuthSchema.STATE_PENDING_SOURCES
+            }
+        val now = clock()
+        db.execSQL(
+            "UPDATE server_profiles SET setup_state=?, updated_at=? WHERE id=?",
+            arrayOf<Any?>(nextState, now, profileId),
+        )
+        return statusJson(profileId)
+    }
+
     fun chats(profileId: Long, role: String, query: String): JSONObject {
         if (role != "destination" && role != "source") {
             throw ApiError(400, "validation_error", "Field 'role' must be destination or source.", field = "role")

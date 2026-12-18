@@ -17,6 +17,7 @@ import {
   type OnboardingChatsResponse,
   type OnboardingCloudSyncRequest,
   type OnboardingDestinationRequest,
+  type OnboardingReconfigureRequest,
   type OnboardingSourcesRequest,
   type OnboardingStatusResponse,
   type SessionResponse,
@@ -96,6 +97,10 @@ export interface ApiClient {
     signal?: AbortSignal,
   ): Promise<OnboardingStatusResponse>;
   completeOnboarding(signal?: AbortSignal): Promise<OnboardingStatusResponse>;
+  reconfigureOnboarding(
+    body?: OnboardingReconfigureRequest,
+    signal?: AbortSignal,
+  ): Promise<OnboardingStatusResponse>;
   getOnboardingChats(
     role: 'destination' | 'source',
     query?: string,
@@ -394,6 +399,16 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       sendJson<OnboardingStatusResponse>('/api/onboarding/complete', 'POST', {}, {
         signal,
       }),
+    reconfigureOnboarding: (
+      body?: OnboardingReconfigureRequest,
+      signal?: AbortSignal,
+    ) =>
+      sendJson<OnboardingStatusResponse>(
+        '/api/onboarding/reconfigure',
+        'POST',
+        body ?? {},
+        { signal },
+      ),
     getOnboardingChats: (
       role: 'destination' | 'source',
       query?: string,

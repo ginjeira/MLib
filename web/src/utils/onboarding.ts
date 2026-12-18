@@ -217,6 +217,8 @@ export function onboardingErrorMessage(
         : t('onboarding.error.rateLimited');
     case 'telegram_busy':
       return t('onboarding.error.telegramBusy');
+    case 'indexing_busy':
+      return t('onboarding.error.indexingBusy');
     case 'expired':
     case 'code_expired':
     case 'qr_expired':
