@@ -462,21 +462,123 @@ class OnboardingApiTest {
     }
 
     private fun prepareChats(runtime: FakeRuntime) {
-        val dest = ChatInfo(500L, "Music Group", "supergroup", canPost = true, isMember = true)
-        val readOnly = ChatInfo(501L, "Read Only", "channel", canPost = false, isMember = true)
-        val bot = ChatInfo(502L, "MusicsHuntersbot", "private", canPost = true, isMember = true, isBot = true)
-        val sync = ChatInfo(503L, "mlib-syncabc", "channel", canPost = true, isMember = true, isSyncStorage = true)
-        val sourceA = ChatInfo(600L, "Source A", "supergroup", canPost = false, isMember = true)
-        val sourceB = ChatInfo(601L, "Source B", "channel", canPost = false, isMember = true)
-        val notMember = ChatInfo(602L, "No Access", "channel", canPost = false, isMember = false)
-        runtime.chats += listOf(dest, readOnly, bot, sync, sourceA, sourceB, notMember)
-        runtime.inspected[dest.id] = dest
-        runtime.inspected[readOnly.id] = readOnly
-        runtime.inspected[bot.id] = bot
-        runtime.inspected[sync.id] = sync
-        runtime.inspected[sourceA.id] = sourceA
-        runtime.inspected[sourceB.id] = sourceB
-        runtime.inspected[notMember.id] = notMember
+        val dest =
+            ChatInfo(
+                500L,
+                "Music Group",
+                "supergroup",
+                canPost = true,
+                isMember = true,
+                isOwnerOrAdmin = true,
+            )
+        val readOnly =
+            ChatInfo(
+                501L,
+                "Read Only",
+                "channel",
+                canPost = false,
+                isMember = true,
+                isOwnerOrAdmin = true,
+            )
+        val bot =
+            ChatInfo(
+                502L,
+                "MusicsHuntersbot",
+                "private",
+                canPost = true,
+                isMember = true,
+                isBot = true,
+                isOwnerOrAdmin = false,
+            )
+        val sync =
+            ChatInfo(
+                503L,
+                "mlib-syncabc",
+                "channel",
+                canPost = true,
+                isMember = true,
+                isSyncStorage = true,
+                isOwnerOrAdmin = true,
+            )
+        val contact =
+            ChatInfo(
+                504L,
+                "Saved Contact",
+                "private",
+                canPost = true,
+                isMember = true,
+                isOwnerOrAdmin = false,
+            )
+        val memberOnly =
+            ChatInfo(
+                505L,
+                "Member Group",
+                "supergroup",
+                canPost = false,
+                isMember = true,
+                isOwnerOrAdmin = false,
+            )
+        val sourceA =
+            ChatInfo(
+                600L,
+                "Source A",
+                "supergroup",
+                canPost = false,
+                isMember = true,
+                isOwnerOrAdmin = true,
+            )
+        val sourceB =
+            ChatInfo(
+                601L,
+                "Source B",
+                "channel",
+                canPost = false,
+                isMember = true,
+                isOwnerOrAdmin = true,
+            )
+        val notMember =
+            ChatInfo(
+                602L,
+                "No Access",
+                "channel",
+                canPost = false,
+                isMember = false,
+                isOwnerOrAdmin = false,
+            )
+        val archive =
+            ChatInfo(
+                700L,
+                "MLib Archive",
+                "channel",
+                canPost = true,
+                isMember = true,
+                isOwnerOrAdmin = true,
+            )
+        val ownedGroup =
+            ChatInfo(
+                701L,
+                "Owned Group",
+                "group",
+                canPost = true,
+                isMember = true,
+                isOwnerOrAdmin = true,
+            )
+        val chats =
+            listOf(
+                dest,
+                readOnly,
+                bot,
+                sync,
+                contact,
+                memberOnly,
+                sourceA,
+                sourceB,
+                notMember,
+                archive,
+                ownedGroup,
+            )
+        runtime.chats += chats
+        chats.forEach { runtime.inspected[it.id] = it }
     }
 
     private fun readyProfile(
@@ -822,12 +924,26 @@ class OnboardingApiTest {
 
         val allDest =
             json(request("/api/onboarding/chats?role=destination", cookie = boot.cookie))
-        val destIds =
+        val destItems =
             (0 until allDest.getJSONArray("items").length())
-                .map { allDest.getJSONArray("items").getJSONObject(it).getString("id") }
+                .map { allDest.getJSONArray("items").getJSONObject(it) }
+        val destIds = destItems.map { it.getString("id") }
+        assertTrue("500" in destIds)
+        assertTrue("700" in destIds)
+        assertTrue("701" in destIds)
+        assertFalse("501" in destIds)
         assertFalse("502" in destIds)
         assertFalse("503" in destIds)
-        assertTrue("500" in destIds)
+        assertFalse("504" in destIds)
+        assertFalse("505" in destIds)
+        assertFalse("600" in destIds)
+        assertFalse("601" in destIds)
+        assertFalse("602" in destIds)
+        val archiveItem = destItems.first { it.getString("id") == "700" }
+        assertEquals("channel", archiveItem.getString("type"))
+        assertTrue(archiveItem.getBoolean("canPost"))
+        assertTrue(archiveItem.getBoolean("isMember"))
+        assertTrue(archiveItem.getBoolean("isOwnerOrAdmin"))
         val badRole = request("/api/onboarding/chats?role=other", cookie = boot.cookie)
         assertEquals(400, badRole.statusCode())
         assertEquals("validation_error", errorCode(badRole))
@@ -859,6 +975,33 @@ class OnboardingApiTest {
             )
         assertEquals(400, syncChat.statusCode())
         assertEquals("invalid_destination", errorCode(syncChat))
+        val privateChat =
+            post(
+                "/api/onboarding/destination",
+                JSONObject().put("chatId", "504"),
+                boot.cookie,
+                boot.csrf,
+            )
+        assertEquals(400, privateChat.statusCode())
+        assertEquals("invalid_destination", errorCode(privateChat))
+        val memberOnlyChat =
+            post(
+                "/api/onboarding/destination",
+                JSONObject().put("chatId", "505"),
+                boot.cookie,
+                boot.csrf,
+            )
+        assertEquals(422, memberOnlyChat.statusCode())
+        assertEquals("cannot_post", errorCode(memberOnlyChat))
+        val notMemberChat =
+            post(
+                "/api/onboarding/destination",
+                JSONObject().put("chatId", "602"),
+                boot.cookie,
+                boot.csrf,
+            )
+        assertEquals(422, notMemberChat.statusCode())
+        assertEquals("cannot_post", errorCode(notMemberChat))
         val missing =
             post(
                 "/api/onboarding/destination",
@@ -881,19 +1024,148 @@ class OnboardingApiTest {
         assertEquals("Music Group", destination.getJSONObject("destination").getString("title"))
         assertTrue(destination.getJSONObject("destination").getBoolean("canPost"))
 
-        // Sources + bot started allow completion; a fresh permission check can still block it.
+        // Sources + bot started allow completion; fresh revalidation can still block it.
         postOk(
             "/api/onboarding/sources",
             boot,
             JSONObject().put("sourceIds", JSONArray().put("600")),
         )
+        runtime.inspected[600L] =
+            ChatInfo(
+                600L,
+                "Source A",
+                "supergroup",
+                canPost = false,
+                isMember = true,
+                isOwnerOrAdmin = false,
+            )
+        val blockedSource = post("/api/onboarding/complete", JSONObject(), boot.cookie, boot.csrf)
+        assertEquals(422, blockedSource.statusCode())
+        assertEquals("source_not_accessible", errorCode(blockedSource))
+        assertEquals("pending_sources", status(boot).getString("state"))
+        runtime.inspected[600L] =
+            ChatInfo(
+                600L,
+                "Source A",
+                "private",
+                canPost = false,
+                isMember = true,
+                isOwnerOrAdmin = true,
+            )
+        val invalidSource = post("/api/onboarding/complete", JSONObject(), boot.cookie, boot.csrf)
+        assertEquals(409, invalidSource.statusCode())
+        assertEquals("invalid_source", errorCode(invalidSource))
+        runtime.inspected[600L] =
+            ChatInfo(
+                600L,
+                "Source A",
+                "supergroup",
+                canPost = false,
+                isMember = true,
+                isOwnerOrAdmin = true,
+            )
         runtime.inspected[500L] =
-            ChatInfo(500L, "Music Group", "supergroup", canPost = false, isMember = true)
+            ChatInfo(
+                500L,
+                "Music Group",
+                "supergroup",
+                canPost = false,
+                isMember = true,
+                isOwnerOrAdmin = true,
+            )
         val blocked = post("/api/onboarding/complete", JSONObject(), boot.cookie, boot.csrf)
         assertEquals(422, blocked.statusCode())
         assertEquals("cannot_post", errorCode(blocked))
         assertEquals("pending_sources", status(boot).getString("state"))
         assertFalse(status(boot).getJSONObject("destination").getBoolean("canPost"))
+    }
+
+    @Test
+    fun mlibArchiveChannelIsListedAndAcceptedForDestinationAndSources() {
+        val boot = bootstrap()
+        val runtime = provider.runtime(boot.profileId)
+        prepareChats(runtime)
+        runtime.botPresent = true
+        loginTelegramToReady(boot, runtime)
+        postOk("/api/onboarding/bot/check", boot)
+        postOk("/api/onboarding/bot/start", boot)
+
+        val destinations =
+            json(
+                request(
+                    "/api/onboarding/chats?role=destination&query=MLib",
+                    cookie = boot.cookie,
+                )
+            ).getJSONArray("items")
+        assertEquals(1, destinations.length())
+        val archiveDestination = destinations.getJSONObject(0)
+        assertEquals("700", archiveDestination.getString("id"))
+        assertEquals("MLib Archive", archiveDestination.getString("title"))
+        assertEquals("channel", archiveDestination.getString("type"))
+        assertTrue(archiveDestination.getBoolean("canPost"))
+        assertTrue(archiveDestination.getBoolean("isMember"))
+        assertTrue(archiveDestination.getBoolean("isOwnerOrAdmin"))
+
+        val sourceItems =
+            json(
+                request(
+                    "/api/onboarding/chats?role=source&query=MLib",
+                    cookie = boot.cookie,
+                )
+            ).getJSONArray("items")
+        assertEquals(1, sourceItems.length())
+        assertEquals("MLib Archive", sourceItems.getJSONObject(0).getString("title"))
+        assertTrue(sourceItems.getJSONObject(0).getBoolean("isOwnerOrAdmin"))
+
+        val destination =
+            postOk("/api/onboarding/destination", boot, JSONObject().put("chatId", "700"))
+        assertEquals("pending_sources", destination.getString("state"))
+        assertEquals("700", destination.getJSONObject("destination").getString("id"))
+        assertTrue(destination.getJSONObject("destination").getBoolean("canPost"))
+
+        val sources =
+            postOk(
+                "/api/onboarding/sources",
+                boot,
+                JSONObject().put("sourceIds", JSONArray().put("700")),
+            )
+        assertEquals(1, sources.getJSONArray("sources").length())
+        assertEquals("MLib Archive", sources.getJSONArray("sources").getJSONObject(0).getString("title"))
+        val ready = postOk("/api/onboarding/complete", boot)
+        assertEquals("ready", ready.getString("state"))
+        assertEquals("MLib Archive", ready.getJSONObject("destination").getString("title"))
+    }
+
+    @Test
+    fun sourceChatsOnlyListOwnerOrAdminGroupsAndChannels() {
+        val boot = bootstrap()
+        val runtime = provider.runtime(boot.profileId)
+        prepareChats(runtime)
+        loginTelegramToReady(boot, runtime)
+
+        val items =
+            json(request("/api/onboarding/chats?role=source", cookie = boot.cookie))
+                .getJSONArray("items")
+        val ids =
+            (0 until items.length()).map { items.getJSONObject(it).getString("id") }.toSet()
+        assertTrue("500" in ids)
+        assertTrue("501" in ids)
+        assertTrue("600" in ids)
+        assertTrue("601" in ids)
+        assertTrue("700" in ids)
+        assertTrue("701" in ids)
+        assertFalse("502" in ids)
+        assertFalse("503" in ids)
+        assertFalse("504" in ids)
+        assertFalse("505" in ids)
+        assertFalse("602" in ids)
+        val archive = (0 until items.length())
+            .map { items.getJSONObject(it) }
+            .first { it.getString("id") == "700" }
+        assertEquals("channel", archive.getString("type"))
+        assertTrue(archive.getBoolean("isMember"))
+        assertTrue(archive.getBoolean("isOwnerOrAdmin"))
+        assertFalse(archive.optBoolean("selected", false))
     }
 
     @Test
@@ -938,6 +1210,33 @@ class OnboardingApiTest {
             )
         assertEquals(400, syncSource.statusCode())
         assertEquals("invalid_source", errorCode(syncSource))
+        val privateSource =
+            post(
+                "/api/onboarding/sources",
+                JSONObject().put("sourceIds", JSONArray().put("504")),
+                boot.cookie,
+                boot.csrf,
+            )
+        assertEquals(400, privateSource.statusCode())
+        assertEquals("invalid_source", errorCode(privateSource))
+        val botSource =
+            post(
+                "/api/onboarding/sources",
+                JSONObject().put("sourceIds", JSONArray().put("502")),
+                boot.cookie,
+                boot.csrf,
+            )
+        assertEquals(400, botSource.statusCode())
+        assertEquals("invalid_source", errorCode(botSource))
+        val memberOnlySource =
+            post(
+                "/api/onboarding/sources",
+                JSONObject().put("sourceIds", JSONArray().put("505")),
+                boot.cookie,
+                boot.csrf,
+            )
+        assertEquals(422, memberOnlySource.statusCode())
+        assertEquals("source_not_accessible", errorCode(memberOnlySource))
 
         val gate = CompletableFuture<Unit>()
         val entered = CompletableFuture<Unit>()

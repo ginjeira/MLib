@@ -696,7 +696,8 @@ describe('onboarding destination step', () => {
     const blocked = screen.getByRole('radio', { name: /Canal Bloqueado/ });
     expect(blocked).toBeDisabled();
     expect(screen.getByText(/Sem permissão para publicar/)).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: /Grupo Duvidoso/ })).toBeEnabled();
+    expect(screen.getByRole('radio', { name: /Grupo Duvidoso/ })).toBeDisabled();
+    expect(screen.getByText(/Permissão de publicação desconhecida/)).toBeInTheDocument();
 
     const search = screen.getByLabelText('Procurar chats de destino');
     await user.type(search, 'fado');
@@ -723,6 +724,68 @@ describe('onboarding destination step', () => {
     expect(
       screen.getByText('Escolhe pelo menos uma fonte de música para o perfil.'),
     ).toBeInTheDocument();
+  });
+
+  it('selects and saves the MLib Archive owner channel and disables missing permissions', async () => {
+    let destinationBody: unknown;
+    stubApi({
+      'GET /api/onboarding/status': () =>
+        jsonResponse(
+          baseStatus({
+            state: 'pending_destination',
+            telegramLinked: true,
+            telegram: { status: 'ready' },
+            bot: { username: 'mlib_bot', status: 'present' },
+          }),
+        ),
+      'GET /api/onboarding/chats?role=destination&query=': () =>
+        jsonResponse({
+          items: [
+            {
+              id: 'archive-1',
+              title: 'MLib Archive',
+              type: 'channel',
+              canPost: true,
+              isMember: true,
+              isOwnerOrAdmin: true,
+            },
+            {
+              id: 'unknown-1',
+              title: 'Sem Permissão',
+              type: 'channel',
+              canPost: null,
+              isMember: true,
+              isOwnerOrAdmin: true,
+            },
+          ],
+        }),
+      'POST /api/onboarding/destination': (init) => {
+        destinationBody = JSON.parse(String(init?.body));
+        return jsonResponse(
+          baseStatus({
+            state: 'pending_sources',
+            telegramLinked: true,
+            telegram: { status: 'ready' },
+            bot: { username: 'mlib_bot', status: 'present' },
+            destinationConfigured: true,
+            destination: { id: 'archive-1', title: 'MLib Archive', canPost: true },
+          }),
+        );
+      },
+      'GET /api/onboarding/chats?role=source&query=': () =>
+        jsonResponse({ items: [] }),
+    });
+    const user = userEvent.setup();
+    renderApp('/onboarding', {
+      session: authenticatedSession({ setupState: 'pending_destination' }),
+    });
+
+    const archive = await screen.findByRole('radio', { name: /MLib Archive/ });
+    expect(archive).toBeEnabled();
+    expect(screen.getByRole('radio', { name: /Sem Permissão/ })).toBeDisabled();
+    await user.click(archive);
+    await user.click(screen.getByRole('button', { name: 'Guardar destino' }));
+    expect(destinationBody).toEqual({ chatId: 'archive-1' });
   });
 });
 
@@ -1138,6 +1201,9 @@ describe('onboarding i18n, errors and accessibility', () => {
     );
     expect(onboardingErrorMessage(pt, make('invalid_state', 409))).toContain('mudou no servidor');
     expect(onboardingErrorMessage(pt, make('invalid_source'))).toContain('fontes');
+    expect(onboardingErrorMessage(pt, make('invalid_destination'))).toContain('destino');
+    expect(onboardingErrorMessage(pt, make('source_not_accessible'))).toContain('fontes');
+    expect(onboardingErrorMessage(pt, make('chat_not_found'))).toContain('não foi encontrado');
     expect(onboardingErrorMessage(pt, make('cloud_sync_failed'))).toContain('sincronização');
     expect(onboardingErrorMessage(pt, make('Telegram is unavailable.'))).toBe(
       'Telegram is unavailable.',

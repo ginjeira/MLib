@@ -11,6 +11,8 @@ import {
 } from '../../utils/onboarding';
 import type { BotOnboardingStatus } from '../../api/types';
 
+const DESTINATION_CHAT_TYPES = new Set(['group', 'supergroup', 'channel']);
+
 const BOT_STATUS_KEYS: Record<BotOnboardingStatus, TranslationKey> = {
   unknown: 'onboarding.bot.status.unknown',
   checking: 'onboarding.bot.status.checking',
@@ -290,7 +292,13 @@ export function DestinationPanel({
             tabIndex={-1}
           >
             {items.map((chat, index) => {
-              const blocked = chat.canPost === false;
+              const canPost = chat.canPost === true;
+              const chatType = typeof chat.type === 'string' ? chat.type.toLowerCase() : '';
+              const blocked =
+                !canPost ||
+                chat.isMember === false ||
+                chat.isOwnerOrAdmin === false ||
+                !DESTINATION_CHAT_TYPES.has(chatType);
               const inputId = `onboarding-destination-chat-${index}`;
               const selected = selectedId === chat.id;
               return (
@@ -315,17 +323,17 @@ export function DestinationPanel({
                       <span className="chat-title">{chat.title}</span>
                       <span className="chat-meta">
                         <span className="pill">{chatTypeLabel(t, chat.type)}</span>
-                        {chat.canPost === true && (
+                        {canPost && (
                           <span className="pill pill-success">
                             {t('onboarding.destination.canPost')}
                           </span>
                         )}
-                        {blocked && (
+                        {chat.canPost === false && (
                           <span className="pill badge-danger">
                             {t('onboarding.destination.cannotPost')}
                           </span>
                         )}
-                        {chat.canPost !== true && !blocked && (
+                        {chat.canPost == null && (
                           <span className="pill">
                             {t('onboarding.destination.unknownPost')}
                           </span>

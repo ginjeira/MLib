@@ -291,6 +291,7 @@ export interface OnboardingChat {
   type: string;
   canPost?: boolean | null;
   isMember?: boolean | null;
+  isOwnerOrAdmin?: boolean | null;
   selected?: boolean;
 }
 

@@ -83,6 +83,7 @@ A W5.1 foi dividida em **W5.1a** (concluída, secção 3) e **W5.1b** (implement
 - **Web:** `npm test -- --run` passou **9 ficheiros / 82 testes, 0 falhas**; `npm run typecheck` e `npm run build` passaram.
 - **Servidor:** `:server:test` passou **12 suites / 87 testes, 0 falhas**, incluindo `OnboardingApiTest`, `ProfileRuntimeManagerTest`, `CloudSyncRestoreTest` e contrato HTTP live com cookie+CSRF/isolamento de perfis.
 - **Desktop:** **121 suites / 1674 testes, 0 falhas** (`MixInteractionQueueTest` re-executado determinístico verde).
+- **Validação real (18-12-2026):** após fix de permissões/filtragem de chats no servidor e Web (listas restritas a chats próprios/admin, `can_post_messages` correto em canais, fail-closed, `MLib Archive` permitido como destino, revalidação em write/complete e Web a desativar `canPost !== true`), servidor **92 testes** e Web **83 testes** verdes; servidor CT de teste reimplantado preservando `/root/mlib-e2e`; owner concluiu onboarding com perfil 1 `owner GinjMusic` pronto e destino `MLib Archive`. Bug latente partilhado Android/desktop (`Telegram.rememberChat`/`Telegram.isOwnerOrAdmin`) registado para correção separada.
 - **Android:** `:app:compileDebugKotlin` passou (com `-PmlibRequireNativeLicenses=false`, opção documentada de compile-only; faltam ficheiros de licença nativos no ambiente local) e `:app:lintDebug` concluiu com `--dependency-verification=lenient` (aviso do classpath do lint).
 
 **Limitações/TODOs conhecidos da W5.1b/W3:**

@@ -47,6 +47,7 @@ data class ChatInfo(
     val isMember: Boolean? = null,
     val isBot: Boolean = false,
     val isSyncStorage: Boolean = false,
+    val isOwnerOrAdmin: Boolean? = null,
 )
 
 sealed interface CloudSyncRestoreResult {
@@ -745,6 +746,7 @@ class OnboardingService(
                                 .put("type", info.type)
                         info.canPost?.let { json.put("canPost", it) }
                         info.isMember?.let { json.put("isMember", it) }
+                        info.isOwnerOrAdmin?.let { json.put("isOwnerOrAdmin", it) }
                         if (role == "source") json.put("selected", info.id in selected)
                         json
                     }
@@ -754,11 +756,14 @@ class OnboardingService(
     }
 
     internal fun filterChats(chats: List<ChatInfo>, role: String): List<ChatInfo> {
-        val seen = mutableSetOf<Long>()
         return chats.asSequence()
-            .filter { seen.add(it.id) }
+            .filter { isAllowedChatType(it.type) }
             .filter { !it.isSyncStorage && !it.title.startsWith("mlib-", ignoreCase = true) }
-            .filter { role != "destination" || !it.isBot }
+            .filter { !it.isBot }
+            .filter { it.isMember == true }
+            .filter { it.isOwnerOrAdmin == true }
+            .filter { role != "destination" || it.canPost == true }
+            .distinctBy { it.id }
             .toList()
     }
 
@@ -774,11 +779,14 @@ class OnboardingService(
             ensureTelegramLinked(profileId, runtime, requireBot = true)
             val info = runtime.inspectChat(chatId)
                 ?: throw ApiError(404, "chat_not_found", "Destination chat was not found.")
-            if (info.isSyncStorage || info.isBot || info.title.startsWith("mlib-", ignoreCase = true)) {
+            if (isInvalidChat(info)) {
                 throw ApiError(400, "invalid_destination", "This chat cannot be used as a destination.")
             }
-            if (info.isMember == false) {
+            if (info.isMember != true) {
                 throw ApiError(422, "cannot_post", "You are not a member of this chat.")
+            }
+            if (info.isOwnerOrAdmin != true) {
+                throw ApiError(422, "cannot_post", "You do not own or administer this chat.")
             }
             if (info.canPost != true) {
                 throw ApiError(422, "cannot_post", "You cannot post to this chat.")
@@ -819,11 +827,14 @@ class OnboardingService(
             for (id in ids) {
                 val info = runtime.inspectChat(id)
                     ?: throw ApiError(404, "chat_not_found", "Source chat was not found.")
-                if (info.isSyncStorage || info.title.startsWith("mlib-", ignoreCase = true)) {
+                if (isInvalidChat(info)) {
                     throw ApiError(400, "invalid_source", "This chat cannot be used as a source.")
                 }
-                if (info.isMember == false) {
+                if (info.isMember != true) {
                     throw ApiError(422, "source_not_accessible", "You do not have access to this chat.")
+                }
+                if (info.isOwnerOrAdmin != true) {
+                    throw ApiError(422, "source_not_accessible", "You do not own or administer this chat.")
                 }
                 infos += info
             }
@@ -973,10 +984,10 @@ class OnboardingService(
                 ?: throw ApiError(409, "destination_required", "Choose a destination chat first.")
             val info = runtime.inspectChat(destinationId)
                 ?: throw ApiError(409, "destination_required", "The destination chat is no longer available.")
-            if (info.isSyncStorage || info.isBot || info.title.startsWith("mlib-", ignoreCase = true)) {
-                throw ApiError(409, "destination_required", "The destination chat is not valid.")
+            if (isInvalidChat(info)) {
+                throw ApiError(409, "invalid_destination", "The destination chat is not valid.")
             }
-            if (info.canPost != true) {
+            if (info.isMember != true || info.isOwnerOrAdmin != true || info.canPost != true) {
                 val now = clock()
                 db.execSQL(
                     "UPDATE server_profiles SET destination_can_post=0, updated_at=? WHERE id=?",
@@ -987,6 +998,24 @@ class OnboardingService(
             val selected = loadSources(profileId).filter { it.selected }
             if (selected.isEmpty()) {
                 throw ApiError(409, "sources_required", "Select at least one source chat.")
+            }
+            for (source in selected) {
+                val sourceInfo = runtime.inspectChat(source.chatId)
+                    ?: throw ApiError(
+                        409,
+                        "source_not_accessible",
+                        "A selected source chat is no longer available.",
+                    )
+                if (isInvalidChat(sourceInfo)) {
+                    throw ApiError(409, "invalid_source", "A selected source chat is not valid.")
+                }
+                if (sourceInfo.isMember != true || sourceInfo.isOwnerOrAdmin != true) {
+                    throw ApiError(
+                        422,
+                        "source_not_accessible",
+                        "You no longer have access to a selected source chat.",
+                    )
+                }
             }
             val now = clock()
             db.execSQL(
@@ -1150,6 +1179,15 @@ class OnboardingService(
             }
         }
 
+    private fun isAllowedChatType(type: String): Boolean =
+        type.lowercase(Locale.ROOT) in ALLOWED_CHAT_TYPES
+
+    private fun isInvalidChat(info: ChatInfo): Boolean =
+        info.isSyncStorage ||
+            info.isBot ||
+            info.title.startsWith("mlib-", ignoreCase = true) ||
+            !isAllowedChatType(info.type)
+
     private fun String.shorten(limit: Int): String =
         if (length <= limit) this else take(limit)
 
@@ -1157,5 +1195,6 @@ class OnboardingService(
         private const val MAX_CHAT_RESULTS = 50
         private const val MAX_SOURCE_CHOICES = 200
         private const val TITLE_LIMIT = 256
+        private val ALLOWED_CHAT_TYPES = setOf("group", "supergroup", "channel")
     }
 }

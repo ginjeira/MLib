@@ -1,8 +1,13 @@
 package app.spotygram
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 
 /**
@@ -13,7 +18,7 @@ import org.json.JSONObject
  */
 class RealOnboardingRuntime(
     override val profileId: Long,
-    val platform: ServerPlatform,
+    val platform: Platform,
     private val config: ServerConfig,
 ) : OnboardingRuntime {
     private var instance: SpotygramApp? = null
@@ -22,6 +27,7 @@ class RealOnboardingRuntime(
     @Volatile private var telegramStarted = false
     @Volatile private var lastTelegramError: String? = null
     @Volatile private var resolvedBotChatId: Long? = null
+    @Volatile private var cachedUserId: Long? = null
 
     val app: SpotygramApp
         get() = instance ?: error("Profile runtime is not open")
@@ -40,6 +46,7 @@ class RealOnboardingRuntime(
         closed = true
         opened = false
         lastTelegramError = null
+        cachedUserId = null
         val created = instance
         instance = null
         if (created != null) runCatching { created.close() }
@@ -185,6 +192,7 @@ class RealOnboardingRuntime(
     }
 
     override suspend fun logoutTelegram(): TelegramActionResult {
+        cachedUserId = null
         return try {
             val state = app.telegram.auth.value
             if (state.type == "authorizationStateClosed") {
@@ -354,6 +362,16 @@ class RealOnboardingRuntime(
         }
     }
 
+    private suspend fun currentUserId(): Long? {
+        cachedUserId?.let { return it }
+        val id =
+            runCatching { app.telegram.request(json("getMe")).optLong("id") }
+                .getOrNull()
+                ?.takeIf { it != 0L }
+        if (id != null) cachedUserId = id
+        return id
+    }
+
     override suspend fun listChats(query: String): List<ChatInfo> {
         if (app.telegram.auth.value.type != "authorizationStateReady") return emptyList()
         if (resolvedBotChatId == null) {
@@ -379,32 +397,48 @@ class RealOnboardingRuntime(
             } else {
                 app.searchChats(trimmed, onServer = true)
             }
-        return choices.take(200).map { choice ->
-            ChatInfo(
-                id = choice.id,
-                title = choice.title,
-                type =
-                    when {
-                        choice.isChannel -> "channel"
-                        choice.groupOrChannel -> "group"
-                        else -> "private"
-                    },
-                canPost = choice.canPost,
-                isMember = null,
-                isBot = resolvedBotChatId == choice.id,
-                isSyncStorage =
-                    choice.id in app.telegram.storageChats ||
-                        choice.title.startsWith("mlib-", ignoreCase = true),
-            )
-        }
+        val botId = resolvedBotChatId
+        val candidateIds =
+            choices.asSequence()
+                .filter { it.title.isNotBlank() }
+                .filter { it.groupOrChannel || it.isChannel }
+                .filter { it.id !in app.telegram.storageChats }
+                .filter { !it.title.startsWith("mlib-", ignoreCase = true) }
+                .filter { botId == null || it.id != botId }
+                .map { it.id }
+                .distinct()
+                .take(MAX_CANDIDATE_CHATS)
+                .toList()
+        if (candidateIds.isEmpty()) return emptyList()
+        val meId = currentUserId()
+        val semaphore = Semaphore(MAX_INSPECT_CONCURRENCY)
+        val inspected =
+            coroutineScope {
+                candidateIds
+                    .map { id ->
+                        async { semaphore.withPermit { inspectChatWith(id, meId) } }
+                    }
+                    .awaitAll()
+            }
+        return inspected
+            .filterNotNull()
+            .filter { it.type in CHAT_TYPES }
+            .filter { !it.isBot && !it.isSyncStorage }
+            .filter { !it.title.startsWith("mlib-", ignoreCase = true) }
+            .filter { it.isMember == true && it.isOwnerOrAdmin == true }
+            .distinctBy { it.id }
+            .take(MAX_RESULT_CHATS)
     }
 
-    override suspend fun inspectChat(chatId: Long): ChatInfo? {
+    override suspend fun inspectChat(chatId: Long): ChatInfo? =
+        inspectChatWith(chatId, currentUserId())
+
+    private suspend fun inspectChatWith(chatId: Long, meId: Long?): ChatInfo? {
         if (app.telegram.auth.value.type != "authorizationStateReady") return null
         val raw =
             runCatching { app.telegram.request(json("getChat", "chat_id" to chatId)) }
                 .getOrNull() ?: return null
-        val choice = app.telegram.rememberChat(raw)
+        val choice = runCatching { app.telegram.rememberChat(raw) }.getOrNull() ?: return null
         val typeJson = raw.optJSONObject("type")
         val kind = typeJson?.kind().orEmpty()
         val type =
@@ -414,8 +448,9 @@ class RealOnboardingRuntime(
                 kind == "chatTypeBasicGroup" -> "group"
                 else -> "private"
             }
+        val title = raw.optString("title").ifBlank { choice.title }
         val sync =
-            choice.title.startsWith("mlib-", ignoreCase = true) ||
+            title.startsWith("mlib-", ignoreCase = true) ||
                 chatId in app.telegram.storageChats
         var isBot = chatId == resolvedBotChatId
         if (kind == "chatTypePrivate") {
@@ -427,53 +462,68 @@ class RealOnboardingRuntime(
                 if (user?.optJSONObject("type")?.kind() == "userTypeBot") isBot = true
             }
         }
-        val me =
-            runCatching { app.telegram.request(json("getMe")).getLong("id") }.getOrNull()
-        val member =
-            if (me != null) {
-                runCatching {
-                        app.telegram.request(
-                            json(
-                                "getChatMember",
-                                "chat_id" to chatId,
-                                "member_id" to json("messageSenderUser", "user_id" to me),
+        val groupOrChannel = type in CHAT_TYPES
+        var isMember: Boolean? = null
+        var isOwnerOrAdmin: Boolean? = null
+        var canPost = false
+        if (groupOrChannel) {
+            val member =
+                if (meId != null) {
+                    runCatching {
+                            app.telegram.request(
+                                json(
+                                    "getChatMember",
+                                    "chat_id" to chatId,
+                                    "member_id" to json("messageSenderUser", "user_id" to meId),
+                                )
                             )
-                        )
-                    }
-                    .getOrNull()
-            } else {
-                null
-            }
-        val status = member?.optJSONObject("status")
-        val statusKind = status?.kind().orEmpty()
-        val isMember =
-            when (statusKind) {
-                "chatMemberStatusLeft", "chatMemberStatusBanned" -> false
-                "chatMemberStatusCreator",
-                "chatMemberStatusAdministrator",
-                "chatMemberStatusMember",
-                "chatMemberStatusRestricted" -> true
-                else -> if (kind == "chatTypePrivate") true else null
-            }
-        var canPost = choice.canPost
-        if (isMember == false) canPost = false
-        if (type == "channel") {
-            canPost =
+                        }
+                        .getOrNull()
+                } else {
+                    null
+                }
+            val status = member?.optJSONObject("status")
+            val statusKind = status?.kind().orEmpty()
+            isOwnerOrAdmin =
+                statusKind == "chatMemberStatusCreator" ||
+                    statusKind == "chatMemberStatusAdministrator"
+            isMember =
                 when (statusKind) {
-                    "chatMemberStatusCreator" -> true
-                    "chatMemberStatusAdministrator" ->
-                        status?.optJSONObject("rights")?.optBoolean("can_post_messages", true) ?: true
+                    "chatMemberStatusCreator",
+                    "chatMemberStatusAdministrator",
+                    "chatMemberStatusMember" -> true
+                    "chatMemberStatusRestricted" -> status?.optBoolean("is_member", false) == true
+                    "chatMemberStatusLeft", "chatMemberStatusBanned" -> false
                     else -> false
                 }
+            canPost =
+                when {
+                    isMember != true -> false
+                    type == "channel" ->
+                        when (statusKind) {
+                            "chatMemberStatusCreator" -> true
+                            "chatMemberStatusAdministrator" ->
+                                status
+                                    ?.optJSONObject("rights")
+                                    ?.optBoolean("can_post_messages", false) == true
+                            else -> false
+                        }
+                    else -> isOwnerOrAdmin == true
+                }
+        } else {
+            isMember = true
+            isOwnerOrAdmin = false
+            canPost = choice.canPost
         }
         return ChatInfo(
             id = choice.id,
-            title = choice.title,
+            title = title,
             type = type,
             canPost = canPost,
             isMember = isMember,
             isBot = isBot,
             isSyncStorage = sync,
+            isOwnerOrAdmin = isOwnerOrAdmin,
         )
     }
 
@@ -540,4 +590,11 @@ class RealOnboardingRuntime(
         } catch (_: Throwable) {
             CloudSyncRestoreResult.Failed("CloudSync restore failed.")
         }
+
+    companion object {
+        private val CHAT_TYPES = setOf("group", "supergroup", "channel")
+        private const val MAX_CANDIDATE_CHATS = 200
+        private const val MAX_RESULT_CHATS = 50
+        private const val MAX_INSPECT_CONCURRENCY = 8
+    }
 }

@@ -239,6 +239,8 @@ export function onboardingErrorMessage(
     case 'invalid_sources':
     case 'sources_required':
       return t('onboarding.error.invalidSources');
+    case 'chat_not_found':
+      return t('onboarding.error.chatNotFound');
     case 'cloudsync_error':
     case 'cloud_sync_error':
     case 'cloud_sync_failed':

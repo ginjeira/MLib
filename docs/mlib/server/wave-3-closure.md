@@ -84,3 +84,15 @@ Rotas de produto: `GET /api/tracks` e `GET /api/stream/{trackId}` com gate `403 
 2. Validar `restoreOnly` com dados CloudSync reais (favoritas/capas/playlists/álbuns/definições) e confirmar que não cria canais nem escreve.
 3. Confirmar compatibilidade W1 Bearer -> perfil 1 e migração de uma instalação legacy preservando biblioteca/sessões.
 4. Registar os resultados neste documento e mudar o estado para `fechada`; só então avançar formalmente para a W4.
+
+## Validação real — 18-12-2026
+
+O owner reportou, na validação real do onboarding, que as listas de destino e origens incluíam contactos/chats privados/chats apenas de membros e que o próprio canal `MLib Archive` aparecia bloqueado (bug de permissões de canais). Correção aplicada nesta alteração:
+
+- **Filtragem estrita servidor:** listas de destino e origem restringidas a chats `group`/`supergroup`/`channel`, excluindo bots, storage CloudSync, `mlib-*`, não-membros e chats onde o utilizador não é owner/admin (`Onboarding.kt`, `RealOnboardingRuntime.kt`).
+- **Permissões reais:** resolução precisa de `getChatMember` (creator/admin/member/restricted/left/banned) e de `can_post_messages` para canais; falha em fail-closed quando a permissão não é confirmável; canal `MLib Archive` permitido como destino quando o owner tem permissão de publicação.
+- **Revalidação:** destino, origens e `complete` voltam a validar tipo, pertença, owner/admin e `can_post` no servidor antes de gravar/avançar.
+- **Web:** o painel de destino desativa chats quando `canPost !== true` (ou tipo inválido, não-membro, não owner/admin), mantendo `MLib Archive` selecionável quando `canPost=true`; mensagens de erro para `chat_not_found`/permissões adicionadas em PT-PT/EN.
+- **Testes:** servidor **92 testes** e Web **83 testes**, 0 falhas (`OnboardingApiTest`, `OnboardingAdapterTest` e testes de onboarding Web atualizados).
+- **Deploy/validação do owner:** servidor CT de teste reimplantado preservando `/root/mlib-e2e`; o owner concluiu o onboarding com sucesso no ambiente real, com o perfil 1 (`owner GinjMusic`) pronto e destino configurado para o canal `MLib Archive`.
+- **Bug latente conhecido (não corrigido nesta alteração):** Android/desktop partilham ainda o comportamento de `Telegram.rememberChat` para `canPost` em canais e de `Telegram.isOwnerOrAdmin` baseado em `savedChatId`; fica registado para correção partilhada separada.
