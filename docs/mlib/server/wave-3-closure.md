@@ -106,3 +106,7 @@ Adicionada a ação de reconfiguração para perfis já `ready`, sem alterar o c
 - **Web:** botão **Reconfigurar destino/origens** disponível em Definições/Conta (`AccountDetails`, apenas para perfil `ready`) e no `ReadyPanel` de `/onboarding`; chama a nova ação com cookie same-origin/CSRF, atualiza a sessão/estado e reabre o wizard; erro `indexing_busy` mapeado em PT-PT/EN.
 - **Testes:** `:server:test` **13 suites / 94 testes, 0 falhas** (novos testes cobrem reconfiguração preservando dados e rejeição de estado não-ready/indexação ativa); Web **9 ficheiros / 88 testes, 0 falhas** (`npm test -- --run`), incluindo fluxo de reconfiguração no onboarding e em Definições.
 - **Deploy:** servidor CT de teste reimplantado preservando `/root/mlib-e2e`.
+
+## Confirmação do owner no ambiente CT — 18-12-2026
+
+O owner confirmou no ambiente CT de teste que a filtragem de chats de destino/origem está correta (apenas chats próprios/admin) e que o canal `MLib Archive` pode ser selecionado como destino após a correção e a ação de reconfiguração. A W3 permanece `em validação` (não fechada): continuam pendentes os critérios reais de três perfis/contas distintas, gate de perfil incompleto/reinício, restauro CloudSync real e migração legacy do Bearer W1.
