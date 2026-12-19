@@ -7,6 +7,24 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Read-only collection/sync summary without secrets or paths. */
+data class SyncCollectionDiagnostics(
+    val account: Long = 0,
+    val localAlbums: Int = 0,
+    val localPlaylists: Int = 0,
+    val invalidAlbumIds: Int = 0,
+    val invalidPlaylistIds: Int = 0,
+    val blankAlbumTitles: Int = 0,
+    val blankPlaylistNames: Int = 0,
+    val nonActiveAlbums: Int = 0,
+    val nonActivePlaylists: Int = 0,
+    val invalidCollectionRecords: Int = 0,
+    val pending: Int = 0,
+    val pendingCollectionRecords: Int = 0,
+    val storedRecords: Int = 0,
+    val storedCollectionRecords: Int = 0,
+)
+
 /** Durable, account-scoped user data. Versions survive journal compaction and offline edits. */
 class LibrarySync(
     private val platform: Platform,
@@ -45,6 +63,7 @@ class LibrarySync(
         /** Wire-format version written by this build. Historical formats 1..FORMAT stay readable. */
         const val FORMAT = SyncProtocol.FORMAT
         private const val MAX_ART = 400_000
+        internal const val MAX_SYNC_DATA_URI = 40_000
         private const val MAX_TEXT = 8192
         private const val MAX_USERNAME = 64
         private const val MAX_ALBUM_TEXT = 256
@@ -53,7 +72,8 @@ class LibrarySync(
         private const val MAX_SOURCE = 32
         private const val MAX_DESCRIPTION = 512
         private const val MAX_PLAYLIST_NAME = 80
-        private val artSchemes = listOf("https://", "http://", "data:image/")
+        private val artSchemes = listOf("https://", "http://")
+        private val dataImageUri = Regex("^data:image/[a-z0-9.+-]+;base64,.+$", RegexOption.IGNORE_CASE)
         private val localPlaybackSettings =
             setOf("setting/speed", "setting/order", "setting/repeat")
         val settings =
@@ -105,10 +125,27 @@ class LibrarySync(
         internal fun sanitizeRecords(records: List<Record>): List<Record> =
             records.map(::sanitizeRecord)
 
-        /** Sanitizes artwork/cover references before they can leave the device. */
+        /**
+         * Sanitizes artwork/cover references before they can leave the device. Data URIs are
+         * capped at the server/Web cover limit (40k) and must be valid base64 URIs; an
+         * oversized or malformed data URI is dropped as a whole rather than truncated into
+         * invalid base64. https/http URLs keep the legacy 400k OOM bound.
+         */
         internal fun sanitizeArt(value: String?): String {
             val art = value.orEmpty()
-            return if (art.length <= MAX_ART && artSchemes.any { art.startsWith(it) }) art else ""
+            if (art.isEmpty() || art.length > MAX_ART) return ""
+            if (art.startsWith("data:image/", ignoreCase = true)) {
+                return if (art.length <= MAX_SYNC_DATA_URI && dataImageUri.matches(art)) art else ""
+            }
+            return if (artSchemes.any { art.startsWith(it) }) art else ""
+        }
+
+        /** Legacy receive-side validation keeps accepting older <=400k artwork for migration. */
+        private fun validWireArt(art: String): Boolean {
+            if (art.isEmpty()) return true
+            if (art.length > MAX_ART) return false
+            if (art.startsWith("data:image/", ignoreCase = true)) return true
+            return artSchemes.any { art.startsWith(it) }
         }
 
         private fun sanitizeTrack(value: JSONObject): JSONObject =
@@ -292,7 +329,7 @@ class LibrarySync(
                     require(value.optLong("size") >= 0 && value.optInt("duration") >= 0)
                     require(value.optString("username").length <= 64)
                     val art = value.optString("art")
-                    require(sanitizeArt(art) == art)
+                    require(validWireArt(art))
                     require(value.optInt("year") in 0..3000)
                     require(value.optString("genre").length <= MAX_GENRE)
                     if (value.has("year_source"))
@@ -348,7 +385,7 @@ class LibrarySync(
                             require(parts.size == 3 && value is JSONObject)
                             require(value.optString("description").length <= 512)
                             val cover = value.optString("cover")
-                            require(sanitizeArt(cover) == cover)
+                            require(validWireArt(cover))
                             if (value.has("created"))
                                 require(
                                     value.opt("created") is Number &&
@@ -382,7 +419,7 @@ class LibrarySync(
                             require(value.getString("artist").length <= 256)
                             require(value.optString("year").length <= 16)
                             val cover = value.optString("cover")
-                            require(sanitizeArt(cover) == cover)
+                            require(validWireArt(cover))
                             require(value.optString("genre").length <= 128)
                             require(value.get("auto") is Boolean)
                             require(value.getLong("created") > 0 && value.getLong("updated") > 0)
@@ -518,35 +555,438 @@ class LibrarySync(
         db.execSQL("UPDATE playlists SET account=? WHERE account=0", arrayOf<Any>(user))
     }
 
+    private fun escapeLike(value: String): String =
+        value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    private fun validCollectionSuffix(namespace: String, suffix: String): Boolean {
+        val parts = suffix.split('/')
+        return when (namespace) {
+            "album" ->
+                when (parts.firstOrNull()) {
+                    "metadata", "deleted", "order" -> parts.size == 1
+                    "member" -> parts.size == 2 && trackId.matches(parts[1])
+                    else -> false
+                }
+            "playlist" ->
+                when (parts.firstOrNull()) {
+                    "name", "metadata", "deleted", "mix", "order" -> parts.size == 1
+                    "member" -> parts.size == 2 && trackId.matches(parts[1])
+                    else -> false
+                }
+            else -> false
+        }
+    }
+
+    private fun collectionTombstoned(
+        db: SqlDatabase,
+        user: Long,
+        namespace: String,
+        id: String,
+    ): Boolean =
+        db.rawQuery(
+                "SELECT value FROM sync_values WHERE account=? AND key=?",
+                arrayOf(user.toString(), "$namespace/$id/deleted"),
+            )
+            .use { c ->
+                if (!c.moveToFirst()) false
+                else
+                    runCatching {
+                            JSONObject(c.getString(0)).opt("v") == true
+                        }
+                        .getOrDefault(false)
+            }
+
+    /**
+     * Moves valid records from an invalid legacy collection identity to its stable UUID.
+     * Old invalid keys are always retired so they cannot remain pending forever or be
+     * emitted in snapshots. Existing target records win by normal LWW/tombstone rules;
+     * when the source collection is tombstoned only the tombstone is carried over and any
+     * live target records are removed so a rename can never resurrect the collection.
+     */
+    private fun rewriteCollectionKeys(
+        db: SqlDatabase,
+        user: Long,
+        namespace: String,
+        oldId: String,
+        newId: String,
+    ) {
+        if (oldId == newId) return
+        val oldPrefix = "$namespace/$oldId/"
+        val newPrefix = "$namespace/$newId/"
+        val oldDeleted = collectionTombstoned(db, user, namespace, oldId)
+        val newDeleted = collectionTombstoned(db, user, namespace, newId)
+        val deleted = oldDeleted || newDeleted
+        val rows =
+            db.rawQuery(
+                    "SELECT key,clock,writer,value FROM sync_values WHERE account=? AND key LIKE ? ESCAPE '\\'",
+                    arrayOf(user.toString(), escapeLike(oldPrefix) + "%"),
+                )
+                .use { c ->
+                    buildList {
+                        while (c.moveToNext())
+                            add(
+                                Record(
+                                    c.getString(0),
+                                    c.getLong(1),
+                                    c.getString(2),
+                                    c.getString(3),
+                                )
+                            )
+                    }
+                }
+        if (deleted) {
+            db.execSQL(
+                "DELETE FROM sync_values WHERE account=? AND key LIKE ? ESCAPE '\\' AND key<>?",
+                arrayOf(
+                    user.toString(),
+                    escapeLike(newPrefix) + "%",
+                    "$namespace/$newId/deleted",
+                ),
+            )
+        }
+        for (old in rows) {
+            val suffix = old.key.removePrefix(oldPrefix)
+            val valid = validCollectionSuffix(namespace, suffix)
+            if (!valid || (deleted && suffix != "deleted")) {
+                db.execSQL(
+                    "DELETE FROM sync_values WHERE account=? AND key=?",
+                    arrayOf<Any>(user, old.key),
+                )
+                continue
+            }
+            val newKey = newPrefix + suffix
+            val existing =
+                db.rawQuery(
+                        "SELECT clock,writer,value FROM sync_values WHERE account=? AND key=?",
+                        arrayOf(user.toString(), newKey),
+                    )
+                    .use { c ->
+                        if (c.moveToFirst())
+                            Record(newKey, c.getLong(0), c.getString(1), c.getString(2))
+                        else null
+                    }
+            val migrated = Record(newKey, old.clock, old.writer, old.value)
+            if (existing == null || migrated.supersedes(existing)) {
+                db.execSQL(
+                    "INSERT OR REPLACE INTO sync_values(account,key,clock,writer,value,pending) VALUES(?,?,?,?,?,1)",
+                    arrayOf<Any>(user, newKey, old.clock, old.writer, old.value),
+                )
+            }
+            db.execSQL(
+                "DELETE FROM sync_values WHERE account=? AND key=?",
+                arrayOf<Any>(user, old.key),
+            )
+        }
+    }
+
     /**
      * Playlists store their stable sync identity in playlists.sync_id; albums use the
      * existing UUID primary key directly. Missing/blank/non-UUID legacy playlist ids are
-     * assigned once and persisted.
+     * assigned once and persisted, and any legacy journal keys under an invalid old id are
+     * rewritten to the new UUID.
      */
     private fun ensurePlaylistSyncIds(db: SqlDatabase, user: Long) {
         val query =
             if (user == 0L) "SELECT id,sync_id FROM playlists WHERE account=0 ORDER BY id"
             else "SELECT id,sync_id FROM playlists WHERE account=? OR account=0 ORDER BY id"
         val args = if (user == 0L) null else arrayOf(user.toString())
-        val missing = mutableListOf<Long>()
+        val missing = mutableListOf<Pair<Long, String>>()
         db.rawQuery(query, args).use { c ->
             while (c.moveToNext()) {
-                if (!uuid.matches(c.getString(1).trim())) missing += c.getLong(0)
+                val raw = c.getString(1).trim()
+                if (!uuid.matches(raw)) missing += c.getLong(0) to raw
             }
         }
-        for (id in missing) {
+        for ((id, raw) in missing) {
             var candidate: String
             do {
                 candidate = UUID.randomUUID().toString()
             } while (
                 db.rawQuery("SELECT 1 FROM playlists WHERE sync_id=?", arrayOf(candidate))
-                    .use { it.moveToFirst() }
+                    .use { it.moveToFirst() } ||
+                    db.rawQuery(
+                            "SELECT 1 FROM sync_values WHERE key LIKE ? ESCAPE '\\' LIMIT 1",
+                            arrayOf(escapeLike("playlist/$candidate/") + "%"),
+                        )
+                        .use { it.moveToFirst() }
             )
+            if (raw.isNotEmpty()) rewriteCollectionKeys(db, user, "playlist", raw, candidate)
             db.execSQL(
                 "UPDATE playlists SET sync_id=? WHERE id=?",
                 arrayOf<Any>(candidate, id),
             )
         }
+    }
+
+    private fun nextAlbumUuid(
+        db: SqlDatabase,
+        user: Long,
+        oldId: String,
+        allIds: Set<String>,
+    ): String {
+        fun free(candidate: String): Boolean =
+            candidate !in allIds &&
+                !db.rawQuery("SELECT 1 FROM album_tracks WHERE album_id=? LIMIT 1", arrayOf(candidate))
+                    .use { it.moveToFirst() } &&
+                !db.rawQuery("SELECT 1 FROM loudness_albums WHERE album_id=? LIMIT 1", arrayOf(candidate))
+                    .use { it.moveToFirst() } &&
+                !db.rawQuery(
+                        "SELECT 1 FROM sync_values WHERE key LIKE ? ESCAPE '\\' LIMIT 1",
+                        arrayOf(escapeLike("album/$candidate/") + "%"),
+                    )
+                    .use { it.moveToFirst() }
+
+        var attempt = 0
+        while (attempt < 10_000) {
+            val seed =
+                if (attempt == 0) "mlib-album:$oldId" else "mlib-album:$oldId#$attempt"
+            val candidate =
+                UUID.nameUUIDFromBytes(seed.toByteArray(Charsets.UTF_8)).toString()
+            if (free(candidate)) return candidate
+            attempt++
+        }
+        while (true) {
+            val candidate = UUID.randomUUID().toString()
+            if (free(candidate)) return candidate
+        }
+    }
+
+    private fun migrateAlbumLocalRow(
+        db: SqlDatabase,
+        oldId: String,
+        newId: String,
+        tombstoned: Boolean,
+    ) {
+        val members =
+            db.rawQuery(
+                    "SELECT track FROM album_tracks WHERE album_id=? ORDER BY position",
+                    arrayOf(oldId),
+                )
+                .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+        if (!tombstoned) {
+            db.execSQL(
+                "INSERT INTO albums(id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at,account) SELECT ?,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at,account FROM albums WHERE id=?",
+                arrayOf<Any>(newId, oldId),
+            )
+        }
+        db.execSQL("DELETE FROM album_tracks WHERE album_id=?", arrayOf(oldId))
+        if (!tombstoned && members.isNotEmpty()) {
+            db.compileStatement(
+                    "INSERT OR IGNORE INTO album_tracks(album_id,track,position) VALUES(?,?,?)"
+                )
+                .use { statement ->
+                    members.forEachIndexed { index, track ->
+                        statement.bindString(1, newId)
+                        statement.bindString(2, track)
+                        statement.bindLong(3, index.toLong())
+                        statement.executeInsert()
+                    }
+                }
+        }
+        if (!tombstoned) {
+            db.execSQL(
+                "UPDATE OR IGNORE loudness_albums SET album_id=? WHERE album_id=?",
+                arrayOf<Any>(newId, oldId),
+            )
+        }
+        db.execSQL("DELETE FROM loudness_albums WHERE album_id=?", arrayOf(oldId))
+        db.execSQL("DELETE FROM albums WHERE id=?", arrayOf(oldId))
+    }
+
+    /**
+     * Album identities are UUID primary keys on the wire. Legacy databases may contain
+     * human/non-UUID ids whose records are silently dropped by receivers, so migrate the
+     * local row, membership, related cache rows, journal keys and tombstones atomically.
+     */
+    private fun ensureAlbumIds(db: SqlDatabase, user: Long) {
+        if (user == 0L) return
+        val allIds =
+            db.rawQuery("SELECT id FROM albums", emptyArray<String>())
+                .use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+                .toMutableSet()
+        val invalid =
+            db.rawQuery(
+                    "SELECT id FROM albums WHERE account=? ORDER BY id",
+                    arrayOf(user.toString()),
+                )
+                .use { c ->
+                    buildList {
+                        while (c.moveToNext()) {
+                            val id = c.getString(0)
+                            if (!uuid.matches(id)) add(id)
+                        }
+                    }
+                }
+        for (oldId in invalid) {
+            val tombstoned = collectionTombstoned(db, user, "album", oldId)
+            val newId = nextAlbumUuid(db, user, oldId, allIds)
+            allIds += newId
+            rewriteCollectionKeys(db, user, "album", oldId, newId)
+            migrateAlbumLocalRow(db, oldId, newId, tombstoned)
+        }
+    }
+
+    /**
+     * Drops invalid/orphan collection keys that cannot be emitted under the wire schema.
+     * This is a one-way cleanup: valid UUID records (including remote tombstones) stay.
+     */
+    private fun retireInvalidCollectionKeys(db: SqlDatabase, user: Long) {
+        if (user == 0L) return
+        val invalid =
+            db.rawQuery(
+                    "SELECT key FROM sync_values WHERE account=? AND (key LIKE 'album/%' OR key LIKE 'playlist/%')",
+                    arrayOf(user.toString()),
+                )
+                .use { c ->
+                    buildList {
+                        while (c.moveToNext()) {
+                            val key = c.getString(0)
+                            val parts = key.split('/')
+                            val namespace = parts.firstOrNull()
+                            val id = parts.getOrNull(1).orEmpty()
+                            val suffix = parts.drop(2).joinToString("/")
+                            if (
+                                namespace !in listOf("album", "playlist") ||
+                                    !uuid.matches(id) ||
+                                    !validCollectionSuffix(namespace!!, suffix)
+                            )
+                                add(key)
+                        }
+                    }
+                }
+        for (key in invalid)
+            db.execSQL(
+                "DELETE FROM sync_values WHERE account=? AND key=?",
+                arrayOf<Any>(user, key),
+            )
+    }
+
+    /**
+     * Blank-named local playlists cannot satisfy the wire contract. Keep the local row
+     * untouched, but retire orphaned metadata/order/mix/member records left by older builds
+     * so receivers never see collection parts without a valid name.
+     */
+    private fun cleanupBlankPlaylistRecords(db: SqlDatabase, user: Long) {
+        val blank =
+            db.rawQuery(
+                    "SELECT sync_id FROM playlists WHERE account=?",
+                    arrayOf(user.toString()),
+                )
+                .use { c ->
+                    buildList {
+                        while (c.moveToNext()) {
+                            val uid = c.getString(0).trim()
+                            if (uuid.matches(uid)) add(uid)
+                        }
+                    }
+                }
+        for (uid in blank) {
+            val nameValid =
+                db.rawQuery(
+                        "SELECT value FROM sync_values WHERE account=? AND key=?",
+                        arrayOf(user.toString(), "playlist/$uid/name"),
+                    )
+                    .use { c ->
+                        if (!c.moveToFirst()) false
+                        else
+                            runCatching {
+                                    JSONObject(c.getString(0)).opt("v") as? String
+                                }
+                                .getOrNull()
+                                ?.isNotBlank() == true
+                    }
+            val localName =
+                db.rawQuery(
+                        "SELECT name FROM playlists WHERE account=? AND sync_id=?",
+                        arrayOf(user.toString(), uid),
+                    )
+                    .use { c -> if (c.moveToFirst()) c.getString(0).trim() else "" }
+            if (localName.isNotBlank()) continue
+            if (nameValid) continue
+            val tombstoneKey = "playlist/$uid/deleted"
+            val liveKeys =
+                db.rawQuery(
+                        "SELECT key FROM sync_values WHERE account=? AND key LIKE ? ESCAPE '\\'",
+                        arrayOf(user.toString(), escapeLike("playlist/$uid/") + "%"),
+                    )
+                    .use { c ->
+                        buildList {
+                            while (c.moveToNext()) {
+                                val key = c.getString(0)
+                                if (key != tombstoneKey) add(key)
+                            }
+                        }
+                    }
+            for (key in liveKeys)
+                db.execSQL(
+                    "DELETE FROM sync_values WHERE account=? AND key=?",
+                    arrayOf<Any>(user, key),
+                )
+        }
+    }
+
+    private fun cleanupBlankAlbumRecords(db: SqlDatabase, user: Long) {
+        val blank =
+            db.rawQuery(
+                    "SELECT id,title FROM albums WHERE account=?",
+                    arrayOf(user.toString()),
+                )
+                .use { c ->
+                    buildList {
+                        while (c.moveToNext()) {
+                            val id = c.getString(0)
+                            if (uuid.matches(id) && c.getString(1).isBlank()) add(id)
+                        }
+                    }
+                }
+        for (uid in blank) {
+            val metadataValid =
+                db.rawQuery(
+                        "SELECT value FROM sync_values WHERE account=? AND key=?",
+                        arrayOf(user.toString(), "album/$uid/metadata"),
+                    )
+                    .use { c ->
+                        if (!c.moveToFirst()) false
+                        else
+                            runCatching {
+                                    JSONObject(c.getString(0))
+                                        .optJSONObject("v")
+                                        ?.optString("title")
+                                        .isNullOrBlank()
+                                        .not()
+                                }
+                                .getOrDefault(false)
+                    }
+            if (metadataValid) continue
+            val tombstoneKey = "album/$uid/deleted"
+            val liveKeys =
+                db.rawQuery(
+                        "SELECT key FROM sync_values WHERE account=? AND key LIKE ? ESCAPE '\\'",
+                        arrayOf(user.toString(), escapeLike("album/$uid/") + "%"),
+                    )
+                    .use { c ->
+                        buildList {
+                            while (c.moveToNext()) {
+                                val key = c.getString(0)
+                                if (key != tombstoneKey) add(key)
+                            }
+                        }
+                    }
+            for (key in liveKeys)
+                db.execSQL(
+                    "DELETE FROM sync_values WHERE account=? AND key=?",
+                    arrayOf<Any>(user, key),
+                )
+        }
+    }
+
+    private fun normalizeCollectionState(db: SqlDatabase, user: Long) {
+        normalizeLegacyCollectionOwnership(db, user)
+        ensurePlaylistSyncIds(db, user)
+        ensureAlbumIds(db, user)
+        retireInvalidCollectionKeys(db, user)
+        cleanupBlankPlaylistRecords(db, user)
+        cleanupBlankAlbumRecords(db, user)
     }
 
     private fun canonicalCollectionValues(
@@ -583,19 +1023,24 @@ class LibrarySync(
                 )
                 .use { c ->
                     buildList {
-                        while (c.moveToNext()) add(
-                            AlbumRow(
-                                c.getString(0),
-                                c.getString(1),
-                                c.getString(2),
-                                c.getString(3),
-                                c.getString(4),
-                                c.getString(5),
-                                c.getInt(6) == 1,
-                                c.getLong(7),
-                                c.getLong(8),
+                        while (c.moveToNext()) {
+                            val id = c.getString(0)
+                            if (!uuid.matches(id)) continue
+                            if (c.getString(1).isBlank()) continue
+                            add(
+                                AlbumRow(
+                                    id,
+                                    c.getString(1),
+                                    c.getString(2),
+                                    c.getString(3),
+                                    c.getString(4),
+                                    c.getString(5),
+                                    c.getInt(6) == 1,
+                                    c.getLong(7),
+                                    c.getLong(8),
+                                )
                             )
-                        )
+                        }
                     }
                 }
         val playlistRows =
@@ -608,11 +1053,13 @@ class LibrarySync(
                         while (c.moveToNext()) {
                             val uid = c.getString(1).trim()
                             if (!uuid.matches(uid)) continue
+                            val name = c.getString(2)
+                            if (name.isNullOrBlank()) continue
                             add(
                                 PlaylistRow(
                                     c.getLong(0),
                                     uid,
-                                    c.getString(2),
+                                    name,
                                     c.getString(3),
                                     c.getString(4),
                                     c.getLong(5),
@@ -823,8 +1270,7 @@ class LibrarySync(
     }
 
     private fun backfillCollections(db: SqlDatabase, user: Long) {
-        normalizeLegacyCollectionOwnership(db, user)
-        ensurePlaylistSyncIds(db, user)
+        normalizeCollectionState(db, user)
         val values = collectionBackfillValues(db, user, System.currentTimeMillis())
         if (values.isNotEmpty()) edit(db, values)
     }
@@ -1063,41 +1509,35 @@ class LibrarySync(
         withContext(Dispatchers.IO) {
             database().transaction {
                 val user = account
-                normalizeLegacyCollectionOwnership(this, user)
-                ensurePlaylistSyncIds(this, user)
+                normalizeCollectionState(this, user)
                 val existing = collectionRecords(this, user)
-                val stored = records(this, false, user = user)
-                val clock =
-                    maxOf(
-                        1L,
-                        meta(this, "clock").toLongOrNull() ?: 0L,
-                        stored.maxOfOrNull { it.clock } ?: 0L,
-                    )
-                val writer =
-                    meta(this, "device").takeIf { uuid.matches(it) }
-                        ?: "00000000-0000-0000-0000-000000000000"
-                val combined = LinkedHashMap<String, Record>()
-                for (record in stored) {
-                    val parts = record.key.split('/')
-                    if (
-                        parts.size >= 3 &&
-                            (parts[0] == "album" || parts[0] == "playlist") &&
-                            parts[2] != "deleted" &&
-                            recordValue(existing["${parts[0]}/${parts[1]}/deleted"]) == true
-                    ) {
-                        continue
+                var stored = records(this, false, user = user)
+                fun combine(): LinkedHashMap<String, Record> {
+                    val combined = LinkedHashMap<String, Record>()
+                    for (record in stored) {
+                        val parts = record.key.split('/')
+                        if (
+                            parts.size >= 3 &&
+                                (parts[0] == "album" || parts[0] == "playlist") &&
+                                parts[2] != "deleted" &&
+                                recordValue(existing["${parts[0]}/${parts[1]}/deleted"]) == true
+                        ) {
+                            continue
+                        }
+                        combined[record.key] = record
                     }
-                    combined[record.key] = record
+                    return combined
                 }
+                var combined = combine()
                 val now = System.currentTimeMillis()
                 val canonical = canonicalCollectionValues(this, user, now, existing)
+                val repairs = LinkedHashMap<String, Any?>()
                 for ((key, value) in canonical.values) {
                     val sanitized = sanitize(key, value) ?: value
                     val current = combined[key]
                     val old = recordValue(current)
                     if (current != null && sameCanonicalValue(key, old, sanitized)) continue
-                    combined[key] =
-                        Record(key, clock, writer, wrapped(sanitized))
+                    repairs[key] = sanitized
                 }
                 val missingTracks =
                     canonical.trackIds.filter { "track/$it" !in combined }.toList()
@@ -1105,10 +1545,17 @@ class LibrarySync(
                     val refs = linkedMapOf<String, Any?>()
                     references(this, missingTracks, refs)
                     for ((key, value) in refs) {
-                        val sanitized = sanitize(key, value) ?: value
-                        combined[key] =
-                            Record(key, clock, writer, wrapped(sanitized))
+                        if (key in repairs) continue
+                        repairs[key] = sanitize(key, value) ?: value
                     }
+                }
+                if (repairs.isNotEmpty()) {
+                    // Canonical repairs must be durable and carry a fresh clock above the
+                    // currently observed maximum, otherwise peers with a larger writer id
+                    // can reject a same-clock snapshot repair or a lost snapshot/ack loses it.
+                    edit(this, repairs)
+                    stored = records(this, false, user = user)
+                    combined = combine()
                 }
                 val kept = portable(this, combined.values.toList(), user)
                 sanitizeRecords(kept)
@@ -1135,7 +1582,13 @@ class LibrarySync(
                 }
         }
         if (encoded.isEmpty()) return
-        val clock = meta(db, "clock").toLong() + 1
+        val storedMax =
+            db.rawQuery(
+                    "SELECT COALESCE(MAX(clock),0) FROM sync_values WHERE account=?",
+                    arrayOf(account.toString()),
+                )
+                .use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        val clock = maxOf(meta(db, "clock").toLongOrNull() ?: 0L, storedMax) + 1
         val writer = meta(db, "device")
         putMeta(db, "clock", clock.toString())
         db.compileStatement(
@@ -1276,8 +1729,7 @@ class LibrarySync(
                         account = user
                         execSQL("UPDATE tracks SET liked=0")
                     }
-                    normalizeLegacyCollectionOwnership(this, user)
-                    ensurePlaylistSyncIds(this, user)
+                    normalizeCollectionState(this, user)
                     backfillCollections(this, user)
                     materialize(this, records(this, false).map { it.key }.toSet())
                 }
@@ -1440,6 +1892,94 @@ class LibrarySync(
 
     suspend fun records(pending: Boolean = false, limit: Int = Int.MAX_VALUE) =
         withContext(Dispatchers.IO) { records(database(), pending, limit) }
+
+    /** Read-only collection/sync counts for diagnostics; never exposes names, paths or keys. */
+    fun collectionDiagnostics(db: SqlDatabase): SyncCollectionDiagnostics {
+        val user = account
+        var localAlbums = 0
+        var invalidAlbumIds = 0
+        var blankAlbumTitles = 0
+        var nonActiveAlbums = 0
+        db.rawQuery("SELECT id,title,account FROM albums", null).use { c ->
+            while (c.moveToNext()) {
+                if (c.getLong(2) != user) {
+                    nonActiveAlbums++
+                    continue
+                }
+                localAlbums++
+                if (!uuid.matches(c.getString(0))) invalidAlbumIds++
+                if (c.getString(1).isBlank()) blankAlbumTitles++
+            }
+        }
+        var localPlaylists = 0
+        var invalidPlaylistIds = 0
+        var blankPlaylistNames = 0
+        var nonActivePlaylists = 0
+        db.rawQuery("SELECT sync_id,name,account FROM playlists", null).use { c ->
+            while (c.moveToNext()) {
+                if (c.getLong(2) != user) {
+                    nonActivePlaylists++
+                    continue
+                }
+                localPlaylists++
+                val uid = c.getString(0).trim()
+                if (!uuid.matches(uid)) invalidPlaylistIds++
+                if (c.getString(1).isNullOrBlank()) blankPlaylistNames++
+            }
+        }
+        var invalidCollectionRecords = 0
+        var storedRecords = 0
+        var storedCollectionRecords = 0
+        var pending = 0
+        var pendingCollectionRecords = 0
+        val scope =
+            if (user == 0L) "account=0" else "(account=? OR account=0)"
+        val args = if (user == 0L) null else arrayOf(user.toString())
+        db.rawQuery("SELECT key,pending FROM sync_values WHERE $scope", args).use { c ->
+            while (c.moveToNext()) {
+                storedRecords++
+                val key = c.getString(0)
+                val isCollection =
+                    key.startsWith("album/") || key.startsWith("playlist/")
+                if (isCollection) {
+                    storedCollectionRecords++
+                    val parts = key.split('/')
+                    val namespace = parts.firstOrNull()
+                    val id = parts.getOrNull(1).orEmpty()
+                    val suffix = parts.drop(2).joinToString("/")
+                    if (
+                        namespace !in listOf("album", "playlist") ||
+                            !uuid.matches(id) ||
+                            !validCollectionSuffix(namespace!!, suffix)
+                    )
+                        invalidCollectionRecords++
+                }
+                if (c.getInt(1) == 1) {
+                    pending++
+                    if (isCollection) pendingCollectionRecords++
+                }
+            }
+        }
+        return SyncCollectionDiagnostics(
+            account = user,
+            localAlbums = localAlbums,
+            localPlaylists = localPlaylists,
+            invalidAlbumIds = invalidAlbumIds,
+            invalidPlaylistIds = invalidPlaylistIds,
+            blankAlbumTitles = blankAlbumTitles,
+            blankPlaylistNames = blankPlaylistNames,
+            nonActiveAlbums = nonActiveAlbums,
+            nonActivePlaylists = nonActivePlaylists,
+            invalidCollectionRecords = invalidCollectionRecords,
+            pending = pending,
+            pendingCollectionRecords = pendingCollectionRecords,
+            storedRecords = storedRecords,
+            storedCollectionRecords = storedCollectionRecords,
+        )
+    }
+
+    suspend fun diagnostics(): SyncCollectionDiagnostics =
+        withContext(Dispatchers.IO) { collectionDiagnostics(database()) }
 
     suspend fun pendingCount(): Int =
         withContext(Dispatchers.IO) {

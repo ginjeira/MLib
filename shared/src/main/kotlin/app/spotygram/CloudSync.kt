@@ -31,6 +31,56 @@ internal fun mergeIgnoredChannels(value: String, added: Collection<Long>): Strin
 
 internal const val SYNC_MAX_COMPRESSED = 32 * 1024 * 1024
 internal const val SYNC_MAX_EXPANDED = 128 * 1024 * 1024
+internal const val SYNC_DELTA_MAX_RECORDS = 1500
+internal const val SYNC_DELTA_MAX_BYTES = 768 * 1024
+
+/** Conservative estimate of one encoded record row, used only to bound delta packet size. */
+internal fun syncRecordEncodedSize(record: LibrarySync.Record): Long =
+    record.key.toByteArray(Charsets.UTF_8).size.toLong() +
+        record.value.toByteArray(Charsets.UTF_8).size.toLong() + 64L
+
+/**
+ * Selects one bounded delta batch. It always contains at least one record even when a single
+ * record is larger than [maxBytes], so an oversized record fails visibly instead of being
+ * skipped or looping forever.
+ */
+internal fun syncDeltaBatch(
+    records: List<LibrarySync.Record>,
+    maxRecords: Int = SYNC_DELTA_MAX_RECORDS,
+    maxBytes: Long = SYNC_DELTA_MAX_BYTES.toLong(),
+): List<LibrarySync.Record> {
+    if (records.isEmpty()) return emptyList()
+    require(maxRecords > 0 && maxBytes > 0)
+    val batch = mutableListOf<LibrarySync.Record>()
+    var bytes = 0L
+    for (record in records) {
+        val size = syncRecordEncodedSize(record)
+        if (
+            batch.isNotEmpty() &&
+                (batch.size >= maxRecords || bytes + size > maxBytes)
+        ) break
+        batch += record
+        bytes += size
+        if (batch.size >= maxRecords) break
+    }
+    return batch
+}
+
+/** Splits records in order without loss/duplication for chunked delta sends. */
+internal fun syncDeltaBatches(
+    records: List<LibrarySync.Record>,
+    maxRecords: Int = SYNC_DELTA_MAX_RECORDS,
+    maxBytes: Long = SYNC_DELTA_MAX_BYTES.toLong(),
+): List<List<LibrarySync.Record>> {
+    val batches = mutableListOf<List<LibrarySync.Record>>()
+    var remaining = records
+    while (remaining.isNotEmpty()) {
+        val batch = syncDeltaBatch(remaining, maxRecords, maxBytes)
+        batches += batch
+        remaining = remaining.drop(batch.size)
+    }
+    return batches
+}
 
 /**
  * One event-driven worker uses the existing TDLib connection; Telegram owns transport and storage.
@@ -167,8 +217,6 @@ class CloudSync(private val app: SpotygramApp) {
         const val ENABLED_PREF_KEY = "cloud_sync_enabled"
         const val RESTORE_ONLY_PREF_KEY = "cloud_sync_restore_only"
     }
-    private val settleMillis = 60_000L
-    private val maxTail = 16
     private val heads = mutableMapOf<Long, List<JSONObject>>()
     // A full library snapshot is one message. Keep a generous ceiling for large libraries,
     // while still bounding memory and decompression. Libraries that exceed it need a future
@@ -343,10 +391,17 @@ class CloudSync(private val app: SpotygramApp) {
     fun retry(): Boolean {
         if (retryAfterSeconds() > 0) return false
         resetBackoff()
+        val nextPhase =
+            if (state.value.phase == "error") {
+                if (connected && enabledFlag) "syncing" else "offline"
+            } else state.value.phase
+        state.value = state.value.copy(phase = nextPhase, error = "")
         if (connected && enabledFlag) startWorker()
         signal()
         return true
     }
+
+    suspend fun diagnostics(): SyncCollectionDiagnostics = store.diagnostics()
 
     val keyConfigured: Boolean
         get() = runCatching { app.platform.syncEncryptionKey() != null }.getOrDefault(false)
@@ -507,51 +562,30 @@ class CloudSync(private val app: SpotygramApp) {
         val room = rooms.first()
         for (storage in rooms) {
             finishCleanup(storage)
-            val through = store.meta("through2/$storage").toLongOrNull() ?: 0L
             val checkpoint = store.meta("snapshot2/$storage").toLongOrNull() ?: 0L
-            val tail =
-                heads[storage].orEmpty().filter {
-                    it.getLong("id") > through && it.getLong("id") != checkpoint && protocol(it)
-                }
-            if (tail.isNotEmpty()) {
-                val oldest =
-                    tail.minOf { it.optLong("date", 0) * 1000 }.takeIf { it > 0 }
-                        ?: System.currentTimeMillis()
-                dirty(storage, oldest)
-            }
-            val since = store.meta("dirty2/$storage").toLongOrNull() ?: 0L
-            val pending =
-                if (storage == room) store.records(pending = true, limit = 1500) else emptyList()
-            if (
-                checkpoint == 0L ||
-                    pending.size == 1500 ||
-                    tail.size >= maxTail ||
-                    since > 0 && System.currentTimeMillis() >= since + settleMillis ||
-                    storage == room && rooms.size > 1 && changed.isNotEmpty()
-            ) {
+            // Snapshots are only for initial room setup/empty history. Established rooms
+            // drain pending edits as bounded delta batches even when the queue is huge.
+            if (checkpoint == 0L) {
                 snapshot(storage)
-            } else if (pending.isNotEmpty()) {
-                // One bounded batch per pass; another burst uses the worker's coalescing delay.
-                send(storage, pending, snapshot = false)
-                store.acknowledge(pending)
-                dirty(storage, System.currentTimeMillis())
+            } else if (storage == room) {
+                // Large pending queues are drained with bounded delta batches. Never fall
+                // back to a full snapshot just because the queue is large: snapshots are only
+                // for initial room setup/empty history (or explicit channel repair).
+                while (true) {
+                    val pending =
+                        store.records(pending = true, limit = SYNC_DELTA_MAX_RECORDS)
+                    if (pending.isEmpty()) break
+                    val batch = syncDeltaBatch(pending)
+                    send(storage, batch, snapshot = false)
+                    store.acknowledge(batch)
+                    dirty(storage, System.currentTimeMillis())
+                    if (pending.size < SYNC_DELTA_MAX_RECORDS && batch.size == pending.size) break
+                }
                 if (store.records(pending = true, limit = 1).isNotEmpty()) signal()
             }
         }
         maintenance?.cancel()
         maintenance = null
-        val next =
-            rooms
-                .mapNotNull {
-                    store.meta("dirty2/$it").toLongOrNull()?.takeIf { it > 0 }?.plus(settleMillis)
-                }
-                .minOrNull()
-        if (next != null) {
-            maintenance = scope.launch {
-                delay((next - System.currentTimeMillis()).coerceIn(0, settleMillis))
-                signal()
-            }
-        }
         quiet(room)
         val remaining = runCatching { store.pendingCount() }.getOrDefault(0)
         if (remaining > 0) {

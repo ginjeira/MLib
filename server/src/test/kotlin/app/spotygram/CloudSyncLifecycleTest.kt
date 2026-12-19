@@ -5,6 +5,7 @@ import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.Base64
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -582,6 +583,122 @@ class CloudSyncLifecycleTest {
                 val decoded = decodePacket(packet, key)
                 assertEquals("snapshot", packet.kind)
                 assertTrue(decoded.getJSONArray("records").length() >= 1_605)
+            } finally {
+                runBlocking { runCatching { app.close() }.getOrNull() }
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun establishedRoomDrainsLargePendingQueueAsBoundedDeltaBatchesWithCoverCap() {
+        val (directory, tdlib, platform) = newEnvironment("mlib-cloud-delta-batches")
+        val key = ByteArray(32) { (it + 25).toByte() }
+        val writer = "00000000-0000-0000-0000-000000000001"
+        val bigCover = "data:image/jpeg;base64," + "A".repeat(120_000)
+        val albumKeys = mutableSetOf<String>()
+        try {
+            val initial = startReady(platform).first
+            runBlocking { runCatching { initial.close() }.getOrNull() }
+            platform.storeSyncEncryptionKey(key)
+            ServerDatabase(File(directory, "library.db")).use { db ->
+                db.execSQL(
+                    "UPDATE sync_meta SET value=? WHERE key='device'",
+                    arrayOf<Any>(writer),
+                )
+                db.execSQL("UPDATE sync_meta SET value='77' WHERE key='account'")
+                db.execSQL("UPDATE sync_meta SET value='5000' WHERE key='clock'")
+                db.execSQL(
+                    "INSERT OR REPLACE INTO sync_meta(key,value) VALUES('snapshot2/5000','900')"
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO sync_meta(key,value) VALUES('through2/5000','900')"
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO sync_meta(key,value) VALUES('cursor/5000','900')"
+                )
+                db.compileStatement(
+                        "INSERT OR REPLACE INTO sync_values(account,key,clock,writer,value,pending) VALUES(77,?,?,?,?,1)"
+                    )
+                    .use { statement ->
+                        for (index in 0 until 20) {
+                            val id =
+                                UUID.nameUUIDFromBytes("album-$index".toByteArray()).toString()
+                            val key = "album/$id/metadata"
+                            albumKeys += key
+                            val metadata =
+                                JSONObject()
+                                    .put("title", "Album $index")
+                                    .put("artist", "Artist")
+                                    .put("year", "")
+                                    .put("cover", bigCover)
+                                    .put("genre", "")
+                                    .put("auto", false)
+                                    .put("created", 1L)
+                                    .put("updated", 2L)
+                            statement.bindString(1, key)
+                            statement.bindLong(2, (index + 1).toLong())
+                            statement.bindString(3, writer)
+                            statement.bindString(
+                                4,
+                                JSONObject().put("v", metadata).toString(),
+                            )
+                            statement.executeInsert()
+                        }
+                        for (index in 0 until 1_605) {
+                            statement.bindString(1, "favorite/1:${1000 + index}")
+                            statement.bindLong(2, (index + 100).toLong())
+                            statement.bindString(3, writer)
+                            statement.bindString(4, """{"v":true}""")
+                            statement.executeInsert()
+                        }
+                    }
+            }
+            platform.preferences("settings").edit()
+                .putBoolean(CloudSync.ENABLED_PREF_KEY, true)
+                .commit()
+            val app = startReady(platform).first
+            try {
+                val drained =
+                    waitUntil(20_000) {
+                        val state = app.cloudSync.state.value
+                        state.phase == "ready" &&
+                            state.lastSync > 0 &&
+                            app.library.sync.pendingCount() == 0 &&
+                            tdlib.captured.isNotEmpty()
+                    }
+                assertTrue(
+                    "large established-room pending queue did not drain: state=${app.cloudSync.state.value} " +
+                        "pending=${runBlocking { app.library.sync.pendingCount() }} captured=${tdlib.captured.size}",
+                    drained,
+                )
+                assertEquals(0, runBlocking { app.library.sync.pendingCount() })
+                assertTrue(tdlib.captured.all { it.kind == "delta" })
+                val decoded = tdlib.captured.map { decodePacket(it, key) }
+                val counts = decoded.map { it.getJSONArray("records").length() }
+                assertTrue(counts.all { it in 1..1500 })
+                assertEquals(1_625, counts.sum())
+                val keys = mutableSetOf<String>()
+                for (packet in decoded) {
+                    val rows = packet.getJSONArray("records")
+                    for (i in 0 until rows.length()) {
+                        val row = rows.getJSONArray(i)
+                        keys += row.getString(0)
+                        if (row.getString(0) in albumKeys) {
+                            val value = row.getJSONObject(3)
+                            assertEquals("", value.getString("cover"))
+                        }
+                    }
+                }
+                assertEquals(1_625, keys.size)
+                assertTrue(albumKeys.all { it in keys })
+                assertEquals(
+                    emptySet<String>(),
+                    tdlib.requestTypes.filter {
+                        it == "createNewSupergroupChat"
+                    }.toSet(),
+                )
             } finally {
                 runBlocking { runCatching { app.close() }.getOrNull() }
             }

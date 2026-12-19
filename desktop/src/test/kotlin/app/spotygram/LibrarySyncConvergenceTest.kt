@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.file.Files
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -1754,17 +1755,26 @@ class LibrarySyncConvergenceTest {
         val reopened = library(root)
         try {
             reopened.reload()
-            assertEquals(0, reopened.sync.pendingCount())
+            // Migrated legacy tombstones carry a fresh valid UUID and stay pending until ack.
+            assertEquals(1, reopened.sync.pendingCount())
             val records = reopened.sync.records().associateBy { it.key }
             val preserved =
                 JSONObject(records.getValue("album/$albumId/metadata").value).getJSONObject("v")
             assertEquals("Cloud Album", preserved.getString("title"))
             assertEquals(false, JSONObject(records.getValue("playlist/$playlistUid/mix").value).get("v"))
+            val migratedTombstone =
+                records.entries.single {
+                    it.key.startsWith("album/") && it.key.endsWith("/deleted")
+                }
+            val migratedAlbumId = migratedTombstone.key.split('/')[1]
+            assertTrue(migratedAlbumId != tombstoneAlbum)
+            assertTrue(UUID.fromString(migratedAlbumId).toString() == migratedAlbumId)
             assertFalse("album/$tombstoneAlbum/metadata" in records)
+            assertFalse("album/$tombstoneAlbum/deleted" in records)
             assertFalse("playlist/$tombstonePlaylist/mix" in records)
             assertEquals(
                 """{"v":true}""",
-                records.getValue("album/$tombstoneAlbum/deleted").value,
+                migratedTombstone.value.value,
             )
             assertEquals(
                 """{"v":true}""",
@@ -1772,9 +1782,10 @@ class LibrarySyncConvergenceTest {
             )
 
             val snapshot = reopened.sync.snapshotRecords()
-            assertTrue(snapshot.any { it.key == "album/$tombstoneAlbum/deleted" })
+            assertTrue(snapshot.any { it.key == "album/$migratedAlbumId/deleted" })
             assertTrue(snapshot.any { it.key == "playlist/$tombstonePlaylist/deleted" })
-            assertTrue(snapshot.none { it.key == "album/$tombstoneAlbum/metadata" })
+            assertTrue(snapshot.none { it.key == "album/$tombstoneAlbum/deleted" })
+            assertTrue(snapshot.none { it.key == "album/$migratedAlbumId/metadata" })
             assertTrue(snapshot.none { it.key == "playlist/$tombstonePlaylist/mix" })
             assertEquals(snapshot.size, snapshot.map { it.key }.toSet().size)
         } finally {
@@ -1815,12 +1826,20 @@ class LibrarySyncConvergenceTest {
             }
             val first = library.sync.snapshotRecords()
             val second = library.sync.snapshotRecords()
-            assertEquals(1, first.count { it.key == "album/$albumId/metadata" })
+            val migratedAlbumId =
+                DesktopDatabase(File(root, "library.db")).use { db ->
+                    db.rawQuery("SELECT id FROM albums WHERE title='Synth Album'", null)
+                        .use { it.moveToFirst(); it.getString(0) }
+                }
+            assertTrue(migratedAlbumId != albumId)
+            assertTrue(UUID.fromString(migratedAlbumId).toString() == migratedAlbumId)
+            assertEquals(1, first.count { it.key == "album/$migratedAlbumId/metadata" })
+            assertTrue(first.none { it.key.startsWith("album/$albumId/") })
             assertEquals(1, first.count { it.key == "playlist/$playlistUid/mix" })
             assertEquals(first.size, first.map { it.key }.toSet().size)
             assertEquals(first.map { it.key }.toSet(), second.map { it.key }.toSet())
             val metadata =
-                JSONObject(first.single { it.key == "album/$albumId/metadata" }.value)
+                JSONObject(first.single { it.key == "album/$migratedAlbumId/metadata" }.value)
                     .getJSONObject("v")
             assertEquals("Synth Album", metadata.getString("title"))
             assertEquals("1984", metadata.getString("year"))
@@ -2214,6 +2233,754 @@ class LibrarySyncConvergenceTest {
             b.close()
             rootA.deleteRecursively()
             rootB.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacyNonUuidAlbumMigratesAndSyncsExactOrderToPeer() = runBlocking {
+        val rootA = tempRoot("mlib-legacy-album-a")
+        val rootB = tempRoot("mlib-legacy-album-b")
+        val legacyId = "legacy-album-id"
+        val a = library(rootA)
+        val b = library(rootB)
+        var migratedId = ""
+        try {
+            a.reload()
+            a.sync.bind(1L)
+            a.source(ChatChoice(1, "Source"), true)
+            val first = Track("1:10", 1, 10, 100, "First", "Artist", 180, 1_000, "Source", 1)
+            val second = Track("1:11", 1, 11, 101, "Second", "Artist", 180, 1_000, "Source", 2)
+            a.upsert(listOf(first, second))
+            a.reload()
+            DesktopDatabase(File(rootA, "library.db")).use { db ->
+                db.execSQL(
+                    "INSERT INTO albums(id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at,account) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    arrayOf<Any?>(
+                        legacyId,
+                        "Legacy Album",
+                        "Artist",
+                        "1999",
+                        "https://example.test/legacy.jpg",
+                        "Rock",
+                        1,
+                        11L,
+                        22L,
+                        1L,
+                    ),
+                )
+                db.execSQL(
+                    "INSERT INTO album_tracks(album_id,track,position) VALUES(?,?,0)",
+                    arrayOf<Any>(legacyId, second.id),
+                )
+                db.execSQL(
+                    "INSERT INTO album_tracks(album_id,track,position) VALUES(?,?,1)",
+                    arrayOf<Any>(legacyId, first.id),
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO sync_values(account,key,clock,writer,value,pending) VALUES(?,?,?,?,?,0)",
+                    arrayOf<Any>(
+                        1L,
+                        "album/$legacyId/metadata",
+                        5L,
+                        writer,
+                        JSONObject().put("v", JSONObject().put("title", "Stale")).toString(),
+                    ),
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO sync_values(account,key,clock,writer,value,pending) VALUES(?,?,?,?,?,1)",
+                    arrayOf<Any>(
+                        1L,
+                        "album/$legacyId/bogus",
+                        6L,
+                        writer,
+                        """{"v":true}""",
+                    ),
+                )
+            }
+            val before = a.sync.diagnostics()
+            assertEquals(1, before.invalidAlbumIds)
+            assertEquals(2, before.invalidCollectionRecords)
+        } finally {
+            a.close()
+        }
+        val reopened = library(rootA)
+        try {
+            reopened.reload()
+            migratedId =
+                DesktopDatabase(File(rootA, "library.db")).use { db ->
+                    val id =
+                        db.rawQuery("SELECT id FROM albums WHERE title='Legacy Album'", null)
+                            .use { it.moveToFirst(); it.getString(0) }
+                    val oldRow =
+                        db.rawQuery("SELECT COUNT(*) FROM albums WHERE id=?", arrayOf(legacyId))
+                            .use { it.moveToFirst(); it.getInt(0) }
+                    val oldTracks =
+                        db.rawQuery(
+                                "SELECT COUNT(*) FROM album_tracks WHERE album_id=?",
+                                arrayOf(legacyId),
+                            )
+                            .use { it.moveToFirst(); it.getInt(0) }
+                    val ordered =
+                        db.rawQuery(
+                                "SELECT track FROM album_tracks WHERE album_id=? ORDER BY position",
+                                arrayOf(id),
+                            )
+                            .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+                    assertEquals(0, oldRow)
+                    assertEquals(0, oldTracks)
+                    assertEquals(listOf("1:11", "1:10"), ordered)
+                    id
+                }
+            assertTrue(migratedId != legacyId)
+            assertTrue(UUID.fromString(migratedId).toString() == migratedId)
+            val records = reopened.sync.records()
+            assertTrue(records.none { it.key.contains(legacyId) })
+            assertTrue(records.any { it.key == "album/$migratedId/metadata" })
+            val after = reopened.sync.diagnostics()
+            assertEquals(0, after.invalidAlbumIds)
+            assertEquals(0, after.invalidCollectionRecords)
+            assertEquals(1, after.localAlbums)
+
+            val snapshot = reopened.sync.snapshotRecords()
+            assertTrue(snapshot.none { it.key.contains(legacyId) })
+            assertTrue(snapshot.any { it.key == "album/$migratedId/order" })
+            val packet = encodeSyncPacket(1, "snapshot", 0, snapshot)
+            val rows = JSONObject(packet.toString(Charsets.UTF_8)).getJSONArray("records")
+            val decoded = LibrarySync.decodeLenient(rows)
+            assertTrue(decoded.none { it.key.contains(legacyId) })
+            assertTrue(decoded.any { it.key == "album/$migratedId/metadata" })
+
+            b.reload()
+            b.sync.bind(1L)
+            b.sync.merge(decoded)
+            b.reload()
+            val album = b.state.value.albums.single()
+            assertEquals(migratedId, album.id)
+            assertEquals("Legacy Album", album.title)
+            assertEquals("1999", album.year)
+            assertEquals("https://example.test/legacy.jpg", album.coverUrl)
+            assertEquals(listOf("1:11", "1:10"), album.tracks)
+            assertEquals(setOf("1:10", "1:11"), b.state.value.byId.keys)
+        } finally {
+            reopened.close()
+            b.close()
+            rootA.deleteRecursively()
+            rootB.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacyAlbumMigrationAvoidsUuidConflictsAndIsStable() = runBlocking {
+        val root = tempRoot("mlib-legacy-album-conflict")
+        val library = library(root)
+        val legacyId = "legacy-conflict"
+        val occupied = UUID.nameUUIDFromBytes("mlib-album:$legacyId".toByteArray(Charsets.UTF_8)).toString()
+        var migrated = ""
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val first = Track("1:10", 1, 10, 100, "First", "Artist", 180, 1_000, "Source", 1)
+            val second = Track("1:11", 1, 11, 101, "Second", "Artist", 180, 1_000, "Source", 2)
+            library.upsert(listOf(first, second))
+            library.reload()
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL(
+                    "INSERT INTO albums(id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at,account) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    arrayOf<Any?>(
+                        occupied,
+                        "Existing UUID Album",
+                        "Artist",
+                        "",
+                        "",
+                        "",
+                        0,
+                        1L,
+                        2L,
+                        1L,
+                    ),
+                )
+                db.execSQL(
+                    "INSERT INTO album_tracks(album_id,track,position) VALUES(?,?,0)",
+                    arrayOf<Any>(occupied, first.id),
+                )
+                db.execSQL(
+                    "INSERT INTO albums(id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at,account) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    arrayOf<Any?>(
+                        legacyId,
+                        "Legacy Conflict Album",
+                        "Artist",
+                        "",
+                        "",
+                        "",
+                        0,
+                        1L,
+                        2L,
+                        1L,
+                    ),
+                )
+                db.execSQL(
+                    "INSERT INTO album_tracks(album_id,track,position) VALUES(?,?,0)",
+                    arrayOf<Any>(legacyId, second.id),
+                )
+            }
+        } finally {
+            library.close()
+        }
+        val reopened = library(root)
+        try {
+            reopened.reload()
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val rows =
+                    db.rawQuery(
+                            "SELECT id,title FROM albums WHERE account=1 ORDER BY title",
+                            null,
+                        )
+                        .use { c ->
+                            buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) }
+                        }
+                val existing = rows.single { it.second == "Existing UUID Album" }
+                val migratedRow = rows.single { it.second == "Legacy Conflict Album" }
+                assertEquals(occupied, existing.first)
+                migrated = migratedRow.first
+                assertTrue(migrated != occupied)
+                assertTrue(UUID.fromString(migrated).toString() == migrated)
+                val existingTracks =
+                    db.rawQuery(
+                            "SELECT track FROM album_tracks WHERE album_id=? ORDER BY position",
+                            arrayOf(occupied),
+                        )
+                        .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+                val migratedTracks =
+                    db.rawQuery(
+                            "SELECT track FROM album_tracks WHERE album_id=? ORDER BY position",
+                            arrayOf(migrated),
+                        )
+                        .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+                assertEquals(listOf("1:10"), existingTracks)
+                assertEquals(listOf("1:11"), migratedTracks)
+            }
+            val firstOpenRecords = reopened.sync.records()
+            assertTrue(firstOpenRecords.any { it.key == "album/$migrated/metadata" })
+            assertTrue(firstOpenRecords.any { it.key == "album/$occupied/metadata" })
+            assertTrue(firstOpenRecords.none { it.key.contains(legacyId) })
+        } finally {
+            reopened.close()
+        }
+        val again = library(root)
+        try {
+            again.reload()
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val ids =
+                    db.rawQuery("SELECT id FROM albums WHERE account=1", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(0)) }
+                    }
+                assertEquals(setOf(occupied, migrated), ids.toSet())
+            }
+        } finally {
+            again.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacyAlbumTombstoneMigratesWithoutResurrectingMetadata() = runBlocking {
+        val root = tempRoot("mlib-legacy-album-tombstone")
+        val library = library(root)
+        val legacyId = "legacy-tombstone-album"
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL(
+                    "INSERT INTO albums(id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at,account) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    arrayOf<Any?>(
+                        legacyId,
+                        "Deleted Legacy",
+                        "Artist",
+                        "",
+                        "",
+                        "",
+                        0,
+                        1L,
+                        2L,
+                        1L,
+                    ),
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO sync_values(account,key,clock,writer,value,pending) VALUES(?,?,?,?,?,0)",
+                    arrayOf<Any>(1L, "album/$legacyId/deleted", 7L, writer, """{"v":true}"""),
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO sync_values(account,key,clock,writer,value,pending) VALUES(?,?,?,?,?,0)",
+                    arrayOf<Any>(
+                        1L,
+                        "album/$legacyId/metadata",
+                        5L,
+                        writer,
+                        JSONObject()
+                            .put(
+                                "v",
+                                JSONObject()
+                                    .put("title", "Deleted Legacy")
+                                    .put("artist", "Artist")
+                                    .put("year", "")
+                                    .put("cover", "")
+                                    .put("genre", "")
+                                    .put("auto", false)
+                                    .put("created", 1L)
+                                    .put("updated", 2L),
+                            )
+                            .toString(),
+                    ),
+                )
+            }
+        } finally {
+            library.close()
+        }
+        val reopened = library(root)
+        try {
+            reopened.reload()
+            assertTrue(reopened.state.value.albums.isEmpty())
+            val records = reopened.sync.records().associateBy { it.key }
+            assertTrue(records.keys.none { it.contains(legacyId) })
+            val tombstone =
+                records.entries.single {
+                    it.key.startsWith("album/") && it.key.endsWith("/deleted")
+                }
+            val migrated = tombstone.key.split('/')[1]
+            assertTrue(UUID.fromString(migrated).toString() == migrated)
+            assertEquals("""{"v":true}""", tombstone.value.value)
+            assertFalse(records.containsKey("album/$migrated/metadata"))
+            assertEquals(1, reopened.sync.pendingCount())
+            val snapshot = reopened.sync.snapshotRecords()
+            assertTrue(snapshot.any { it.key == "album/$migrated/deleted" })
+            assertTrue(snapshot.none { it.key == "album/$migrated/metadata" })
+            assertTrue(snapshot.none { it.key.contains(legacyId) })
+        } finally {
+            reopened.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun existingUuidAlbumsAreUntouchedByIdentityMigration() = runBlocking {
+        val root = tempRoot("mlib-uuid-album-untouched")
+        val library = library(root)
+        var albumId = ""
+        var before: List<LibrarySync.Record> = emptyList()
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val first = Track("1:10", 1, 10, 100, "First", "Artist", 180, 1_000, "Source", 1)
+            val second = Track("1:11", 1, 11, 101, "Second", "Artist", 180, 1_000, "Source", 2)
+            library.upsert(listOf(first, second))
+            library.reload()
+            albumId =
+                library.createOrUpdateAlbum(
+                    "Stable Album",
+                    "Artist",
+                    listOf(second.id, first.id),
+                    year = "2024",
+                    coverUrl = "https://example.test/stable.jpg",
+                    genre = "Pop",
+                )
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL("UPDATE sync_values SET pending=0")
+            }
+            before = library.sync.records().filter { it.key.startsWith("album/$albumId/") }
+        } finally {
+            library.close()
+        }
+        val reopened = library(root)
+        try {
+            reopened.reload()
+            assertEquals(albumId, reopened.state.value.albums.single().id)
+            assertEquals(listOf("1:11", "1:10"), reopened.state.value.albums.single().tracks)
+            assertEquals(0, reopened.sync.pendingCount())
+            val after =
+                reopened.sync.records().filter { it.key.startsWith("album/$albumId/") }
+            assertEquals(before, after)
+            val diagnostics = reopened.sync.diagnostics()
+            assertEquals(1, diagnostics.localAlbums)
+            assertEquals(0, diagnostics.invalidAlbumIds)
+            assertEquals(0, diagnostics.invalidCollectionRecords)
+        } finally {
+            reopened.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun blankNamedPlaylistIsSkippedWithoutOrphanCollectionRecords() = runBlocking {
+        val root = tempRoot("mlib-blank-playlist")
+        val library = library(root)
+        val uid = UUID.randomUUID().toString()
+        var playlistId = 0L
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            library.upsert(listOf(track))
+            library.reload()
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL(
+                    "INSERT INTO playlists(name,sync_id,account,created_at,updated_at,position,mix_enabled) VALUES(?,?,?,?,?,?,?)",
+                    arrayOf<Any>("   ", uid, 1L, 1L, 1L, 0, 1),
+                )
+                playlistId =
+                    db.rawQuery("SELECT id FROM playlists WHERE sync_id=?", arrayOf(uid))
+                        .use { it.moveToFirst(); it.getLong(0) }
+                db.execSQL(
+                    "INSERT INTO playlist_tracks(playlist,track,position) VALUES(?,?,0)",
+                    arrayOf<Any>(playlistId, track.id),
+                )
+                val orphans =
+                    linkedMapOf(
+                        "name" to JSONObject().put("v", "   ").toString(),
+                        "metadata" to
+                            JSONObject()
+                                .put("v", JSONObject().put("description", "Orphan").put("cover", ""))
+                                .toString(),
+                        "mix" to """{"v":true}""",
+                        "order" to JSONObject().put("v", JSONArray().put(track.id)).toString(),
+                        "member/${track.id}" to """{"v":true}""",
+                    )
+                for ((suffix, value) in orphans)
+                    db.execSQL(
+                        "INSERT OR REPLACE INTO sync_values(account,key,clock,writer,value,pending) VALUES(?,?,?,?,?,1)",
+                        arrayOf<Any>(1L, "playlist/$uid/$suffix", 10L, writer, value),
+                    )
+            }
+            val pendingBefore = library.sync.pendingCount()
+            assertTrue(pendingBefore >= 5)
+        } finally {
+            library.close()
+        }
+        val reopened = library(root)
+        try {
+            reopened.reload()
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                val name =
+                    db.rawQuery("SELECT name FROM playlists WHERE id=?", arrayOf(playlistId.toString()))
+                        .use { it.moveToFirst(); it.getString(0) }
+                assertEquals("   ", name)
+            }
+            val records = reopened.sync.records()
+            assertTrue(records.none { it.key.startsWith("playlist/$uid/") })
+            val snapshot = reopened.sync.snapshotRecords()
+            assertTrue(snapshot.none { it.key.startsWith("playlist/$uid/") })
+            val diagnostics = reopened.sync.diagnostics()
+            assertEquals(1, diagnostics.localPlaylists)
+            assertEquals(1, diagnostics.blankPlaylistNames)
+            assertEquals(0, diagnostics.invalidPlaylistIds)
+        } finally {
+            reopened.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun diagnosticsCountActiveNonActiveAndPendingCollectionsWithoutSecrets() = runBlocking {
+        val root = tempRoot("mlib-collection-diagnostics")
+        val library = library(root)
+        val nonActivePlaylist = UUID.randomUUID().toString()
+        val nonActiveAlbum = UUID.randomUUID().toString()
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            library.upsert(listOf(track))
+            library.reload()
+            library.createOrUpdateAlbum("Active Album", "Artist", listOf(track.id))
+            library.createPlaylist("Active Playlist", listOf(track.id))
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                db.execSQL(
+                    "INSERT INTO albums(id,title,artist,year,cover_url,genre,auto_detected,created_at,updated_at,account) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    arrayOf<Any?>(
+                        nonActiveAlbum,
+                        "Other Account Album",
+                        "Artist",
+                        "",
+                        "",
+                        "",
+                        0,
+                        1L,
+                        2L,
+                        2L,
+                    ),
+                )
+                db.execSQL(
+                    "INSERT INTO playlists(name,sync_id,account,created_at,updated_at,position,mix_enabled) VALUES(?,?,?,?,?,?,?)",
+                    arrayOf<Any>("Other Account Playlist", nonActivePlaylist, 2L, 1L, 1L, 0, 0),
+                )
+            }
+            val active = library.sync.diagnostics()
+            assertEquals(1L, active.account)
+            assertEquals(1, active.localAlbums)
+            assertEquals(1, active.localPlaylists)
+            assertEquals(1, active.nonActiveAlbums)
+            assertEquals(1, active.nonActivePlaylists)
+            assertEquals(0, active.invalidAlbumIds)
+            assertEquals(0, active.invalidPlaylistIds)
+            assertTrue(active.pending > 0)
+            assertTrue(active.pendingCollectionRecords > 0)
+            assertTrue(active.storedRecords >= active.storedCollectionRecords)
+        } finally {
+            library.close()
+        }
+        val reopened = library(root)
+        try {
+            reopened.reload()
+            val records = reopened.sync.records()
+            assertTrue(
+                records.none {
+                    it.key.startsWith("album/$nonActiveAlbum/") ||
+                        it.key.startsWith("playlist/$nonActivePlaylist/")
+                },
+            )
+            val snapshot = reopened.sync.snapshotRecords()
+            assertTrue(
+                snapshot.none {
+                    it.key.startsWith("album/$nonActiveAlbum/") ||
+                        it.key.startsWith("playlist/$nonActivePlaylist/")
+                },
+            )
+            val diagnostics = reopened.sync.diagnostics()
+            assertEquals(1, diagnostics.nonActiveAlbums)
+            assertEquals(1, diagnostics.nonActivePlaylists)
+        } finally {
+            reopened.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun snapshotRepairUsesFreshClockAndStaysPendingUntilAck() = runBlocking {
+        val rootA = tempRoot("mlib-snapshot-clock-a")
+        val rootB = tempRoot("mlib-snapshot-clock-b")
+        val a = library(rootA)
+        val b = library(rootB)
+        val writerB = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        try {
+            a.reload()
+            a.sync.bind(1L)
+            val albumId =
+                a.createOrUpdateAlbum(
+                    "Local Title",
+                    "Artist",
+                    emptyList(),
+                    year = "1999",
+                    coverUrl = "https://example.test/local.jpg",
+                    genre = "Rock",
+                )
+            DesktopDatabase(File(rootA, "library.db")).use { db ->
+                db.execSQL("UPDATE sync_values SET pending=0")
+            }
+            val metadataKey = "album/$albumId/metadata"
+            val localRecord = a.sync.records().single { it.key == metadataKey }
+            val clock = localRecord.clock
+            val remoteMetadata =
+                JSONObject()
+                    .put("title", "Local Title")
+                    .put("artist", "Artist")
+                    .put("year", "")
+                    .put("cover", "")
+                    .put("genre", "")
+                    .put("auto", false)
+                    .put("created", JSONObject(localRecord.value).getJSONObject("v").getLong("created"))
+                    .put("updated", JSONObject(localRecord.value).getJSONObject("v").getLong("updated"))
+            a.sync.merge(
+                listOf(
+                    LibrarySync.Record(
+                        metadataKey,
+                        clock,
+                        writerB,
+                        JSONObject().put("v", remoteMetadata).toString(),
+                    )
+                )
+            )
+            assertEquals(0, a.sync.pendingCount())
+            val snapshot = a.sync.snapshotRecords()
+            val repaired = snapshot.single { it.key == metadataKey }
+            assertEquals(clock + 1, repaired.clock)
+            val repairedValue = JSONObject(repaired.value).getJSONObject("v")
+            assertEquals("Local Title", repairedValue.getString("title"))
+            assertEquals("1999", repairedValue.getString("year"))
+            assertEquals("https://example.test/local.jpg", repairedValue.getString("cover"))
+            assertEquals("Rock", repairedValue.getString("genre"))
+            val pending = a.sync.records(pending = true).single { it.key == metadataKey }
+            assertEquals(repaired.clock, pending.clock)
+            assertEquals(repaired.value, pending.value)
+
+            b.reload()
+            b.sync.bind(1L)
+            b.sync.merge(listOf(repaired))
+            val onB = b.sync.records().single { it.key == metadataKey }
+            assertTrue(JSONObject(onB.value).getJSONObject("v").getString("year") == "1999")
+            assertEquals(clock + 1, onB.clock)
+
+            // Pending remains durable until the snapshot is acknowledged.
+            assertTrue(a.sync.pendingCount() > 0)
+            a.sync.acknowledge(snapshot)
+            assertEquals(0, a.sync.pendingCount())
+        } finally {
+            a.close()
+            b.close()
+            rootA.deleteRecursively()
+            rootB.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun oversizedDataUriCoversAreSanitizedButLocalCoversStayUntouched() = runBlocking {
+        val root = tempRoot("mlib-cover-cap")
+        val library = library(root)
+        val bigCover = "data:image/jpeg;base64," + "A".repeat(120_000)
+        val prefix = "data:image/jpeg;base64,"
+        val limitCover = prefix + "B".repeat(LibrarySync.MAX_SYNC_DATA_URI - prefix.length)
+        var bigPlaylistUid = ""
+        var limitPlaylistUid = ""
+        var bigAlbumId = ""
+        try {
+            library.reload()
+            library.sync.bind(1L)
+            library.source(ChatChoice(1, "Source"), true)
+            val track = Track("1:10", 1, 10, 100, "Song", "Artist", 180, 1_000, "Source", 1)
+            library.upsert(listOf(track))
+            library.reload()
+            library.createPlaylist("Big Cover", listOf(track.id), coverUrl = bigCover)
+            library.createPlaylist("Limit Cover", listOf(track.id), coverUrl = limitCover)
+            bigAlbumId =
+                library.createOrUpdateAlbum(
+                    "Big Cover Album",
+                    "Artist",
+                    listOf(track.id),
+                    coverUrl = bigCover,
+                )
+            library.reload()
+            assertEquals(bigCover, library.state.value.playlists.single { it.name == "Big Cover" }.coverUrl)
+            assertEquals(
+                limitCover,
+                library.state.value.playlists.single { it.name == "Limit Cover" }.coverUrl,
+            )
+            assertEquals(bigCover, library.state.value.albums.single { it.id == bigAlbumId }.coverUrl)
+            DesktopDatabase(File(root, "library.db")).use { db ->
+                bigPlaylistUid =
+                    db.rawQuery("SELECT sync_id FROM playlists WHERE name='Big Cover'", null)
+                        .use { it.moveToFirst(); it.getString(0) }
+                limitPlaylistUid =
+                    db.rawQuery("SELECT sync_id FROM playlists WHERE name='Limit Cover'", null)
+                        .use { it.moveToFirst(); it.getString(0) }
+            }
+            val records = library.sync.records().associateBy { it.key }
+            val bigPlaylistCover =
+                JSONObject(records.getValue("playlist/$bigPlaylistUid/metadata").value)
+                    .getJSONObject("v")
+                    .getString("cover")
+            val bigAlbumCover =
+                JSONObject(records.getValue("album/$bigAlbumId/metadata").value)
+                    .getJSONObject("v")
+                    .getString("cover")
+            assertEquals("", bigPlaylistCover)
+            assertEquals("", bigAlbumCover)
+            assertEquals(
+                limitCover,
+                JSONObject(records.getValue("playlist/$limitPlaylistUid/metadata").value)
+                    .getJSONObject("v")
+                    .getString("cover"),
+            )
+            val packet = encodeSyncPacket(1, "snapshot", 0, records.values.toList(), maxPlain = 500_000)
+            val decoded =
+                LibrarySync.decodeLenient(
+                    JSONObject(packet.toString(Charsets.UTF_8)).getJSONArray("records")
+                )
+            assertTrue(decoded.any { it.key == "album/$bigAlbumId/metadata" })
+            assertTrue(decoded.any { it.key == "playlist/$limitPlaylistUid/metadata" })
+
+            val legacyRaw =
+                LibrarySync.Record(
+                    "playlist/$bigPlaylistUid/metadata",
+                    1,
+                    writer,
+                    JSONObject()
+                        .put("v", JSONObject().put("description", "Legacy").put("cover", bigCover))
+                        .toString(),
+                )
+            val sanitized = LibrarySync.sanitizeRecords(listOf(legacyRaw)).single()
+            assertEquals(
+                "",
+                JSONObject(sanitized.value).getJSONObject("v").getString("cover"),
+            )
+
+            val many =
+                (0 until 24).map { index ->
+                    val id = UUID.randomUUID().toString()
+                    LibrarySync.Record(
+                        "album/$id/metadata",
+                        index + 1L,
+                        writer,
+                        JSONObject()
+                            .put(
+                                "v",
+                                JSONObject()
+                                    .put("title", "Album $index")
+                                    .put("artist", "Artist")
+                                    .put("year", "")
+                                    .put("cover", bigCover)
+                                    .put("genre", "")
+                                    .put("auto", false)
+                                    .put("created", 1L)
+                                    .put("updated", 2L),
+                            )
+                            .toString(),
+                    )
+                }
+            val sanitizedPacket = encodeSyncPacket(1, "delta", 0, many, maxPlain = 500_000)
+            val sanitizedDecoded =
+                LibrarySync.decodeLenient(
+                    JSONObject(sanitizedPacket.toString(Charsets.UTF_8)).getJSONArray("records")
+                )
+            assertEquals(24, sanitizedDecoded.size)
+            assertTrue(
+                sanitizedDecoded.all {
+                    JSONObject(it.value).getJSONObject("v").getString("cover").isEmpty()
+                },
+            )
+        } finally {
+            library.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun retryClearsPayloadTooLargeErrorAndBackoff() = runBlocking {
+        val root = tempRoot("mlib-cloud-retry")
+        val platform = SyncTestPlatform(root)
+        AppText.initialize(platform)
+        val app = SpotygramApp(platform)
+        app.library = Library(platform).also { it.reload() }
+        app.telegram = Telegram(platform, app.scope) {}
+        val cloud = CloudSync(app)
+        try {
+            cloud.state.value = SyncState("error", 0, "sync_payload_too_large")
+            val retryAt = CloudSync::class.java.getDeclaredField("retryAt").apply { isAccessible = true }
+            val failures = CloudSync::class.java.getDeclaredField("failures").apply { isAccessible = true }
+            retryAt.setLong(cloud, Long.MAX_VALUE)
+            failures.setInt(cloud, 4)
+            assertTrue(cloud.retry())
+            assertEquals("", cloud.state.value.error)
+            assertEquals("offline", cloud.state.value.phase)
+            assertEquals(0L, retryAt.getLong(cloud))
+            assertEquals(0, failures.getInt(cloud))
+        } finally {
+            cloud.close()
+            app.library.close()
+            app.scope.cancel()
+            root.deleteRecursively()
         }
     }
 

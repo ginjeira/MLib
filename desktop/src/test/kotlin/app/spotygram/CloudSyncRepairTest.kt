@@ -80,4 +80,48 @@ class SyncPacketLimitTest {
         assertEquals(1, buffer.size)
         assertEquals(2L, buffer.values().single().clock)
     }
+
+    @Test
+    fun deltaBatchesRespectCountByteBoundsWithoutLossOrDuplication() {
+        val records =
+            (0 until 3_200).map { index ->
+                LibrarySync.Record(
+                    "favorite/1:${1000 + index}",
+                    (index + 1).toLong(),
+                    writer,
+                    """{"v":true}""",
+                )
+            }
+        val byCount = syncDeltaBatches(records, maxRecords = 1500, maxBytes = 100_000_000)
+        assertEquals(listOf(1500, 1500, 200), byCount.map { it.size })
+        assertTrue(byCount.all { it.size <= 1500 })
+        assertEquals(records, byCount.flatten())
+
+        val large =
+            (0 until 7).map { index ->
+                LibrarySync.Record(
+                    "favorite/1:${2000 + index}",
+                    (index + 1).toLong(),
+                    writer,
+                    """{"v":"${"x".repeat(900)}"}""",
+                )
+            }
+        val byBytes = syncDeltaBatches(large, maxRecords = 100, maxBytes = 2_000)
+        assertTrue(byBytes.size > 1)
+        assertTrue(byBytes.all { it.size <= 100 })
+        assertTrue(byBytes.dropLast(1).all { batch ->
+            batch.sumOf { syncRecordEncodedSize(it) } <= 2_000
+        })
+        assertEquals(large, byBytes.flatten())
+        assertEquals(large.toSet().size, byBytes.flatten().map { it.key }.toSet().size)
+
+        val oversized =
+            LibrarySync.Record(
+                "favorite/1:3000",
+                1,
+                writer,
+                """{"v":"${"y".repeat(5_000)}"}""",
+            )
+        assertEquals(listOf(oversized), syncDeltaBatch(listOf(oversized), maxRecords = 1, maxBytes = 10))
+    }
 }
