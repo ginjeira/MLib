@@ -8,6 +8,7 @@ import type {
   SessionResponse,
   SetupState,
 } from '../api/types';
+import { generateTotpCode } from '../utils/totp';
 import {
   createDeferred,
   emptyOverview,
@@ -339,30 +340,61 @@ describe('login flow', () => {
   });
 });
 
+const TEST_TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+const TEST_TOTP_URI = `otpauth://totp/MLib:admin?secret=${TEST_TOTP_SECRET}&issuer=MLib&algorithm=SHA1&digits=6&period=30`;
+
+function bootstrapEnrollmentPayload() {
+  return {
+    account: {
+      id: 'acct-admin',
+      username: 'admin',
+      displayName: 'Admin',
+      role: 'admin',
+      status: 'active',
+      totpEnabled: true,
+    },
+    profile: { id: 'profile-admin', name: 'Admin', setupState: 'pending_telegram' },
+    csrfToken: 'csrf-bootstrap-secret',
+    setupRequired: true,
+    totp: {
+      secret: TEST_TOTP_SECRET,
+      otpauthUri: TEST_TOTP_URI,
+    },
+  };
+}
+
+async function unusedTotpCode(secret: string): Promise<string> {
+  const now = Date.now();
+  const valid = new Set(
+    await Promise.all(
+      [-1, 0, 1].map((delta) =>
+        generateTotpCode(secret, { timeMs: now + delta * 30_000 }),
+      ),
+    ),
+  );
+  for (let value = 0; value < 1_000_000; value += 1) {
+    const candidate = String(value).padStart(6, '0');
+    if (!valid.has(candidate)) return candidate;
+  }
+  throw new Error('Could not find an unused TOTP code');
+}
+
+async function fillBootstrapForm(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(screen.getByLabelText('Token de configuração'), 'setup-token');
+  await user.type(screen.getByLabelText('Nome de utilizador'), 'admin');
+  await user.type(screen.getByLabelText('Nome a apresentar'), 'Admin');
+  await user.type(screen.getByLabelText('Palavra-passe'), 'a-very-long-password');
+  await user.type(screen.getByLabelText('Confirmar palavra-passe'), 'a-very-long-password');
+}
+
 describe('bootstrap flow', () => {
-  it('validates passwords, displays TOTP once and continues to onboarding', async () => {
+  it('validates passwords, displays QR and TOTP once, verifies code and continues to onboarding', async () => {
     let bootstrapBody: Record<string, unknown> | null = null;
     stubApi({
       'GET /api/auth/session': () => jsonResponse(bootstrapSession),
       'POST /api/auth/bootstrap': (init) => {
         bootstrapBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        return jsonResponse({
-          account: {
-            id: 'acct-admin',
-            username: 'admin',
-            displayName: 'Admin',
-            role: 'admin',
-            status: 'active',
-            totpEnabled: true,
-          },
-          profile: { id: 'profile-admin', name: 'Admin', setupState: 'pending_telegram' },
-          csrfToken: 'csrf-bootstrap-secret',
-          setupRequired: true,
-          totp: {
-            secret: 'TOTPSECRET123456',
-            otpauthUri: 'otpauth://totp/MLib:admin?secret=TOTPSECRET123456',
-          },
-        });
+        return jsonResponse(bootstrapEnrollmentPayload());
       },
       'GET /api/onboarding/status': () => jsonResponse(pendingOnboarding),
     });
@@ -396,11 +428,14 @@ describe('bootstrap flow', () => {
     expect(
       await screen.findByRole('heading', { level: 1, name: 'Conta de administrador criada' }),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText('Segredo TOTP')).toHaveValue('TOTPSECRET123456');
-    expect(screen.getByLabelText('URI otpauth')).toHaveValue(
-      'otpauth://totp/MLib:admin?secret=TOTPSECRET123456',
-    );
+    expect(screen.getByLabelText('Segredo TOTP')).toHaveValue(TEST_TOTP_SECRET);
+    expect(screen.getByLabelText('URI otpauth')).toHaveValue(TEST_TOTP_URI);
+    expect(screen.getByText(/mostrado apenas uma vez/)).toBeInTheDocument();
     expect(screen.getByText(/não voltará a ser apresentado/)).toBeInTheDocument();
+    const qrImage = await screen.findByRole('img', {
+      name: 'Código QR para adicionar a conta MLib à aplicação autenticadora',
+    });
+    expect(qrImage.getAttribute('src')).toMatch(/^data:image\/svg\+xml/);
     expect(bootstrapBody).toEqual({
       token: 'setup-token',
       username: 'admin',
@@ -409,20 +444,92 @@ describe('bootstrap flow', () => {
     });
 
     await user.click(screen.getByRole('button', { name: 'Copiar Segredo TOTP' }));
-    expect(clipboard.writeText).toHaveBeenCalledWith('TOTPSECRET123456');
+    expect(clipboard.writeText).toHaveBeenCalledWith(TEST_TOTP_SECRET);
     expect(await screen.findByText('Copiado')).toBeInTheDocument();
-    expect(JSON.stringify(dumpStorage(window.localStorage))).not.toContain('TOTPSECRET');
-    expect(JSON.stringify(dumpStorage(window.sessionStorage))).not.toContain('TOTPSECRET');
 
-    await user.click(
-      screen.getByRole('button', { name: 'Já guardei o segredo; continuar' }),
+    const continueButton = screen.getByRole('button', { name: 'Continuar' });
+    expect(continueButton).toBeDisabled();
+
+    const code = await generateTotpCode(TEST_TOTP_SECRET);
+    await user.type(
+      screen.getByLabelText('Código de verificação'),
+      `${code.slice(0, 3)} ${code.slice(3)}`,
     );
+    await user.click(screen.getByRole('button', { name: 'Verificar código' }));
+    expect(
+      await screen.findByText('Código verificado. Já podes continuar.'),
+    ).toBeInTheDocument();
+    expect(continueButton).toBeEnabled();
+
+    const storageDump = JSON.stringify([
+      ...dumpStorage(window.localStorage),
+      ...dumpStorage(window.sessionStorage),
+    ]);
+    expect(storageDump).not.toContain(TEST_TOTP_SECRET);
+    expect(storageDump).not.toContain(code);
+
+    await user.click(continueButton);
     expect(
       await screen.findByRole('heading', {
         level: 1,
         name: 'Configuração inicial da conta',
       }),
     ).toBeInTheDocument();
+    expect(screen.queryByLabelText('Segredo TOTP')).not.toBeInTheDocument();
+  });
+
+  it('rejects malformed, wrong and expired codes, blocks continue and stores nothing', async () => {
+    stubApi({
+      'GET /api/auth/session': () => jsonResponse(bootstrapSession),
+      'POST /api/auth/bootstrap': () => jsonResponse(bootstrapEnrollmentPayload()),
+    });
+    const user = userEvent.setup();
+    renderFresh('/bootstrap');
+    await screen.findByRole('heading', { level: 1, name: 'Criar conta de administrador' });
+    await fillBootstrapForm(user);
+    await user.click(screen.getByRole('button', { name: 'Criar conta' }));
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Conta de administrador criada' }),
+    ).toBeInTheDocument();
+    const continueButton = screen.getByRole('button', { name: 'Continuar' });
+    expect(continueButton).toBeDisabled();
+    const codeInput = screen.getByLabelText('Código de verificação');
+
+    await user.type(codeInput, '12 34');
+    await user.click(screen.getByRole('button', { name: 'Verificar código' }));
+    expect(
+      screen.getByText('O código tem de ter exatamente 6 dígitos.'),
+    ).toBeInTheDocument();
+    expect(continueButton).toBeDisabled();
+
+    await user.clear(codeInput);
+    const wrongCode = await unusedTotpCode(TEST_TOTP_SECRET);
+    await user.type(codeInput, wrongCode);
+    await user.click(screen.getByRole('button', { name: 'Verificar código' }));
+    expect(
+      await screen.findByText(/Código inválido ou expirado/),
+    ).toBeInTheDocument();
+    expect(continueButton).toBeDisabled();
+
+    await user.clear(codeInput);
+    const expiredCode = await generateTotpCode(TEST_TOTP_SECRET, {
+      timeMs: Date.now() - 6 * 30_000,
+    });
+    await user.type(codeInput, expiredCode);
+    await user.click(screen.getByRole('button', { name: 'Verificar código' }));
+    expect(
+      await screen.findByText(/Código inválido ou expirado/),
+    ).toBeInTheDocument();
+    expect(continueButton).toBeDisabled();
+
+    const storageDump = JSON.stringify([
+      ...dumpStorage(window.localStorage),
+      ...dumpStorage(window.sessionStorage),
+    ]);
+    expect(storageDump).not.toContain(TEST_TOTP_SECRET);
+    expect(storageDump).not.toContain(wrongCode);
+    expect(storageDump).not.toContain(expiredCode);
   });
 
   it('handles bootstrap_already_completed with a server error message and login link', async () => {

@@ -9,6 +9,8 @@ import { CopyButton } from '../components/CopyButton';
 import { FormField } from '../components/FormField';
 import { useI18n } from '../i18n/I18nProvider';
 import type { TranslationKey } from '../i18n/translations';
+import { renderQrDataUrl } from '../utils/qr';
+import { isTotpCodeFormat, verifyTotpCode } from '../utils/totp';
 
 const MIN_PASSWORD_LENGTH = 12;
 
@@ -41,7 +43,15 @@ export function BootstrapPage() {
   const [formError, setFormError] = useState<ApiError | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<BootstrapResponse | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [qrFailed, setQrFailed] = useState(false);
+  const [verificationCode, setVerificationCode] = useState('');
+  const [codeError, setCodeError] = useState<string | undefined>(undefined);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [verified, setVerified] = useState(false);
   const resultRef = useRef<HTMLDivElement>(null);
+  const codeRef = useRef<HTMLInputElement>(null);
   const tokenRef = useRef<HTMLInputElement>(null);
   const usernameRef = useRef<HTMLInputElement>(null);
   const displayNameRef = useRef<HTMLInputElement>(null);
@@ -52,7 +62,65 @@ export function BootstrapPage() {
     if (result) resultRef.current?.focus();
   }, [result]);
 
+  useEffect(() => {
+    let cancelled = false;
+    setQrDataUrl(null);
+    setQrFailed(false);
+    if (!result) return undefined;
+    renderQrDataUrl(result.totp.otpauthUri, { size: 220 })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [result]);
+
   if (status === 'loading') return <AuthLoadingScreen />;
+
+  const handleVerify = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!result) return;
+    setCodeError(undefined);
+    setVerifyError(null);
+    setVerified(false);
+    if (!verificationCode.trim()) {
+      setCodeError(t('bootstrap.validation.codeRequired'));
+      codeRef.current?.focus();
+      return;
+    }
+    if (!isTotpCodeFormat(verificationCode)) {
+      setCodeError(t('bootstrap.validation.codeInvalid'));
+      codeRef.current?.focus();
+      return;
+    }
+    setVerifying(true);
+    try {
+      const valid = await verifyTotpCode(result.totp.secret, verificationCode);
+      if (!valid) {
+        setVerifyError(t('bootstrap.error.invalidCode'));
+        codeRef.current?.focus();
+        return;
+      }
+      setVerified(true);
+    } catch {
+      setVerifyError(t('bootstrap.error.verifyFailed'));
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const handleContinue = () => {
+    if (!result || !verified) return;
+    const destination = result.setupRequired ? '/onboarding' : '/';
+    setVerificationCode('');
+    setVerified(false);
+    setResult(null);
+    navigate(destination, { replace: true });
+  };
 
   if (result) {
     return (
@@ -66,6 +134,28 @@ export function BootstrapPage() {
             <strong>
               <AlertTriangle size={18} aria-hidden="true" /> {t('bootstrap.warning')}
             </strong>
+          </div>
+          <div className="field">
+            <p className="field-label">{t('bootstrap.qrLabel')}</p>
+            <div className="qr-panel">
+              {qrDataUrl ? (
+                <img
+                  className="qr-image"
+                  src={qrDataUrl}
+                  alt={t('bootstrap.qrAlt')}
+                  width={220}
+                  height={220}
+                />
+              ) : qrFailed ? (
+                <p className="muted" role="note">
+                  {t('bootstrap.qrUnavailable')}
+                </p>
+              ) : (
+                <p className="muted" aria-live="polite">
+                  {t('bootstrap.qrLoading')}
+                </p>
+              )}
+            </div>
           </div>
           <div className="field">
             <label className="field-label" htmlFor="bootstrap-totp-secret">
@@ -101,10 +191,53 @@ export function BootstrapPage() {
               />
             </div>
           </div>
+          <div className="field">
+            <p className="field-label">{t('bootstrap.verifyTitle')}</p>
+            <p className="muted">{t('bootstrap.verifyHint')}</p>
+          </div>
+          <form className="form-stack" onSubmit={handleVerify} noValidate>
+            <FormField
+              ref={codeRef}
+              id="bootstrap-totp-code"
+              label={t('bootstrap.codeLabel')}
+              hint={t('bootstrap.codeHint')}
+              name="totpCode"
+              className="code-input"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              value={verificationCode}
+              onChange={(event) => {
+                setVerificationCode(event.target.value);
+                setVerified(false);
+                setCodeError(undefined);
+                setVerifyError(null);
+              }}
+              error={codeError}
+              required
+            />
+            {verifyError && (
+              <div className="alert alert-danger" role="alert">
+                <p>{verifyError}</p>
+              </div>
+            )}
+            {verified && (
+              <p className="alert alert-success" role="status">
+                {t('bootstrap.verified')}
+              </p>
+            )}
+            <button
+              type="submit"
+              className="button button-secondary"
+              disabled={verifying || verified}
+            >
+              {verifying ? t('bootstrap.verifying') : t('bootstrap.verify')}
+            </button>
+          </form>
           <button
             type="button"
             className="button button-primary"
-            onClick={() => navigate(result.setupRequired ? '/onboarding' : '/', { replace: true })}
+            disabled={!verified || verifying}
+            onClick={handleContinue}
           >
             {t('bootstrap.continue')}
           </button>
